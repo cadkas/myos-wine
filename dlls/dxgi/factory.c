@@ -74,8 +74,10 @@ static ULONG STDMETHODCALLTYPE dxgi_factory_Release(IWineDXGIFactory *iface)
 
     if (!refcount)
     {
+        /* The last device reference can be released by a graphics worker
+         * while the window's creating thread waits for that worker. */
         if (factory->device_window)
-            DestroyWindow(factory->device_window);
+            SendNotifyMessageW(factory->device_window, WM_CLOSE, 0, 0);
 
         wined3d_decref(factory->wined3d);
         wined3d_private_store_cleanup(&factory->private_store);
