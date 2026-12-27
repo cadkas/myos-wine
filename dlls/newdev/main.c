@@ -39,6 +39,21 @@ static UINT CALLBACK newdev_silent_cb(void *ctx, UINT notif, UINT_PTR p1, UINT_P
     return FILEOP_DOIT;
 }
 
+/* MyOS (0138): the INF's CopyFiles for places outside the driver store (System32, SysWOW64: AMD's display
+ * library atiadlxx.dll, without which its OpenGL driver does not start).  What is there already stays - MyOS'
+ * own vulkan-1.dll, OpenCL.dll and the files of an earlier installation. */
+static UINT CALLBACK newdev_new_files_cb(void *ctx, UINT notif, UINT_PTR p1, UINT_PTR p2)
+{
+    if (notif == SPFILENOTIFY_STARTCOPY)
+    {
+        const FILEPATHS_W *fp = (const FILEPATHS_W *)p1;
+        return GetFileAttributesW(fp->Target) != INVALID_FILE_ATTRIBUTES ? FILEOP_SKIP : FILEOP_DOIT;
+    }
+    if (notif == SPFILENOTIFY_COPYERROR || notif == SPFILENOTIFY_NEEDMEDIA) return FILEOP_SKIP;
+    if (notif == SPFILENOTIFY_STARTDELETE || notif == SPFILENOTIFY_STARTRENAME) return FILEOP_SKIP;
+    return FILEOP_DOIT;
+}
+
 static BOOL parse_inf_date_ft(const WCHAR *s, FILETIME *ft)
 {
     SYSTEMTIME st = { 0 };
@@ -511,6 +526,10 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
                     SetupInstallFromInfSectionW(NULL, hinf, section_ext, SPINST_REGISTRY,
                                                 vkey, store_dir, SP_COPY_NEWER_ONLY, newdev_silent_cb, NULL, NULL, NULL);
                 }
+
+                if (!SetupInstallFromInfSectionW(NULL, hinf, section_ext, SPINST_FILES, NULL, store_dir, 0,
+                                                 newdev_new_files_cb, NULL, NULL, NULL))
+                    ERR("copying the files of [%s] failed: %lu\n", debugstr_w(section_ext), GetLastError());
 
                 /* Ensure vulkan-1.dll in System32 if package shipped vulkan-1-64.dll (back up MyOS/Wine loader first) */
                 {
