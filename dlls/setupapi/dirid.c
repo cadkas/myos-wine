@@ -232,6 +232,12 @@ const WCHAR *DIRID_get_string( int dirid )
     }
     else
     {
+        if (dirid == 13)
+        {
+            for (i = 0; i < nb_user_dirids; i++)
+                if (user_dirids[i].id == 13 && user_dirids[i].str && user_dirids[i].str[0])
+                    return user_dirids[i].str;
+        }
         if (dirid > MAX_SYSTEM_DIRID) return get_unknown_dirid();
         if (!system_dirids[dirid]) system_dirids[dirid] = create_system_dirid( dirid );
         return system_dirids[dirid];
@@ -309,7 +315,13 @@ BOOL WINAPI SetupSetDirectoryIdW( HINF hinf, DWORD id, PCWSTR dir )
         nb_user_dirids = 0;
         return TRUE;
     }
-    if (id < DIRID_USER)
+    if (id == 13 && (!dir || !*dir))
+    {
+        for (i = 0; i < nb_user_dirids; i++)
+            if (user_dirids[i].id == 13) { free( user_dirids[i].str ); user_dirids[i].str = NULL; }
+        return TRUE;
+    }
+    if (id < DIRID_USER && id != 13)
     {
         SetLastError( ERROR_INVALID_PARAMETER );
         return FALSE;

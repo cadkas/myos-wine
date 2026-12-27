@@ -365,8 +365,8 @@
 @ stdcall SetupDiGetDeviceRegistryPropertyW(long ptr long ptr ptr long ptr)
 @ stdcall SetupDiGetDriverInfoDetailA(ptr ptr ptr ptr long ptr)
 @ stdcall SetupDiGetDriverInfoDetailW(ptr ptr ptr ptr long ptr)
-@ stub SetupDiGetDriverInstallParamsA
-@ stub SetupDiGetDriverInstallParamsW
+@ stdcall SetupDiGetDriverInstallParamsA(ptr ptr ptr ptr)
+@ stdcall SetupDiGetDriverInstallParamsW(ptr ptr ptr ptr)
 @ stub SetupDiGetHwProfileFriendlyNameA
 @ stub SetupDiGetHwProfileFriendlyNameExA
 @ stub SetupDiGetHwProfileFriendlyNameExW
@@ -441,6 +441,7 @@
 @ stdcall SetupGetFileQueueCount(long long ptr)
 @ stdcall SetupGetFileQueueFlags(long ptr)
 @ stdcall SetupGetInfDriverStoreLocationW(wstr ptr wstr ptr long ptr)
+@ stdcall SetupGetInfPublishedNameW(wstr ptr long ptr)
 @ stdcall SetupGetInfFileListA(str long ptr long ptr)
 @ stdcall SetupGetInfFileListW(wstr long ptr long ptr)
 @ stdcall SetupGetInfInformationA(ptr long ptr long ptr)
@@ -556,6 +557,8 @@
 @ stdcall SetupSetSourceListA(long ptr long)
 @ stdcall SetupSetSourceListW(long ptr long)
 @ stdcall SetupTermDefaultQueueCallback(ptr)
+@ stdcall SetupVerifyInfFileA(str ptr ptr)
+@ stdcall SetupVerifyInfFileW(wstr ptr ptr)
 @ stdcall SetupTerminateFileLog(long)
 @ stdcall SetupUninstallOEMInfA(str long ptr)
 @ stdcall SetupUninstallOEMInfW(wstr long ptr)

@@ -1291,10 +1291,24 @@ CONFIGRET WINAPI CM_Locate_DevNode_ExW( DEVINST *node, DEVINSTID_W instance_id, 
     EnterCriticalSection( &devnode_cs );
 
     if ((*node = devnodes_lookup( &dev ))) err = ERROR_SUCCESS;
-    else if (!(err = open_device_key( HKEY_LOCAL_MACHINE, &dev, KEY_ALL_ACCESS, TRUE, &hkey )))
+    else
     {
-        err = devnodes_append( &dev, node );
-        RegCloseKey( hkey );
+        err = open_device_key( HKEY_LOCAL_MACHINE, &dev, KEY_ALL_ACCESS, TRUE, &hkey );
+        if (err && (!instance_id || !*instance_id))
+        {
+            HKEY root_key;
+            if (!RegCreateKeyExW( HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\HTREE\\ROOT\\0",
+                                  0, NULL, 0, KEY_ALL_ACCESS, NULL, &root_key, NULL ))
+            {
+                RegCloseKey( root_key );
+                err = open_device_key( HKEY_LOCAL_MACHINE, &dev, KEY_ALL_ACCESS, TRUE, &hkey );
+            }
+        }
+        if (!err)
+        {
+            err = devnodes_append( &dev, node );
+            RegCloseKey( hkey );
+        }
     }
 
     LeaveCriticalSection( &devnode_cs );

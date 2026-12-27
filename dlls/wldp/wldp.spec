@@ -1,7 +1,7 @@
 @ stub WldpIsAppApprovedByPolicy
 @ stub WldpIsProductionConfiguration
 @ stub WldpIsWcosProductionConfiguration
-@ stub WldpQueryPolicySettingEnabled2
+@ stdcall WldpQueryPolicySettingEnabled2(wstr ptr)
 @ stub WldpQueryPolicySettingEnabled
 @ stub WldpQueryPolicySettingEnabledInternal
 @ stdcall WldpQueryWindowsLockdownMode(ptr)

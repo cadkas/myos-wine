@@ -61,3 +61,14 @@ HRESULT WINAPI WldpQueryWindowsLockdownMode(WLDP_WINDOWS_LOCKDOWN_MODE *lockdown
     *lockdown_mode = WLDP_WINDOWS_LOCKDOWN_MODE_UNLOCKED;
     return S_OK;
 }
+
+/***********************************************************************
+ *      WldpQueryPolicySettingEnabled2 (wldp.@)
+ */
+HRESULT WINAPI WldpQueryPolicySettingEnabled2(const WCHAR *setting, BOOL *enabled)
+{
+    TRACE("%s %p\n", debugstr_w(setting), enabled);
+    if (!enabled) return E_INVALIDARG;
+    *enabled = FALSE;
+    return S_OK;
+}

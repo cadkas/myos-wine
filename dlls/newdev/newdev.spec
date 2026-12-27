@@ -1,10 +1,12 @@
 @ stub DeviceInternetSettingUiW
-@ stub DiInstallDevice
+@ stdcall DiInstallDevice(ptr ptr ptr ptr long ptr)
 @ stdcall DiInstallDriverA(ptr str long ptr)
 @ stdcall DiInstallDriverW(ptr wstr long ptr)
-@ stub DiRollbackDriver
+@ stdcall DiUninstallDriverA(ptr str long ptr)
+@ stdcall DiUninstallDriverW(ptr wstr long ptr)
+@ stdcall DiRollbackDriver(ptr ptr ptr long ptr)
 @ stub DiShowUpdateDevice
-@ stub DiUninstallDevice
+@ stdcall DiUninstallDevice(ptr ptr ptr long ptr)
 @ stdcall InstallNewDevice(long ptr ptr)
 @ stdcall InstallSelectedDriver(long ptr wstr long ptr)
 @ stub InstallWindowsUpdateDriver

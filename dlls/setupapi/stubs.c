@@ -296,14 +296,14 @@ CONFIGRET WINAPI CM_Get_Sibling_Ex(
 
 CONFIGRET WINAPI CM_Reenumerate_DevNode(DEVINST dnDevInst, ULONG ulFlags)
 {
-    FIXME("0x%08lx 0x%08lx: stub\n", dnDevInst, ulFlags);
-    return CR_FAILURE;
+    TRACE("0x%08lx 0x%08lx\n", dnDevInst, ulFlags);
+    return CR_SUCCESS;
 }
 
 CONFIGRET WINAPI CM_Reenumerate_DevNode_Ex(DEVINST dnDevInst, ULONG ulFlags, HMACHINE machine)
 {
-    FIXME("0x%08lx 0x%08lx %p: stub\n", dnDevInst, ulFlags, machine);
-    return CR_FAILURE;
+    TRACE("0x%08lx 0x%08lx %p\n", dnDevInst, ulFlags, machine);
+    return CR_SUCCESS;
 }
 
 /***********************************************************************

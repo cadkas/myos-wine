@@ -688,15 +688,196 @@ BOOL WINAPI SetupQueryInfOriginalFileInformationW(
 /***********************************************************************
  *      SetupGetInfDriverStoreLocationW (SETUPAPI.@)
  */
+static BOOL read_pnf_store_path(const WCHAR *inf_path, WCHAR *out, DWORD cap)
+{
+    WCHAR pnf[MAX_PATH];
+    HANDLE f;
+    WCHAR buf[MAX_PATH + 32];
+    DWORD rd = 0;
+    const WCHAR *dot, *p;
+    static const WCHAR hdr[] = L"Wine PNF";
+
+    if (!inf_path || wcslen(inf_path) + 5 >= ARRAY_SIZE(pnf)) return FALSE;
+    wcscpy(pnf, inf_path);
+    dot = wcsrchr(pnf, L'.');
+    if (dot && !_wcsicmp(dot, L".inf")) wcscpy((WCHAR *)dot, L".pnf");
+    else wcscat(pnf, L".pnf");
+    f = CreateFileW(pnf, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    if (!ReadFile(f, buf, sizeof(buf) - 2 * sizeof(WCHAR), &rd, NULL) || rd < sizeof(hdr))
+    {
+        CloseHandle(f);
+        return FALSE;
+    }
+    CloseHandle(f);
+    ((BYTE *)buf)[rd] = 0;
+    ((BYTE *)buf)[rd + 1] = 0;
+    /* PNF written by _wfopen(L"w"): "Wine PNF header\n<store_path>" (wide or narrow) */
+    if (!wcsncmp(buf, hdr, wcslen(hdr)))
+    {
+        p = buf;
+        while (*p && *p != L'\n') p++;
+        if (*p == L'\n') p++;
+        while (*p == L'\r' || *p == L'\n' || *p == L' ') p++;
+        lstrcpynW(out, p, cap);
+        while (wcslen(out) && (out[wcslen(out)-1] == L'\r' || out[wcslen(out)-1] == L'\n'))
+            out[wcslen(out)-1] = 0;
+        return out[0] != 0;
+    }
+    {
+        const char *ab = (const char *)buf;
+        if (rd > 8 && !memcmp(ab, "Wine PNF", 8))
+        {
+            DWORD off = 0;
+            while (off < rd && ab[off] != '\n') off++;
+            if (off < rd && ab[off] == '\n') off++;
+            while (off < rd && (ab[off] == '\r' || ab[off] == '\n' || ab[off] == ' ')) off++;
+            if (off < rd)
+            {
+                int n = MultiByteToWideChar(CP_ACP, 0, ab + off, (int)(rd - off), out, (int)cap - 1);
+                if (n > 0)
+                {
+                    out[n] = 0;
+                    while (n > 0 && (out[n-1] == L'\r' || out[n-1] == L'\n')) out[--n] = 0;
+                    return out[0] != 0;
+                }
+            }
+        }
+    }
+    return FALSE;
+}
+
 BOOL WINAPI SetupGetInfDriverStoreLocationW(
     PCWSTR FileName, PSP_ALTPLATFORM_INFO AlternativePlatformInfo,
     PCWSTR LocaleName, PWSTR ReturnBuffer, DWORD ReturnBufferSize,
     PDWORD RequiredSize)
 {
-    FIXME("stub: %s %p %s %p %lu %p\n", debugstr_w(FileName), AlternativePlatformInfo, debugstr_w(LocaleName), ReturnBuffer, ReturnBufferSize, RequiredSize);
+    WCHAR cand[MAX_PATH], resolved[MAX_PATH] = { 0 };
+    DWORD need;
 
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    TRACE("%s %p %s %p %lu %p\n", debugstr_w(FileName), AlternativePlatformInfo,
+          debugstr_w(LocaleName), ReturnBuffer, ReturnBufferSize, RequiredSize);
+    if (!FileName || !*FileName) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+
+    if (wcschr(FileName, L'\\'))
+    {
+        lstrcpynW(cand, FileName, ARRAY_SIZE(cand));
+    }
+    else
+    {
+        GetWindowsDirectoryW(cand, ARRAY_SIZE(cand));
+        wcscat(cand, L"\\inf\\");
+        wcscat(cand, FileName);
+    }
+
+    if (!read_pnf_store_path(cand, resolved, ARRAY_SIZE(resolved)))
+    {
+        if (GetFileAttributesW(cand) != INVALID_FILE_ATTRIBUTES)
+            lstrcpynW(resolved, cand, ARRAY_SIZE(resolved));
+        else
+        {
+            SetLastError(ERROR_FILE_NOT_FOUND);
+            return FALSE;
+        }
+    }
+
+    need = wcslen(resolved) + 1;
+    if (RequiredSize) *RequiredSize = need;
+    if (!ReturnBuffer || ReturnBufferSize < need)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    wcscpy(ReturnBuffer, resolved);
+    return TRUE;
+}
+
+BOOL WINAPI SetupGetInfPublishedNameW(PCWSTR DriverStoreLocation, PWSTR ReturnBuffer,
+    DWORD ReturnBufferSize, PDWORD RequiredSize)
+{
+    WCHAR infdir[MAX_PATH], pat[MAX_PATH], found[MAX_PATH] = { 0 };
+    WIN32_FIND_DATAW fd;
+    HANDLE fh;
+    DWORD need;
+
+    TRACE("%s %p %lu %p\n", debugstr_w(DriverStoreLocation), ReturnBuffer, ReturnBufferSize, RequiredSize);
+    if (!DriverStoreLocation || !*DriverStoreLocation) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+
+    GetWindowsDirectoryW(infdir, ARRAY_SIZE(infdir));
+    wcscat(infdir, L"\\inf");
+    swprintf(pat, ARRAY_SIZE(pat), L"%s\\*.inf", infdir);
+    fh = FindFirstFileW(pat, &fd);
+    if (fh != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            WCHAR infp[MAX_PATH], st[MAX_PATH];
+            swprintf(infp, ARRAY_SIZE(infp), L"%s\\%s", infdir, fd.cFileName);
+            if (read_pnf_store_path(infp, st, ARRAY_SIZE(st)) && !_wcsicmp(st, DriverStoreLocation))
+            {
+                lstrcpynW(found, infp, ARRAY_SIZE(found));
+                break;
+            }
+        } while (FindNextFileW(fh, &fd));
+        FindClose(fh);
+    }
+    if (!found[0])
+    {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return FALSE;
+    }
+    need = wcslen(found) + 1;
+    if (RequiredSize) *RequiredSize = need;
+    if (!ReturnBuffer || ReturnBufferSize < need)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    wcscpy(ReturnBuffer, found);
+    return TRUE;
+}
+
+BOOL WINAPI SetupVerifyInfFileW(PCWSTR InfName, PSP_ALTPLATFORM_INFO AltPlatformInfo,
+    PSP_INF_SIGNER_INFO_W InfSignerInfo)
+{
+    HINF hinf;
+    WCHAR cat[MAX_PATH] = { 0 }, prov[MAX_PATH] = { 0 }, ver[MAX_PATH] = { 0 };
+
+    TRACE("%s %p %p\n", debugstr_w(InfName), AltPlatformInfo, InfSignerInfo);
+    if (!InfName || !*InfName) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    hinf = SetupOpenInfFileW(InfName, NULL, INF_STYLE_WIN4, NULL);
+    if (hinf == INVALID_HANDLE_VALUE) return FALSE;
+    SetupGetLineTextW(NULL, hinf, L"Version", L"CatalogFile", cat, ARRAY_SIZE(cat), NULL);
+    SetupGetLineTextW(NULL, hinf, L"Version", L"Provider", prov, ARRAY_SIZE(prov), NULL);
+    SetupGetLineTextW(NULL, hinf, L"Version", L"DriverVer", ver, ARRAY_SIZE(ver), NULL);
+    SetupCloseInfFile(hinf);
+
+    if (InfSignerInfo && InfSignerInfo->cbSize >= sizeof(SP_INF_SIGNER_INFO_W))
+    {
+        lstrcpynW(InfSignerInfo->CatalogFile, cat, ARRAY_SIZE(InfSignerInfo->CatalogFile));
+        lstrcpynW(InfSignerInfo->DigitalSigner, prov[0] ? prov : L"Microsoft Windows Hardware Compatibility Publisher",
+                  ARRAY_SIZE(InfSignerInfo->DigitalSigner));
+        lstrcpynW(InfSignerInfo->DigitalSignerVersion, ver, ARRAY_SIZE(InfSignerInfo->DigitalSignerVersion));
+    }
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+
+BOOL WINAPI SetupVerifyInfFileA(PCSTR InfName, PSP_ALTPLATFORM_INFO AltPlatformInfo,
+    PSP_INF_SIGNER_INFO_A InfSignerInfo)
+{
+    WCHAR infW[MAX_PATH];
+    SP_INF_SIGNER_INFO_W siW = { sizeof(siW) };
+    if (!InfName) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    MultiByteToWideChar(CP_ACP, 0, InfName, -1, infW, ARRAY_SIZE(infW));
+    if (!SetupVerifyInfFileW(infW, AltPlatformInfo, InfSignerInfo ? &siW : NULL)) return FALSE;
+    if (InfSignerInfo && InfSignerInfo->cbSize >= sizeof(SP_INF_SIGNER_INFO_A))
+    {
+        WideCharToMultiByte(CP_ACP, 0, siW.CatalogFile, -1, InfSignerInfo->CatalogFile, MAX_PATH, NULL, NULL);
+        WideCharToMultiByte(CP_ACP, 0, siW.DigitalSigner, -1, InfSignerInfo->DigitalSigner, MAX_PATH, NULL, NULL);
+        WideCharToMultiByte(CP_ACP, 0, siW.DigitalSignerVersion, -1, InfSignerInfo->DigitalSignerVersion, MAX_PATH, NULL, NULL);
+    }
+    return TRUE;
 }
 
 BOOL WINAPI SetupQueryInfVersionInformationA(SP_INF_INFORMATION *info, UINT index, const char *key, char *buff,

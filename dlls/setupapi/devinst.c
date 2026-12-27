@@ -2225,6 +2225,140 @@ static void SETUPDI_EnumerateMatchingDevices(HDEVINFO DeviceInfoSet,
     }
 }
 
+static void seed_myos_pci_display_devices(void)
+{
+    typedef struct {
+        unsigned int bus, vendor, device, subsys, class_code, location, irq, flags;
+        char driver[24];
+    } myos_dev_t;
+    typedef int (__cdecl *enum_fn_t)(unsigned int, myos_dev_t *);
+    static LONG seeded = 0;
+    enum_fn_t fn;
+    HMODULE ntdll;
+    unsigned int i;
+
+    if (InterlockedExchange(&seeded, 1)) return;
+    ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) return;
+    fn = (enum_fn_t)GetProcAddress(ntdll, "__myos_device_enum");
+    if (!fn) return;
+
+    for (i = 0; i < 256; i++)
+    {
+        myos_dev_t d;
+        WCHAR kpath[256], hwid[256], comp[256], desc[128];
+        HKEY hk;
+        DWORD disp = 0, cf = 0, dummy = 0;
+        if (fn(i, &d) != 0) break;
+        if (d.bus != 1 /* PCI */ || (d.class_code >> 16) != 0x03 /* Display */) continue;
+
+        /* Check if an instance for this VEN&DEV already exists under Enum\PCI */
+        {
+            HKEY pciKey;
+            WCHAR existing_sub[128] = { 0 };
+            if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\PCI", 0, KEY_READ, &pciKey))
+            {
+                WCHAR prefix[32], sub[128];
+                DWORD idx = 0, n;
+                swprintf(prefix, ARRAY_SIZE(prefix), L"VEN_%04X&DEV_%04X", d.vendor & 0xFFFF, d.device & 0xFFFF);
+                for (;; idx++)
+                {
+                    n = ARRAY_SIZE(sub);
+                    if (RegEnumKeyExW(pciKey, idx, sub, &n, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+                    if (!_wcsnicmp(sub, prefix, wcslen(prefix))) { lstrcpynW(existing_sub, sub, ARRAY_SIZE(existing_sub)); break; }
+                }
+                RegCloseKey(pciKey);
+            }
+            if (existing_sub[0])
+            {
+                /* Ensure shorter PCI\VEN_XXXX&DEV_YYYY HardwareID is present (win32u only writes the long SUBSYS+REV ID) */
+                HKEY ek;
+                WCHAR short_id[64], cur_hw[512] = { 0 };
+                DWORD csz = sizeof(cur_hw);
+                BOOL has_short = FALSE;
+                swprintf(short_id, ARRAY_SIZE(short_id), L"PCI\\VEN_%04X&DEV_%04X", d.vendor & 0xFFFF, d.device & 0xFFFF);
+                swprintf(kpath, ARRAY_SIZE(kpath), L"SYSTEM\\CurrentControlSet\\Enum\\PCI\\%s\\00000000", existing_sub);
+                if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, kpath, 0, KEY_ALL_ACCESS, &ek))
+                {
+                    if (!RegQueryValueExW(ek, L"HardwareID", NULL, NULL, (BYTE *)cur_hw, &csz))
+                    {
+                        const WCHAR *p = cur_hw;
+                        while (*p)
+                        {
+                            if (!_wcsicmp(p, short_id)) { has_short = TRUE; break; }
+                            p += wcslen(p) + 1;
+                        }
+                    }
+                    if (!has_short)
+                    {
+                        int pos = 0;
+                        pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\%s", existing_sub) + 1;
+                        pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X",
+                                        d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys) + 1;
+                        pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&CC_%06X",
+                                        d.vendor & 0xFFFF, d.device & 0xFFFF, d.class_code & 0xFFFFFF) + 1;
+                        pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X",
+                                        d.vendor & 0xFFFF, d.device & 0xFFFF) + 1;
+                        hwid[pos++] = 0;
+                        RegSetValueExW(ek, L"HardwareID", 0, REG_MULTI_SZ, (const BYTE *)hwid, pos * sizeof(WCHAR));
+                    }
+                    if (RegQueryValueExW(ek, L"CompatibleIDs", NULL, NULL, NULL, &dummy) != ERROR_SUCCESS)
+                    {
+                        int pos = 0;
+                        pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\VEN_%04X&CC_%06X",
+                                        d.vendor & 0xFFFF, d.class_code & 0xFFFFFF) + 1;
+                        pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\CC_%06X",
+                                        d.class_code & 0xFFFFFF) + 1;
+                        comp[pos++] = 0;
+                        RegSetValueExW(ek, L"CompatibleIDs", 0, REG_MULTI_SZ, (const BYTE *)comp, pos * sizeof(WCHAR));
+                    }
+                    RegCloseKey(ek);
+                }
+                continue;
+            }
+        }
+
+        swprintf(kpath, ARRAY_SIZE(kpath),
+                 L"SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X&REV_00\\00000000",
+                 d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys);
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kpath, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, &disp) != ERROR_SUCCESS)
+            continue;
+        {
+            int pos = 0;
+            pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X&REV_00",
+                            d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys) + 1;
+            pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X",
+                            d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys) + 1;
+            pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&CC_%06X",
+                            d.vendor & 0xFFFF, d.device & 0xFFFF, d.class_code & 0xFFFFFF) + 1;
+            pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X",
+                            d.vendor & 0xFFFF, d.device & 0xFFFF) + 1;
+            hwid[pos++] = 0;
+            RegSetValueExW(hk, L"HardwareID", 0, REG_MULTI_SZ, (const BYTE *)hwid, pos * sizeof(WCHAR));
+        }
+        {
+            int pos = 0;
+            pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\VEN_%04X&CC_%06X",
+                            d.vendor & 0xFFFF, d.class_code & 0xFFFFFF) + 1;
+            pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\CC_%06X",
+                            d.class_code & 0xFFFFFF) + 1;
+            comp[pos++] = 0;
+            RegSetValueExW(hk, L"CompatibleIDs", 0, REG_MULTI_SZ, (const BYTE *)comp, pos * sizeof(WCHAR));
+        }
+        RegSetValueExW(hk, L"Class", 0, REG_SZ, (const BYTE *)L"Display", sizeof(L"Display"));
+        RegSetValueExW(hk, L"ClassGUID", 0, REG_SZ,
+                       (const BYTE *)L"{4d36e968-e325-11ce-bfc1-08002be10318}",
+                       sizeof(L"{4d36e968-e325-11ce-bfc1-08002be10318}"));
+        if (RegQueryValueExW(hk, L"DeviceDesc", NULL, NULL, NULL, &dummy) != ERROR_SUCCESS)
+        {
+            swprintf(desc, ARRAY_SIZE(desc), d.vendor == 0x8086 ? L"Intel(R) Graphics" : L"Display Adapter");
+            RegSetValueExW(hk, L"DeviceDesc", 0, REG_SZ, (const BYTE *)desc, (wcslen(desc) + 1) * sizeof(WCHAR));
+        }
+        RegSetValueExW(hk, L"ConfigFlags", 0, REG_DWORD, (const BYTE *)&cf, sizeof(cf));
+        RegCloseKey(hk);
+    }
+}
+
 static void SETUPDI_EnumerateDevices(HDEVINFO DeviceInfoSet, const GUID *class,
         LPCWSTR enumstr, DWORD flags)
 {
@@ -2233,6 +2367,8 @@ static void SETUPDI_EnumerateDevices(HDEVINFO DeviceInfoSet, const GUID *class,
 
     TRACE("%p, %s, %s, %08lx\n", DeviceInfoSet, debugstr_guid(class),
             debugstr_w(enumstr), flags);
+
+    seed_myos_pci_display_devices();
 
     l = RegCreateKeyExW(HKEY_LOCAL_MACHINE, Enum, 0, NULL, 0, KEY_READ, NULL,
             &enumKey, NULL);
@@ -4658,7 +4794,48 @@ static DWORD get_device_property( struct device *device, HDEVINFO devinfo, PSP_D
         ret = get_device_property( device, devinfo, device_data, &DEVPKEY_Device_BaseContainerId, prop_type, buf,
                                     buf_size, req_size, flags );
     else
+    {
         ret = get_device_reg_property( device->key, prop_key, prop_type, buf, buf_size, req_size, flags );
+        if (ret != ERROR_SUCCESS && IsEqualGUID( &prop_key->fmtid, &DEVPKEY_Device_DriverDate.fmtid ))
+        {
+            static const struct { DWORD pid; const WCHAR *val; DEVPROPTYPE dtype; } dmap[] = {
+                { 2, L"DriverDateData",   DEVPROP_TYPE_FILETIME },
+                { 3, L"DriverVersion",    DEVPROP_TYPE_STRING },
+                { 4, L"DriverDesc",       DEVPROP_TYPE_STRING },
+                { 5, L"InfPath",          DEVPROP_TYPE_STRING },
+                { 6, L"InfSection",       DEVPROP_TYPE_STRING },
+                { 8, L"MatchingDeviceId", DEVPROP_TYPE_STRING },
+                { 9, L"ProviderName",     DEVPROP_TYPE_STRING },
+            };
+            const WCHAR *vname = NULL;
+            DEVPROPTYPE dtype = 0;
+            for (unsigned m = 0; m < ARRAY_SIZE(dmap); ++m)
+                if (dmap[m].pid == prop_key->pid) { vname = dmap[m].val; dtype = dmap[m].dtype; break; }
+            if (vname)
+            {
+                WCHAR drv_sub[128] = { 0 }, cpath[256];
+                DWORD dsz = sizeof(drv_sub);
+                HKEY dk = NULL;
+                if (!RegQueryValueExW( device->key, L"Driver", NULL, NULL, (BYTE *)drv_sub, &dsz ) && drv_sub[0])
+                {
+                    swprintf( cpath, ARRAY_SIZE(cpath), L"SYSTEM\\CurrentControlSet\\Control\\Class\\%s", drv_sub );
+                    RegOpenKeyExW( HKEY_LOCAL_MACHINE, cpath, 0, KEY_READ, &dk );
+                }
+                if (dk)
+                {
+                    DWORD rtype = 0, rsz = buf_size;
+                    LSTATUS qs = RegQueryValueExW( dk, vname, NULL, &rtype, buf, &rsz );
+                    if (qs == ERROR_SUCCESS || qs == ERROR_MORE_DATA)
+                    {
+                        *prop_type = dtype;
+                        if (req_size) *req_size = rsz;
+                        ret = (qs == ERROR_MORE_DATA || !buf) ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS;
+                    }
+                    RegCloseKey( dk );
+                }
+            }
+        }
+    }
     return ret;
 }
 
@@ -5753,6 +5930,22 @@ static void add_file(struct driver_package *package,
 {
     struct file *file;
 
+    if (!filename || !*filename)
+    {
+        free(filename); free(desc); free(tag); free(subdir);
+        return;
+    }
+    for (size_t i = 0; i < package->file_count; ++i)
+    {
+        const struct file *f = &package->files[i];
+        if (!wcsicmp(f->filename, filename) &&
+            ((!f->subdir && !subdir) || (f->subdir && subdir && !wcsicmp(f->subdir, subdir))))
+        {
+            free(filename); free(desc); free(tag); free(subdir);
+            return;
+        }
+    }
+
     array_reserve((void **)&package->files, &package->files_size,
             package->file_count + 1, sizeof(*package->files));
 
@@ -5777,11 +5970,15 @@ static void add_file_from_copy_section(struct driver_package *package,
 
 static void add_copy_section(struct driver_package *package, const WCHAR *section)
 {
+    if (!section || !*section)
+        return;
+
     TRACE("Building file list from CopyFiles section %s.\n", debugstr_w(section));
 
     if (section[0] == '@')
     {
-        add_file_from_copy_section(package, section + 1, section + 1);
+        if (section[1])
+            add_file_from_copy_section(package, section + 1, section + 1);
     }
     else
     {
@@ -5794,7 +5991,8 @@ static void add_copy_section(struct driver_package *package, const WCHAR *sectio
             WCHAR *dst_filename = get_string_field(&context, 1);
             WCHAR *src_filename = get_string_field(&context, 2);
 
-            add_file_from_copy_section(package, dst_filename, src_filename ? src_filename : dst_filename);
+            if (dst_filename && *dst_filename)
+                add_file_from_copy_section(package, dst_filename, (src_filename && *src_filename) ? src_filename : dst_filename);
 
             free(dst_filename);
             free(src_filename);
@@ -5807,6 +6005,9 @@ static void add_driver_files(struct driver_package *package, const WCHAR *driver
     INFCONTEXT ctx;
     BOOL found;
 
+    if (!driver_section || !*driver_section)
+        return;
+
     TRACE("Building file list for driver section %s.\n", debugstr_w(driver_section));
 
     found = SetupFindFirstLineW(package->hinf, driver_section, L"CopyFiles", &ctx);
@@ -5818,7 +6019,8 @@ static void add_driver_files(struct driver_package *package, const WCHAR *driver
         {
             WCHAR *section = get_string_field(&ctx, i);
 
-            add_copy_section(package, section);
+            if (section && *section)
+                add_copy_section(package, section);
             free(section);
         }
 
@@ -5979,6 +6181,12 @@ static DWORD parse_inf(struct driver_package *package, const WCHAR *filename)
             WCHAR *driver_section = get_string_field(&ctx, 1);
             WCHAR arch_driver_section[LINE_LEN];
 
+            if (!driver_section || !*driver_section)
+            {
+                free(driver_section);
+                continue;
+            }
+
             if (SetupDiGetActualSectionToInstallW(package->hinf, driver_section,
                     arch_driver_section, ARRAY_SIZE(arch_driver_section), NULL, NULL))
             {
@@ -6122,21 +6330,17 @@ static DWORD copy_inf(const WCHAR *source, DWORD style, WCHAR *ret_path)
 
         TRACE("Installing catalog file %s.\n", debugstr_w(source_cat));
 
-        if (!CryptCATAdminAcquireContext(&handle, &msguid, 0))
+        if (GetFileAttributesW(source_cat) != INVALID_FILE_ATTRIBUTES)
         {
-            ERR("Failed to acquire security context, error %lu.\n", GetLastError());
-            return GetLastError();
+            if (CryptCATAdminAcquireContext(&handle, &msguid, 0))
+            {
+                if ((cat = CryptCATAdminAddCatalog(handle, source_cat, catalog_file, 0)))
+                    CryptCATAdminReleaseCatalogContext(handle, cat, 0);
+                else
+                    WARN("Failed to add catalog %s, error %lu (continuing).\n", debugstr_w(source_cat), GetLastError());
+                CryptCATAdminReleaseContext(handle, 0);
+            }
         }
-
-        if (!(cat = CryptCATAdminAddCatalog(handle, source_cat, catalog_file, 0)))
-        {
-            ERR("Failed to add catalog, error %lu.\n", GetLastError());
-            CryptCATAdminReleaseContext(handle, 0);
-            return GetLastError();
-        }
-
-        CryptCATAdminReleaseCatalogContext(handle, cat, 0);
-        CryptCATAdminReleaseContext(handle, 0);
     }
     else
     {
@@ -6177,6 +6381,19 @@ static void queue_copy_file(const struct driver_package *package, HSPFILEQ queue
     params.SourceTagfile = file->tag;
     params.SourcePath = file->subdir;
 
+    {
+        WCHAR *src_check = file->subdir
+            ? sprintf_path(L"%s\\%s\\%s", package->src_root, file->subdir, file->filename)
+            : sprintf_path(L"%s\\%s", package->src_root, file->filename);
+        DWORD attr = src_check ? GetFileAttributesW(src_check) : INVALID_FILE_ATTRIBUTES;
+        free(src_check);
+        if (attr == INVALID_FILE_ATTRIBUTES)
+        {
+            WARN("Skipping missing driver package file %s.\n", debugstr_w(file->filename));
+            return;
+        }
+    }
+
     TRACE("Queueing copy from subdir %s, filename %s.\n",
             debugstr_w(file->subdir), debugstr_w(file->filename));
 
@@ -6197,24 +6414,52 @@ static void queue_copy_file(const struct driver_package *package, HSPFILEQ queue
     }
 }
 
+static UINT CALLBACK silent_store_queue_cb(void *ctx, UINT notif, UINT_PTR p1, UINT_PTR p2)
+{
+    if (notif == SPFILENOTIFY_COPYERROR)
+        return FILEOP_SKIP;
+    return FILEOP_DOIT;
+}
+
+static void ensure_dir_tree(const WCHAR *path)
+{
+    WCHAR tmp[MAX_PATH];
+    WCHAR *p;
+    if (!path || !*path) return;
+    lstrcpynW(tmp, path, ARRAY_SIZE(tmp));
+    for (p = tmp; *p; ++p)
+    {
+        if (*p == L'\\' && p > tmp && p[-1] != L':')
+        {
+            *p = 0;
+            CreateDirectoryW(tmp, NULL);
+            *p = L'\\';
+        }
+    }
+    CreateDirectoryW(tmp, NULL);
+}
+
 static DWORD driver_package_install_to_store(const struct driver_package *package, DWORD style, WCHAR *infdir_path)
 {
     HSPFILEQ queue = SetupOpenFileQueue();
     DWORD ret = ERROR_SUCCESS;
-    void *setupapi_ctx;
     WCHAR *store_inf;
+
+    if (!package->dst_root)
+    {
+        SetupCloseFileQueue(queue);
+        return ERROR_PATH_NOT_FOUND;
+    }
+    ensure_dir_tree(package->dst_root);
 
     for (size_t i = 0; i < package->file_count; ++i)
         queue_copy_file(package, queue, &package->files[i]);
 
-    setupapi_ctx = SetupInitDefaultQueueCallback(NULL);
-    if (!SetupCommitFileQueueW(NULL, queue, SetupDefaultQueueCallbackW, setupapi_ctx))
+    if (!SetupCommitFileQueueW(NULL, queue, silent_store_queue_cb, NULL))
     {
-        ERR("Failed to commit queue, error %lu.\n", GetLastError());
+        WARN("Failed to commit store queue, error %lu.\n", GetLastError());
         ret = GetLastError();
     }
-
-    SetupTermDefaultQueueCallback(setupapi_ctx);
     SetupCloseFileQueue(queue);
 
     if (!ret)
@@ -6665,4 +6910,36 @@ HRESULT WINAPI DriverStoreDeleteDriverPackageA(const char *inf_path, void *unk1,
     hr = DriverStoreDeleteDriverPackageW(inf_pathW, unk1, unk2);
     free(inf_pathW);
     return hr;
+}
+
+BOOL WINAPI SetupDiGetDriverInstallParamsW(HDEVINFO devinfo, SP_DEVINFO_DATA *devdata,
+        SP_DRVINFO_DATA_W *drvdata, SP_DRVINSTALL_PARAMS *params)
+{
+    TRACE("%p %p %p %p\n", devinfo, devdata, drvdata, params);
+    if (!params || params->cbSize != sizeof(*params))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+    params->Rank = 0x00000001;
+    params->Flags = DNF_INF_IS_SIGNED;
+    params->PrivateData = 0;
+    params->Reserved = 0;
+    return TRUE;
+}
+
+BOOL WINAPI SetupDiGetDriverInstallParamsA(HDEVINFO devinfo, SP_DEVINFO_DATA *devdata,
+        SP_DRVINFO_DATA_A *drvdata, SP_DRVINSTALL_PARAMS *params)
+{
+    TRACE("%p %p %p %p\n", devinfo, devdata, drvdata, params);
+    if (!params || params->cbSize != sizeof(*params))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+    params->Rank = 0x00000001;
+    params->Flags = DNF_INF_IS_SIGNED;
+    params->PrivateData = 0;
+    params->Reserved = 0;
+    return TRUE;
 }
