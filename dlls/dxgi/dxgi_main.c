@@ -53,8 +53,33 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
     return TRUE;
 }
 
+/* MyOS (0121): Wine's DXGI/D3D11 stack runs on wined3d (OpenGL/Vulkan). If an
+ * OpenGL/Vulkan ICD (such as Nvidia's nvoglv64.dll during vkQueuePresentKHR's
+ * DXGI-layered present path) calls CreateDXGIFactory* while holding its own
+ * internal lock, entering wined3d re-enters the ICD on the same thread and
+ * deadlocks. Decline cleanly so the ICD falls back to native D3DKMTPresent. */
+static BOOL dxgi_called_from_icd(void *ret_addr)
+{
+    HMODULE icd, caller = NULL;
+
+    if (!ret_addr)
+        return FALSE;
+    if (!(icd = GetModuleHandleW(L"nvoglv64.dll")) && !(icd = GetModuleHandleW(L"nvoglv32.dll")))
+        return FALSE;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+            | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            (LPCWSTR)ret_addr, &caller) && caller == icd;
+}
+
 HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)
 {
+    if (dxgi_called_from_icd(__builtin_return_address(0)))
+    {
+        WARN("Declining re-entrant DXGI factory creation from GPU ICD.\n");
+        if (factory) *factory = NULL;
+        return DXGI_ERROR_UNSUPPORTED;
+    }
+
     TRACE("flags %#x, iid %s, factory %p.\n", flags, debugstr_guid(iid), factory);
 
     if (flags)
@@ -65,6 +90,13 @@ HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)
 
 HRESULT WINAPI CreateDXGIFactory1(REFIID iid, void **factory)
 {
+    if (dxgi_called_from_icd(__builtin_return_address(0)))
+    {
+        WARN("Declining re-entrant DXGI factory creation from GPU ICD.\n");
+        if (factory) *factory = NULL;
+        return DXGI_ERROR_UNSUPPORTED;
+    }
+
     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
 
     return dxgi_factory_create(iid, factory, TRUE);
@@ -72,6 +104,13 @@ HRESULT WINAPI CreateDXGIFactory1(REFIID iid, void **factory)
 
 HRESULT WINAPI CreateDXGIFactory(REFIID iid, void **factory)
 {
+    if (dxgi_called_from_icd(__builtin_return_address(0)))
+    {
+        WARN("Declining re-entrant DXGI factory creation from GPU ICD.\n");
+        if (factory) *factory = NULL;
+        return DXGI_ERROR_UNSUPPORTED;
+    }
+
     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
 
     return dxgi_factory_create(iid, factory, FALSE);
