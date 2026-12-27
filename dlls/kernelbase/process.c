@@ -855,9 +855,25 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetPriorityClass( HANDLE process )
  */
 BOOL WINAPI DECLSPEC_HOTPATCH GetProcessGroupAffinity( HANDLE process, USHORT *count, USHORT *array )
 {
-    FIXME( "(%p,%p,%p): stub\n", process, count, array );
-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-    return FALSE;
+    /* MyOS: every process runs in processor group 0 - one group, as on any machine with up to 64
+     * logical processors.  The stub's ERROR_CALL_NOT_IMPLEMENTED made the Java VM print "Attempt
+     * to get process group affinity failed: Call not implemented" twice at every start
+     * (os::active_processor_count); with one group it reads the process affinity mask instead. */
+    TRACE( "(%p,%p,%p)\n", process, count, array );
+    if (!count)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (*count < 1 || !array)
+    {
+        *count = 1;
+        SetLastError( ERROR_INSUFFICIENT_BUFFER );
+        return FALSE;
+    }
+    *count = 1;
+    array[0] = 0;
+    return TRUE;
 }
 
 
