@@ -1438,11 +1438,13 @@ INT WINAPI FillRect( HDC hdc, const RECT *rect, HBRUSH hbrush )
 
     if (hbrush <= (HBRUSH) (COLOR_MAX + 1)) hbrush = GetSysColorBrush( HandleToULong(hbrush) - 1 );
 
+    BOOL ret;
+
     prev_brush = SelectObject( hdc, hbrush );
-    PatBlt( hdc, rect->left, rect->top,
-              rect->right - rect->left, rect->bottom - rect->top, PATCOPY );
+    ret = PatBlt( hdc, rect->left, rect->top,
+                  rect->right - rect->left, rect->bottom - rect->top, PATCOPY );
     if (prev_brush) SelectObject( hdc, prev_brush );
-    return 1;
+    return ret;
 }
 
 

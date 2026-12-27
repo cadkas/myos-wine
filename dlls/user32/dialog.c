@@ -844,7 +844,11 @@ INT_PTR WINAPI DialogBoxParamA( HINSTANCE hInst, LPCSTR name,
     HRSRC hrsrc;
     LPCDLGTEMPLATEA ptr;
 
-    if (owner && !IsWindow(owner)) return 0;
+    if (owner && !IsWindow(owner))
+    {
+        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
+        return 0;
+    }
 
     if (!(hrsrc = FindResourceA( hInst, name, (LPSTR)RT_DIALOG ))) return -1;
     if (!(ptr = LoadResource(hInst, hrsrc))) return -1;
@@ -863,7 +867,11 @@ INT_PTR WINAPI DialogBoxParamW( HINSTANCE hInst, LPCWSTR name,
     HRSRC hrsrc;
     LPCDLGTEMPLATEW ptr;
 
-    if (owner && !IsWindow(owner)) return 0;
+    if (owner && !IsWindow(owner))
+    {
+        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
+        return 0;
+    }
 
     if (!(hrsrc = FindResourceW( hInst, name, (LPWSTR)RT_DIALOG ))) return -1;
     if (!(ptr = LoadResource(hInst, hrsrc))) return -1;
@@ -915,6 +923,7 @@ BOOL WINAPI EndDialog( HWND hwnd, INT_PTR retval )
 
     if (!(dlgInfo = DIALOG_get_info( hwnd, FALSE )))
     {
+        SetLastError( IsWindow( hwnd ) ? ERROR_WINDOW_NOT_DIALOG : ERROR_INVALID_WINDOW_HANDLE );
         ERR("got invalid window handle (%p); buggy app !?\n", hwnd);
         return FALSE;
     }
@@ -1312,6 +1321,7 @@ HWND WINAPI GetDlgItem( HWND hwndDlg, INT id )
     HWND hwnd = GetWindow( hwndDlg, GW_CHILD );
 
     if (hwnd) hwnd = DIALOG_IdToHwnd( hwnd, id, FALSE );
+    if (!hwnd && IsWindow( hwndDlg )) SetLastError( ERROR_CONTROL_ID_NOT_FOUND );
     return hwnd;
 }
 
@@ -1433,7 +1443,8 @@ UINT WINAPI GetDlgItemInt( HWND hwnd, INT id, BOOL *translated,
  */
 BOOL WINAPI CheckDlgButton( HWND hwnd, INT id, UINT check )
 {
-    SendDlgItemMessageW( hwnd, id, BM_SETCHECK, check, 0 );
+    if (!(hwnd = GetDlgItem( hwnd, id ))) return FALSE;
+    SendMessageW( hwnd, BM_SETCHECK, check, 0 );
     return TRUE;
 }
 
@@ -1507,7 +1518,11 @@ DWORD WINAPI GetDialogBaseUnits(void)
 BOOL WINAPI MapDialogRect( HWND hwnd, LPRECT rect )
 {
     DIALOGINFO * dlgInfo;
-    if (!(dlgInfo = DIALOG_get_info( hwnd, FALSE ))) return FALSE;
+    if (!(dlgInfo = DIALOG_get_info( hwnd, FALSE )))
+    {
+        SetLastError( IsWindow( hwnd ) ? ERROR_WINDOW_NOT_DIALOG : ERROR_INVALID_WINDOW_HANDLE );
+        return FALSE;
+    }
     rect->left   = MulDiv(rect->left, dlgInfo->xBaseUnit, 4);
     rect->right  = MulDiv(rect->right, dlgInfo->xBaseUnit, 4);
     rect->top    = MulDiv(rect->top, dlgInfo->yBaseUnit, 8);

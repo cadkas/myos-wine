@@ -48,7 +48,11 @@ static struct ntuser_property_list *get_properties( HWND hwnd, ULONG *count )
         if (!(props = HeapAlloc( GetProcessHeap(), 0, total * sizeof(*props) ))) break;
         if (!(status = NtUserBuildPropList( hwnd, total, props, count ))) return props;
         HeapFree( GetProcessHeap(), 0, props );
-        if (status != STATUS_BUFFER_TOO_SMALL) break;
+        if (status != STATUS_BUFFER_TOO_SMALL)
+        {
+            SetLastError( status == STATUS_INVALID_HANDLE ? ERROR_INVALID_WINDOW_HANDLE : RtlNtStatusToDosError( status ));
+            break;
+        }
         total = *count;  /* restart with larger buffer */
     }
     return NULL;
@@ -115,7 +119,10 @@ HANDLE WINAPI GetPropA( HWND hwnd, LPCSTR str )
  */
 HANDLE WINAPI GetPropW( HWND hwnd, LPCWSTR str )
 {
-    return NtUserGetProp( hwnd, str );
+    HANDLE ret = NtUserGetProp( hwnd, str );
+
+    if (!ret && !IS_INTRESOURCE(str) && IsWindow( hwnd )) SetLastError( ERROR_FILE_NOT_FOUND );      /* no such atom */
+    return ret;
 }
 
 
@@ -159,7 +166,10 @@ HANDLE WINAPI RemovePropA( HWND hwnd, LPCSTR str )
  */
 HANDLE WINAPI RemovePropW( HWND hwnd, LPCWSTR str )
 {
-    return NtUserRemoveProp( hwnd, str );
+    HANDLE ret = NtUserRemoveProp( hwnd, str );
+
+    if (!ret && !IS_INTRESOURCE(str) && IsWindow( hwnd )) SetLastError( ERROR_FILE_NOT_FOUND );
+    return ret;
 }
 
 

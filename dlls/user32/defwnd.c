@@ -91,7 +91,11 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
     if (!(full_handle = WIN_IsCurrentProcess( hwnd )))
     {
-        if (!IsWindow( hwnd )) return 0;
+        if (!IsWindow( hwnd ))
+        {
+            SetLastError( ERROR_INVALID_WINDOW_HANDLE );
+            return 0;
+        }
         ERR( "called for other process window %p\n", hwnd );
         return 0;
     }
@@ -157,7 +161,11 @@ LRESULT WINAPI DefWindowProcW(
 
     if (!(full_handle = WIN_IsCurrentProcess( hwnd )))
     {
-        if (!IsWindow( hwnd )) return 0;
+        if (!IsWindow( hwnd ))
+        {
+            SetLastError( ERROR_INVALID_WINDOW_HANDLE );
+            return 0;
+        }
         ERR( "called for other process window %p\n", hwnd );
         return 0;
     }

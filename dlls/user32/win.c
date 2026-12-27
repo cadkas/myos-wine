@@ -80,7 +80,7 @@ static BOOL enum_windows( HDESK desktop, HWND hwnd, DWORD tid, BOOL children,
         HeapFree( GetProcessHeap(), 0, list );
         if (status != STATUS_BUFFER_TOO_SMALL)
         {
-            SetLastError( RtlNtStatusToDosError( status ));
+            SetLastError( status == STATUS_INVALID_HANDLE ? ERROR_INVALID_WINDOW_HANDLE : RtlNtStatusToDosError( status ));
             return FALSE;
         }
     }
@@ -295,7 +295,7 @@ HWND WIN_CreateWindowEx( CREATESTRUCTW *cs, LPCWSTR className, HINSTANCE module,
     if (!NtUserGetClassInfoEx( module, &class, &info, NULL, FALSE ))
     {
         TRACE( "%s %p -> not found\n", debugstr_us(&class), module );
-        SetLastError( ERROR_CLASS_DOES_NOT_EXIST );
+        SetLastError( ERROR_CANNOT_FIND_WND_CLASS );
         return FALSE;
     }
 
@@ -488,6 +488,11 @@ HWND WINAPI DECLSPEC_HOTPATCH CreateWindowExW( DWORD exStyle, LPCWSTR className,
  */
 BOOL WINAPI CloseWindow( HWND hwnd )
 {
+    if (!IsWindow( hwnd ))
+    {
+        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
+        return FALSE;
+    }
     if (GetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD) return FALSE;
     NtUserShowWindow( hwnd, SW_MINIMIZE );
     return TRUE;
@@ -527,9 +532,7 @@ HWND WINAPI FindWindowExW( HWND parent, HWND child, const WCHAR *class, const WC
  */
 HWND WINAPI FindWindowA( LPCSTR className, LPCSTR title )
 {
-    HWND ret = FindWindowExA( 0, 0, className, title );
-    if (!ret) SetLastError (ERROR_CANNOT_FIND_WND_CLASS);
-    return ret;
+    return FindWindowExA( 0, 0, className, title );
 }
 
 

@@ -457,8 +457,7 @@ INT WINAPI GetClassNameA( HWND hwnd, LPSTR buffer, INT count )
     WCHAR tmpbuf[MAX_ATOM_LEN + 1];
     DWORD len;
 
-    if (count <= 0) return 0;
-    if (!GetClassNameW( hwnd, tmpbuf, ARRAY_SIZE( tmpbuf ))) return 0;
+    if (!GetClassNameW( hwnd, tmpbuf, ARRAY_SIZE( tmpbuf )) || count <= 0) return 0;
     RtlUnicodeToMultiByteN( buffer, count - 1, &len, tmpbuf, lstrlenW(tmpbuf) * sizeof(WCHAR) );
     buffer[len] = 0;
     return len;

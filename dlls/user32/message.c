@@ -996,6 +996,11 @@ UINT WINAPI RegisterWindowMessageA( LPCSTR name )
 
     TRACE( "%s\n", debugstr_a(name) );
 
+    if (!name)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return 0;
+    }
     RtlInitAnsiString( &ansi, name );
     RtlAnsiStringToUnicodeString( &str, &ansi, FALSE );
     return NtUserRegisterWindowMessage( &str );
@@ -1011,6 +1016,11 @@ UINT WINAPI RegisterWindowMessageW( LPCWSTR name )
 
     TRACE( "%s\n", debugstr_w(name) );
 
+    if (!name)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return 0;
+    }
     RtlInitUnicodeString( &str, name );
     return NtUserRegisterWindowMessage( &str );
 }
