@@ -144,7 +144,7 @@
 @ stdcall ExAllocatePoolWithQuotaTag(long long long)
 @ stdcall ExAllocatePoolWithTag(long long long)
 @ stub ExAllocatePoolWithTagPriority
-@ stub ExConvertExclusiveToSharedLite
+@ stdcall -fastcall ExConvertExclusiveToSharedLite(ptr)
 @ stdcall ExCreateCallback(ptr ptr long long)
 @ stdcall ExDeleteNPagedLookasideList(ptr)
 @ stdcall ExDeletePagedLookasideList(ptr)
@@ -396,7 +396,7 @@
 @ stub IoFastQueryNetworkAttributes
 @ extern IoFileObjectType
 @ stub IoForwardAndCatchIrp
-@ stub IoForwardIrpSynchronously
+@ stdcall IoForwardIrpSynchronously(ptr ptr)
 @ stub IoFreeController
 @ stub IoFreeErrorLogEntry
 @ stdcall IoFreeIrp(ptr)
@@ -408,7 +408,7 @@
 @ stub IoGetBootDiskInformation
 @ stdcall IoGetConfigurationInformation()
 @ stdcall IoGetCurrentProcess()
-@ stub IoGetDeviceAttachmentBaseRef
+@ stdcall IoGetDeviceAttachmentBaseRef(ptr)
 @ stub IoGetDeviceInterfaceAlias
 @ stdcall IoGetDeviceInterfacePropertyData(ptr ptr long long long ptr ptr ptr)
 @ stdcall IoGetDeviceInterfaces(ptr ptr long ptr)
@@ -432,7 +432,7 @@
 @ stdcall IoInitializeRemoveLockEx(ptr long long long long)
 @ stdcall IoInitializeTimer(ptr ptr ptr)
 @ stdcall IoInvalidateDeviceRelations(ptr long)
-@ stub IoInvalidateDeviceState
+@ stdcall IoInvalidateDeviceState(ptr)
 @ stdcall -arch=win64 IoIs32bitProcess(ptr)
 @ stub IoIsFileOriginRemote
 @ stub IoIsOperationSynchronous
@@ -475,7 +475,7 @@
 @ stdcall IoReportResourceUsage(ptr ptr ptr long ptr ptr long long ptr)
 @ stdcall IoReportTargetDeviceChange(ptr ptr)
 @ stdcall IoReportTargetDeviceChangeAsynchronous(ptr ptr ptr ptr)
-@ stub IoRequestDeviceEject
+@ stdcall IoRequestDeviceEject(ptr)
 @ stdcall IoReuseIrp(ptr long)
 @ stub IoSetCompletionRoutineEx
 @ stdcall IoSetDeviceInterfacePropertyData(ptr ptr long long long long ptr)
@@ -604,7 +604,7 @@
 @ stdcall KeInsertDeviceQueue(ptr ptr)
 @ stdcall KeInsertHeadQueue(ptr ptr) myos_KeInsertHeadQueue
 @ stdcall KeInsertQueue(ptr ptr) myos_KeInsertQueue
-@ stub KeInsertQueueApc
+@ stdcall KeInsertQueueApc(ptr ptr ptr long)
 @ stdcall KeInsertQueueDpc(ptr ptr ptr) myos_KeInsertQueueDpc
 @ stub KeIsAttachedProcess
 @ stub KeIsExecutingDpc
@@ -634,7 +634,7 @@
 @ stub KeReadStateMutant
 @ stub KeReadStateMutex
 @ stub KeReadStateQueue
-@ stub KeReadStateSemaphore
+@ stdcall KeReadStateSemaphore(ptr)
 @ stub KeReadStateTimer
 @ stdcall KeRegisterBugCheckCallback(ptr ptr ptr long ptr)
 @ stdcall KeRegisterBugCheckReasonCallback(ptr ptr long ptr)
@@ -689,7 +689,7 @@
 @ stdcall KeWaitForMutexObject(ptr long long long ptr)
 @ stdcall KeWaitForSingleObject(ptr long long long ptr)
 @ stdcall -arch=x86_64 KfRaiseIrql(long)
-@ stub KiBugCheckData
+@ extern KiBugCheckData
 @ stub KiCoprocessorError
 @ stub KiDeliverApc
 @ stub KiDispatchInterrupt
@@ -716,7 +716,7 @@
 @ stub MmAdvanceMdl
 @ stdcall MmAllocateContiguousMemory(long int64)
 @ stdcall MmAllocateContiguousMemorySpecifyCache(long int64 int64 int64 long)
-@ stub MmAllocateMappingAddress
+@ stdcall MmAllocateMappingAddress(long long)
 @ stdcall MmAllocateNonCachedMemory(long)
 @ stdcall MmAllocatePagesForMdl(int64 int64 int64 long)
 @ stdcall MmAllocatePagesForMdlEx(int64 int64 int64 long long long)
@@ -731,7 +731,7 @@
 @ stub MmForceSectionClosed
 @ stdcall MmFreeContiguousMemory(ptr)
 @ stdcall MmFreeContiguousMemorySpecifyCache(ptr long long)
-@ stub MmFreeMappingAddress
+@ stdcall MmFreeMappingAddress(ptr long)
 @ stdcall MmFreeNonCachedMemory(ptr long)
 @ stdcall MmFreePagesFromMdl(ptr)
 @ stdcall MmGetPhysicalAddress(ptr)
@@ -739,7 +739,7 @@
 @ stdcall MmGetSystemRoutineAddress(ptr)
 @ stub MmGetVirtualForPhysical
 @ stub MmGrowKernelStack
-@ stub MmHighestUserAddress
+@ extern MmHighestUserAddress
 @ stdcall MmIsAddressValid(ptr)
 @ stub MmIsDriverVerifying
 @ stub MmIsNonPagedSystemAddressValid
@@ -756,7 +756,7 @@
 @ stdcall MyosHwPciConfig(long long ptr long long long)
 @ stdcall MmMapLockedPages(ptr long)
 @ stdcall MmMapLockedPagesSpecifyCache(ptr long long ptr long long)
-@ stub MmMapLockedPagesWithReservedMapping
+@ stdcall MmMapLockedPagesWithReservedMapping(ptr long ptr long)
 @ stub MmMapMemoryDumpMdl
 @ stub MmMapUserAddressesToPage
 @ stub MmMapVideoDisplay
@@ -779,13 +779,13 @@
 @ stub MmSetAddressRangeModified
 @ stub MmSetBankedSection
 @ stub MmSizeOfMdl
-@ stub MmSystemRangeStart
+@ extern MmSystemRangeStart
 @ stub MmTrimAllSystemPagableMemory
 @ stdcall MmUnlockPagableImageSection(ptr)
 @ stdcall MmUnlockPages(ptr)
 @ stdcall MmUnmapIoSpace(ptr long)
 @ stdcall MmUnmapLockedPages(ptr ptr)
-@ stub MmUnmapReservedMapping
+@ stdcall MmUnmapReservedMapping(ptr long ptr)
 @ stub MmUnmapVideoDisplay
 @ stub MmUnmapViewInSessionSpace
 @ stub MmUnmapViewInSystemSpace
@@ -911,13 +911,13 @@
 @ stdcall ProbeForWrite(ptr long long)
 @ stdcall PsAcquireProcessExitSynchronization(ptr)
 @ stub PsAssignImpersonationToken
-@ stub PsChargePoolQuota
+@ stdcall PsChargePoolQuota(ptr long long)
 @ stub PsChargeProcessNonPagedPoolQuota
 @ stub PsChargeProcessPagedPoolQuota
 @ stub PsChargeProcessPoolQuota
 @ stub PsCreateSystemProcess
 @ stdcall PsCreateSystemThread(ptr long ptr long ptr ptr ptr)
-@ stub PsDereferenceImpersonationToken
+@ stdcall PsDereferenceImpersonationToken(ptr)
 @ stdcall PsDereferencePrimaryToken(ptr) myos_PsDereferencePrimaryToken
 @ stub PsDisableImpersonation
 @ stub PsEstablishWin32Callouts
@@ -970,7 +970,7 @@
 @ stub PsLookupProcessThreadByCid
 @ stdcall PsLookupThreadByThreadId(ptr ptr)
 @ extern PsProcessType
-@ stub PsReferenceImpersonationToken
+@ stdcall PsReferenceImpersonationToken(ptr ptr ptr ptr)
 @ stdcall PsReferencePrimaryToken(ptr) myos_PsReferencePrimaryToken
 @ stdcall PsReferenceProcessFilePointer(ptr ptr)
 @ stdcall PsReleaseProcessExitSynchronization(ptr)
@@ -978,7 +978,7 @@
 @ stdcall PsRemoveLoadImageNotifyRoutine(ptr)
 @ stub PsRestoreImpersonation
 @ stdcall PsResumeProcess(ptr)
-@ stub PsReturnPoolQuota
+@ stdcall PsReturnPoolQuota(ptr long long)
 @ stub PsReturnProcessNonPagedPoolQuota
 @ stub PsReturnProcessPagedPoolQuota
 @ stub PsRevertThreadToSelf
@@ -1336,7 +1336,7 @@
 @ stdcall RtlValidSid(ptr)
 @ stdcall RtlVerifyVersionInfo(ptr long int64)
 @ stdcall -arch=!i386 RtlVirtualUnwind(long long long ptr ptr ptr ptr ptr)
-@ stub RtlVolumeDeviceToDosName
+@ stdcall RtlVolumeDeviceToDosName(ptr ptr)
 @ stub RtlWalkFrameChain
 @ stdcall RtlWriteRegistryValue(long ptr ptr long ptr long)
 @ stub RtlZeroHeap
@@ -1355,7 +1355,7 @@
 @ stub SeAuditingFileOrGlobalEvents
 @ stub SeAuditingHardLinkEvents
 @ stub SeAuditingHardLinkEventsWithContext
-@ stub SeCaptureSecurityDescriptor
+@ stdcall SeCaptureSecurityDescriptor(ptr long long long ptr)
 @ stdcall SeCaptureSubjectContext(ptr)
 @ stub SeCloseObjectAuditAlarm
 @ stub SeCreateAccessState
@@ -1770,3 +1770,18 @@
 @ stdcall EtwSetInformation(int64 long ptr long) myos_EtwSetInformation
 @ stdcall MmCopyMemory(ptr int64 long long ptr) myos_MmCopyMemory
 @ stdcall MmSecureVirtualMemoryEx(ptr long long long) myos_MmSecureVirtualMemoryEx
+# MyOS (0111): Nvidia's display driver
+@ stdcall CmCallbackGetKeyObjectID(ptr ptr ptr ptr)
+@ stdcall CmRegisterCallbackEx(ptr ptr ptr ptr ptr ptr)
+@ stdcall ExDeleteLookasideListEx(ptr)
+@ stdcall ExEnterCriticalRegionAndAcquireResourceExclusive(ptr)
+@ stdcall ExInitializeLookasideListEx(ptr ptr ptr long long long long long)
+@ stdcall ExQueryTimerResolution(ptr ptr ptr)
+@ stdcall ExReleaseResourceAndLeaveCriticalRegion(ptr)
+@ stdcall IoQueueWorkItemEx(ptr ptr long ptr)
+@ stdcall KeQueryLogicalProcessorRelationship(ptr long ptr ptr)
+@ stdcall KeQueryUnbiasedInterruptTime()
+@ stdcall RtlCmDecodeMemIoResource(ptr ptr)
+@ stdcall RtlCmEncodeMemIoResource(ptr long int64 int64)
+@ stdcall RtlIoDecodeMemIoResource(ptr ptr ptr ptr)
+@ stdcall RtlIoEncodeMemIoResource(ptr long int64 int64 int64 int64)

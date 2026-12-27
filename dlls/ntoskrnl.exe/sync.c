@@ -1329,6 +1329,34 @@ void FASTCALL ExReleaseResourceLite( ERESOURCE *resource )
 }
 
 /***********************************************************************
+ *           ExConvertExclusiveToSharedLite  (NTOSKRNL.EXE.@)
+ *
+ * MyOS (0111): the exclusive owner keeps the resource, shared; waiting shared acquirers get it too.
+ */
+DEFINE_FASTCALL1_WRAPPER( ExConvertExclusiveToSharedLite )
+void FASTCALL ExConvertExclusiveToSharedLite( ERESOURCE *resource )
+{
+    ERESOURCE_THREAD thread = (ERESOURCE_THREAD)KeGetCurrentThread();
+    OWNER_ENTRY *entry;
+    KIRQL irql;
+
+    KeAcquireSpinLock( &resource->SpinLock, &irql );
+    if (!(resource->Flag & ResourceOwnedExclusive) || resource->OwnerEntry.OwnerThread != thread)
+    {
+        ERR( "resource %p is not owned exclusively by thread %#Ix\n", resource, thread );
+        KeReleaseSpinLock( &resource->SpinLock, irql );
+        return;
+    }
+    resource->Flag &= ~ResourceOwnedExclusive;
+    resource->OwnerEntry.OwnerThread = 0;
+    entry = resource_get_shared_entry( resource, thread );
+    entry->OwnerCount += resource->ActiveEntries;
+    if (resource->NumberOfSharedWaiters)
+        KeReleaseSemaphore( resource->SharedWaiters, IO_NO_INCREMENT, resource->NumberOfSharedWaiters, FALSE );
+    KeReleaseSpinLock( &resource->SpinLock, irql );
+}
+
+/***********************************************************************
  *           ExGetExclusiveWaiterCount   (NTOSKRNL.EXE.@)
  */
 ULONG WINAPI ExGetExclusiveWaiterCount( ERESOURCE *resource )

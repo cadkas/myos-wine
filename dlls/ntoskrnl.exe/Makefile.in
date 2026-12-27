@@ -9,6 +9,7 @@ SOURCES = \
 	instr.c \
 	myos_hw.c \
 	myos_kmd.c \
+	myos_nv.c \
 	ntoskrnl.c \
 	plugplay.idl \
 	pnp.c \
