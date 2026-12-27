@@ -191,18 +191,31 @@ static BOOL try_launch_win_browser( const WCHAR *exe_path, const WCHAR *url )
     return FALSE;
 }
 
+/* MyOS (0210): no browser yet - the App Center gets one.  ntdll's __myos_start_native starts a MyOS program; the 32-bit ntdll has none. */
+static BOOL get_a_browser( const WCHAR *url )
+{
+    int (CDECL *start_native)( const WCHAR *path, const WCHAR *args ) = (void *)GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "__myos_start_native" );
+    WCHAR *args;
+    BOOL ret;
+
+    if (!start_native) return sizeof(void *) == 4 && try_launch_win_browser( L"C:\\windows\\sysnative\\winebrowser.exe", url );
+    if (!(args = malloc( (lstrlenW( url ) + 32) * sizeof(WCHAR) ))) return FALSE;
+    swprintf( args, lstrlenW( url ) + 32, L"/run firefox \"%s\"", url );
+    ret = start_native( L"C:\\RUN.EXE", args ) > 0;
+    free( args );
+    return ret;
+}
+
 static BOOL try_launch_win_browsers( const WCHAR *configured, const WCHAR *url )
 {
     static const WCHAR *const win_browsers[] = {
         L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
         L"C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-        L"C:\\CHW157\\Application\\chrome.exe",
         L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
         L"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
         L"C:\\Program Files\\Mozilla Firefox\\firefox.exe",
         L"C:\\Program Files (x86)\\Mozilla Firefox\\firefox.exe",
         L"C:\\Firefox\\App\\Firefox64\\firefox.exe",
-        L"C:\\BROWSER.EXE",
     };
     WCHAR local_chrome[MAX_PATH];
     DWORD n;
@@ -226,7 +239,7 @@ static BOOL try_launch_win_browsers( const WCHAR *configured, const WCHAR *url )
     {
         if (try_launch_win_browser( win_browsers[i], url )) return TRUE;
     }
-    return FALSE;
+    return get_a_browser( url );
 }
 
 static int open_http_url( const WCHAR *url )
