@@ -966,8 +966,9 @@ static HRESULT WINAPI fw_policy_GetProfileByType(
 {
     fw_policy *This = impl_from_INetFwPolicy( iface );
 
-    FIXME("%p, %u, %p\n", This, profileType, profile);
-    return E_NOTIMPL;
+    /* MyOS: one profile for all kinds of networks */
+    TRACE("%p, %u, %p\n", This, profileType, profile);
+    return NetFwProfile_create( NULL, (void **)profile );
 }
 
 static const struct INetFwPolicyVtbl fw_policy_vtbl =
