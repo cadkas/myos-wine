@@ -483,8 +483,10 @@ static void set_default_font(void)
     ZeroMemory(&fmt, sizeof(fmt));
 
     fmt.cbSize = sizeof(fmt);
-    fmt.dwMask = CFM_FACE | CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE;
+    fmt.dwMask = CFM_FACE | CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_SIZE;
     fmt.dwEffects = 0;
+    fmt.yHeight = 11 * 20;   /* MyOS: 11 points; the rich edit control's own default is the pixel height of the
+                              * bitmap font "System", 4 points on a screen at 150 % */
 
     if(fileFormat & SF_RTF)
         font = L"Times New Roman";
@@ -2821,7 +2823,13 @@ int CALLBACK WinMain(HINSTANCE hInstance, HINSTANCE hOldInstance, LPSTR szCmdPar
     if (IsRectEmpty(&info.rcWork))
         x = y = CW_USEDEFAULT;
     /* MyOS: no saved position (the corner of the screen is only the default) - the system places the window */
-    if (!rc.left && !rc.top) x = y = CW_USEDEFAULT;
+    if (!rc.left && !rc.top)
+    {
+        x = y = CW_USEDEFAULT;
+        /* MyOS: not larger than the screen */
+        rc.right = min(rc.right, (info.rcMonitor.right - info.rcMonitor.left) * 4 / 5);
+        rc.bottom = min(rc.bottom, (info.rcMonitor.bottom - info.rcMonitor.top) * 4 / 5);
+    }
 
     hMainWnd = CreateWindowExW(0, L"WORDPADTOP", L"Wine Wordpad", WS_CLIPCHILDREN|WS_OVERLAPPEDWINDOW,
             x, y, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, hInstance, NULL);
