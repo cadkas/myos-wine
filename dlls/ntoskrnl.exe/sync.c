@@ -428,7 +428,11 @@ LONG WINAPI KeReleaseMutex( PRKMUTEX mutex, BOOLEAN wait )
 
     EnterCriticalSection( &sync_cs );
     ret = mutex->Header.SignalState++;
-    if (!ret && !mutex->Header.WaitListHead.Flink)
+    /* MyOS (0084): the Win32 mutex behind it was acquired by this (the owning) thread's wait - give it back, or a
+     * thread waiting meanwhile never gets it */
+    if (mutex->Header.WaitListHead.Blink && mutex->Header.WaitListHead.Blink != INVALID_HANDLE_VALUE)
+        ReleaseMutex( mutex->Header.WaitListHead.Blink );
+    if (mutex->Header.SignalState == 1 && !mutex->Header.WaitListHead.Flink && mutex->Header.WaitListHead.Blink)
     {
         CloseHandle( mutex->Header.WaitListHead.Blink );
         mutex->Header.WaitListHead.Blink = NULL;
