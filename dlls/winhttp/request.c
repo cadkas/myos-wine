@@ -3402,6 +3402,9 @@ static DWORD query_data_available( struct request *request, DWORD *available, BO
 
 done:
     TRACE( "%lu bytes available\n", count );
+    /* MyOS: the caller's result is written before the completion callback.  The callback may free
+     * what the pointer points into; a write after it lands in freed memory. */
+    if (!ret && available) *available = count;
     if (async)
     {
         if (!ret) send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE, &count, sizeof(count) );
@@ -3414,7 +3417,6 @@ done:
         }
     }
 
-    if (!ret && available) *available = count;
     return ret;
 }
 
@@ -3528,6 +3530,9 @@ static DWORD read_data( struct request *request, void *buffer, DWORD size, DWORD
 
     TRACE( "%lu bytes read\n", bytes_read );
     if (end_of_data_stream( request )) finished_reading( request );
+    /* MyOS: the caller's result is written before the completion callback.  The callback may free
+     * what the pointer points into; a write after it lands in freed memory. */
+    if (!ret && read) *read = bytes_read;
     if (async)
     {
         if (!ret) send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, buffer, bytes_read );
@@ -3540,7 +3545,6 @@ static DWORD read_data( struct request *request, void *buffer, DWORD size, DWORD
         }
     }
 
-    if (!ret && read) *read = bytes_read;
     return ret;
 }
 
@@ -3648,6 +3652,9 @@ static DWORD write_data( struct request *request, const void *buffer, DWORD to_w
 
     ret = netconn_send( request->netconn, buffer, to_write, &num_bytes, NULL );
 
+    /* MyOS: the caller's result is written before the completion callback.  The callback may free
+     * what the pointer points into; a write after it lands in freed memory. */
+    if (!ret && written) *written = num_bytes;
     if (async)
     {
         if (!ret) send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE, &num_bytes, sizeof(num_bytes) );
@@ -3659,7 +3666,6 @@ static DWORD write_data( struct request *request, const void *buffer, DWORD to_w
             send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, &result, sizeof(result) );
         }
     }
-    if (!ret && written) *written = num_bytes;
     return ret;
 }
 
