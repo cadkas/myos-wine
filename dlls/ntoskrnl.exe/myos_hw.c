@@ -1131,6 +1131,75 @@ BOOLEAN WINAPI myos_KeSetCoalescableTimer( KTIMER *timer, LARGE_INTEGER due, ULO
 }
 
 /* power settings (lid, display timeout ...): accepted, never reported */
+/* MyOS (0083): SeExports - the privilege LUIDs and well-known SIDs drivers read through the data export */
+#define MYOS_SID(name, auth, n, ...) \
+    static struct { BYTE Revision, SubAuthorityCount; SID_IDENTIFIER_AUTHORITY IdentifierAuthority; DWORD SubAuthority[n]; } \
+    name = { 1, n, { { 0, 0, 0, 0, 0, auth } }, { __VA_ARGS__ } }
+MYOS_SID( se_null_sid, 0, 1, 0 );
+MYOS_SID( se_world_sid, 1, 1, 0 );
+MYOS_SID( se_local_sid, 2, 1, 0 );
+MYOS_SID( se_creator_owner_sid, 3, 1, 0 );
+MYOS_SID( se_creator_group_sid, 3, 1, 1 );
+static struct { BYTE Revision, SubAuthorityCount; SID_IDENTIFIER_AUTHORITY IdentifierAuthority; } se_nt_authority_sid = { 1, 0, { { 0, 0, 0, 0, 0, 5 } } };
+MYOS_SID( se_dialup_sid, 5, 1, 1 );
+MYOS_SID( se_network_sid, 5, 1, 2 );
+MYOS_SID( se_batch_sid, 5, 1, 3 );
+MYOS_SID( se_interactive_sid, 5, 1, 4 );
+MYOS_SID( se_local_system_sid, 5, 1, 18 );
+MYOS_SID( se_admins_sid, 5, 2, 32, 544 );
+MYOS_SID( se_users_sid, 5, 2, 32, 545 );
+MYOS_SID( se_guests_sid, 5, 2, 32, 546 );
+MYOS_SID( se_power_users_sid, 5, 2, 32, 547 );
+MYOS_SID( se_account_ops_sid, 5, 2, 32, 548 );
+MYOS_SID( se_system_ops_sid, 5, 2, 32, 549 );
+MYOS_SID( se_print_ops_sid, 5, 2, 32, 550 );
+MYOS_SID( se_backup_ops_sid, 5, 2, 32, 551 );
+MYOS_SID( se_authenticated_users_sid, 5, 1, 11 );
+MYOS_SID( se_restricted_sid, 5, 1, 12 );
+MYOS_SID( se_anonymous_sid, 5, 1, 7 );
+MYOS_SID( se_local_service_sid, 5, 1, 19 );
+MYOS_SID( se_network_service_sid, 5, 1, 20 );
+MYOS_SID( se_iuser_sid, 5, 1, 17 );
+MYOS_SID( se_untrusted_sid, 16, 1, 0 );
+MYOS_SID( se_low_sid, 16, 1, 4096 );
+MYOS_SID( se_medium_sid, 16, 1, 8192 );
+MYOS_SID( se_high_sid, 16, 1, 12288 );
+MYOS_SID( se_system_mandatory_sid, 16, 1, 16384 );
+MYOS_SID( se_owner_rights_sid, 3, 1, 4 );
+MYOS_SID( se_all_app_packages_sid, 15, 2, 2, 1 );
+MYOS_SID( se_user_mode_drivers_sid, 5, 6, 84, 0, 0, 0, 0, 0 );
+MYOS_SID( se_proc_trust_win_tcb_sid, 19, 2, 1024, 8192 );
+MYOS_SID( se_trusted_installer_sid, 5, 6, 80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464 );
+#define L(v) { (v), 0 }
+static struct
+{
+    LUID priv[23];                /* SeCreateTokenPrivilege .. SeRemoteShutdownPrivilege */
+    void *sid1[22];               /* SeNullSid .. SeAnonymousLogonSid */
+    LUID priv2[3];                /* SeUndockPrivilege, SeSyncAgentPrivilege, SeEnableDelegationPrivilege */
+    void *sid2[2];                /* SeLocalServiceSid, SeNetworkServiceSid */
+    LUID priv3[8];                /* SeManageVolumePrivilege .. SeCreateSymbolicLinkPrivilege */
+    void *sid3[11];               /* SeIUserSid .. SeOwnerRightsSid, SeAllAppPackagesSid, SeUserModeDriversSid,
+                                     SeProcTrustWinTcbSid, SeTrustedInstallerSid */
+    LUID priv4[1];                /* SeDelegateSessionUserImpersonatePrivilege */
+} se_exports =
+{
+    { L(2), L(3), L(4), L(5), L(6), L(7), L(8), L(9), L(10), L(15), L(14), L(11), L(12), L(13), L(16), L(17), L(18),
+      L(19), L(20), L(21), L(22), L(23), L(24) },
+    { &se_null_sid, &se_world_sid, &se_local_sid, &se_creator_owner_sid, &se_creator_group_sid, &se_nt_authority_sid,
+      &se_dialup_sid, &se_network_sid, &se_batch_sid, &se_interactive_sid, &se_local_system_sid, &se_admins_sid,
+      &se_users_sid, &se_guests_sid, &se_power_users_sid, &se_account_ops_sid, &se_system_ops_sid, &se_print_ops_sid,
+      &se_backup_ops_sid, &se_authenticated_users_sid, &se_restricted_sid, &se_anonymous_sid },
+    { L(25), L(26), L(27) },
+    { &se_local_service_sid, &se_network_service_sid },
+    { L(28), L(29), L(30), L(31), L(32), L(33), L(34), L(35) },
+    { &se_iuser_sid, &se_untrusted_sid, &se_low_sid, &se_medium_sid, &se_high_sid, &se_system_mandatory_sid,
+      &se_owner_rights_sid, &se_all_app_packages_sid, &se_user_mode_drivers_sid, &se_proc_trust_win_tcb_sid,
+      &se_trusted_installer_sid },
+    { L(36) },
+};
+#undef L
+void *SeExports = &se_exports;
+
 /* MyOS (0082): the callback gets the setting's current value once at registration, as on Windows */
 static const struct { GUID guid; ULONG value; const char *name; } power_settings[] = {
     { {0xba3e0f4d, 0xb817, 0x4094, {0xa2, 0xd1, 0xd5, 0x63, 0x79, 0xe6, 0xa0, 0xf3}}, 1, "lid switch (open)" },
