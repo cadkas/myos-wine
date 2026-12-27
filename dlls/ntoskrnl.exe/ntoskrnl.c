@@ -4003,12 +4003,29 @@ void WINAPI KeBugCheckEx(ULONG code, ULONG_PTR param1, ULONG_PTR param2, ULONG_P
     ExitProcess( code );
 }
 
+/* MyOS: a driver that serves another process and gets addresses of it (the display drivers, wine/myosdxg/borrow.h):
+ * who knows how to reach that memory is asked, and an address that is not there raises the exception the driver
+ * expects.  Without such a function every address is taken as before. */
+static BOOLEAN (NTAPI *probe_client_memory)( void *address, SIZE_T length, BOOLEAN write );
+
+void WINAPI MyosHwSetProbe( void *function )
+{
+    probe_client_memory = function;
+}
+
+static void probe_memory( void *address, SIZE_T length, BOOLEAN write )
+{
+    if (length && probe_client_memory && !probe_client_memory( address, length, write ))
+        RtlRaiseStatus( STATUS_ACCESS_VIOLATION );
+}
+
 /***********************************************************************
  *           ProbeForRead   (NTOSKRNL.EXE.@)
  */
 void WINAPI ProbeForRead(void *address, SIZE_T length, ULONG alignment)
 {
-    FIXME("(%p %Iu %lu) stub\n", address, length, alignment);
+    TRACE("(%p %Iu %lu)\n", address, length, alignment);
+    probe_memory( address, length, FALSE );
 }
 
 /***********************************************************************
@@ -4016,7 +4033,8 @@ void WINAPI ProbeForRead(void *address, SIZE_T length, ULONG alignment)
  */
 void WINAPI ProbeForWrite(void *address, SIZE_T length, ULONG alignment)
 {
-    FIXME("(%p %Iu %lu) stub\n", address, length, alignment);
+    TRACE("(%p %Iu %lu)\n", address, length, alignment);
+    probe_memory( address, length, TRUE );
 }
 
 /***********************************************************************

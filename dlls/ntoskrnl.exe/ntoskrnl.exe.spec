@@ -754,6 +754,7 @@
 @ stdcall MyosHwInterruptVector(long long)
 @ stdcall MyosHwPciBar(long long long ptr ptr ptr)
 @ stdcall MyosHwPciConfig(long long ptr long long long)
+@ stdcall MyosHwSetProbe(ptr)
 @ stdcall MmMapLockedPages(ptr long)
 @ stdcall MmMapLockedPagesSpecifyCache(ptr long long ptr long long)
 @ stdcall MmMapLockedPagesWithReservedMapping(ptr long ptr long)
