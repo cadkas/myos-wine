@@ -107,9 +107,44 @@ HRESULT WINAPI DwmInvalidateIconicBitmaps(HWND hwnd)
 /**********************************************************************
  *           DwmSetWindowAttribute         (DWMAPI.@)
  */
+/* MyOS: win32u paints the frame the desktop compositor draws on Windows; it finds what the program asked for in
+ * these window properties */
+static void set_frame_property(HWND hwnd, const WCHAR *name, ULONG_PTR value)
+{
+    if ((ULONG_PTR)GetPropW(hwnd, name) == value) return;
+    if (value) SetPropW(hwnd, name, (HANDLE)value);
+    else RemovePropW(hwnd, name);
+    if (IsWindowVisible(hwnd)) RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN);
+}
+
 HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attribute, DWORD size)
 {
     static BOOL once;
+    DWORD value;
+
+    if (!IsWindow(hwnd)) return E_HANDLE;
+    if (attribute && size >= sizeof(value))
+    {
+        value = *(const DWORD *)attribute;
+        switch (attributenum)
+        {
+        case DWMWA_NCRENDERING_POLICY:
+            set_frame_property(hwnd, L"MyOSDwmNoFrame", value == DWMNCRP_DISABLED);
+            return S_OK;
+        case 19:    /* dark mode before Windows 10 20H1 */
+        case DWMWA_USE_IMMERSIVE_DARK_MODE:
+            set_frame_property(hwnd, L"MyOSDwmDark", !!value);
+            return S_OK;
+        case DWMWA_BORDER_COLOR:
+        case DWMWA_CAPTION_COLOR:
+        case DWMWA_TEXT_COLOR:
+            /* 0xffffffff = the default colour, 0xfffffffe = none (outline only) */
+            set_frame_property(hwnd, attributenum == DWMWA_BORDER_COLOR ? L"MyOSDwmBorder" :
+                               attributenum == DWMWA_CAPTION_COLOR ? L"MyOSDwmCaption" : L"MyOSDwmText",
+                               value >= 0xfffffffe ? 0 : (value & 0xffffff) | 0x1000000);
+            return S_OK;
+        }
+    }
 
     if (!once++) FIXME("(%p, %lx, %p, %lx) stub\n", hwnd, attributenum, attribute, size);
 
@@ -224,6 +259,39 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
             hr = HRESULT_FROM_WIN32(GetLastError());
 
         SetThreadDpiAwarenessContext(context);
+        break;
+    }
+    /* MyOS */
+    case DWMWA_NCRENDERING_ENABLED:
+    case DWMWA_CLOAKED:
+    case DWMWA_USE_IMMERSIVE_DARK_MODE:
+        if (!pv_attribute) return E_INVALIDARG;
+        if (size < sizeof(DWORD)) return E_NOT_SUFFICIENT_BUFFER;
+        *(DWORD *)pv_attribute = attribute == DWMWA_CLOAKED ? 0 :
+                                 attribute == DWMWA_USE_IMMERSIVE_DARK_MODE ? !!GetPropW(hwnd, L"MyOSDwmDark") :
+                                 (GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && !GetPropW(hwnd, L"MyOSDwmNoFrame");
+        hr = S_OK;
+        break;
+    case DWMWA_CAPTION_BUTTON_BOUNDS:
+    {
+        RECT *rect = pv_attribute, window;
+        LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+        UINT dpi = GetDpiForWindow(hwnd);
+        int frame, height, width;
+
+        if (!rect) return E_INVALIDARG;
+        if (size < sizeof(*rect)) return E_NOT_SUFFICIENT_BUFFER;
+        SetRectEmpty(rect);
+        if ((style & (WS_CAPTION | WS_SYSMENU)) == (WS_CAPTION | WS_SYSMENU) && GetWindowRect(hwnd, &window))
+        {
+            frame = GetSystemMetricsForDpi((style & WS_THICKFRAME) ? SM_CXSIZEFRAME : SM_CXFIXEDFRAME, dpi) +
+                    GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            height = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+            width = height;
+            if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) width += 2 * GetSystemMetricsForDpi(SM_CXSIZE, dpi);
+            SetRect(rect, window.right - window.left - frame - width, 1, window.right - window.left - frame, frame + height);
+        }
+        hr = S_OK;
         break;
     }
     default:
