@@ -180,12 +180,13 @@ VOID WINAPI MmUnmapIoSpace( PVOID base, SIZE_T size )
     drv_call( DRV_UNMAP, &r );
 }
 
-static void *alloc_contiguous( SIZE_T size )
+static void *alloc_contiguous_cache( SIZE_T size, MEMORY_CACHING_TYPE cache )
 {
     struct drv_req r = { 0 };
     unsigned int i;
 
     r.size = size;
+    r.value = (cache == MmWriteCombined) ? 2u : (cache == MmNonCached) ? 3u : 0u;
     if (!size || drv_call( DRV_DMA_ALLOC, &r )) return NULL;
     EnterCriticalSection( &hw_cs );
     for (i = 0; i < ARRAY_SIZE(dma); i++) if (!dma[i].va) break;
@@ -195,13 +196,18 @@ static void *alloc_contiguous( SIZE_T size )
     return (void *)(ULONG_PTR)r.va;
 }
 
+static void *alloc_contiguous( SIZE_T size )
+{
+    return alloc_contiguous_cache( size, MmCached );
+}
+
 /***********************************************************************
  *           MmAllocateContiguousMemory   (NTOSKRNL.EXE.@)
  */
 PVOID WINAPI MmAllocateContiguousMemory( SIZE_T size, PHYSICAL_ADDRESS highest )
 {
     if ((ULONGLONG)highest.QuadPart < 0xffffffffull) FIXME( "limit %s: memory below 4 GB is handed out\n", wine_dbgstr_longlong(highest.QuadPart) );
-    return alloc_contiguous( size );
+    return alloc_contiguous_cache( size, MmCached );
 }
 
 /***********************************************************************
@@ -210,7 +216,7 @@ PVOID WINAPI MmAllocateContiguousMemory( SIZE_T size, PHYSICAL_ADDRESS highest )
 PVOID WINAPI MmAllocateContiguousMemorySpecifyCache( SIZE_T size, PHYSICAL_ADDRESS lowest, PHYSICAL_ADDRESS highest,
                                                      PHYSICAL_ADDRESS boundary, MEMORY_CACHING_TYPE cache )
 {
-    return alloc_contiguous( size );
+    return alloc_contiguous_cache( size, cache );
 }
 
 /***********************************************************************
@@ -261,7 +267,7 @@ PMDL WINAPI MmAllocatePagesForMdlEx( PHYSICAL_ADDRESS low, PHYSICAL_ADDRESS high
     if (pages > 16384) pages = 16384;               /* one block of the driver host: 64 MB (graphics drivers) */
     while (pages)
     {
-        if ((va = alloc_contiguous( pages << 12 )))
+        if ((va = alloc_contiguous_cache( pages << 12, cache )))
         {
             phys = MmGetPhysicalAddress( va ).QuadPart;
             if (phys && (ULONGLONG)high.QuadPart >= phys + (pages << 12) - 1 && (ULONGLONG)low.QuadPart <= phys) break;
