@@ -96,7 +96,7 @@ ULONG WINAPI MyosHwPciConfig( ULONG bus, ULONG slot, void *buffer, ULONG offset,
         if (!write && !offset && length >= 2) { p[0] = p[1] = 0xff; return 2; }
         return 0;
     }
-    while (done < length && offset + done < 256)
+    while (done < length && offset + done < 4096)   /* MyOS (0097): PCIe extended space through ECAM */
     {
         unsigned int at = offset + done, n = length - done;
 
