@@ -547,6 +547,17 @@ static void wined3d_swapchain_gl_rotate(struct wined3d_swapchain *swapchain, str
     if (swapchain->state.desc.backbuffer_count < 2)
         return;
 
+    /* MyOS: a flip-sequential swap chain keeps its frame.  With DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
+     * and Present1's dirty rectangles a program redraws only what changed: DXGI brings the next
+     * back buffer up to the frame just presented, so every back buffer the program gets holds the
+     * previous frame.  Rotating the buffers handed it the frame before that one instead - Office
+     * (ribbon, title bar) showed alternating frames, one of them with parts that were never drawn:
+     * black areas until something forced a full redraw.  Without the rotation the one back buffer
+     * always holds the last frame, which is what such a program relies on; a program that redraws
+     * everything does not notice. */
+    if (swapchain->state.desc.swap_effect == WINED3D_SWAP_EFFECT_FLIP_SEQUENTIAL)
+        return;
+
     texture_prev = wined3d_texture_gl(swapchain->back_buffers[0]);
 
     /* Back buffer 0 is already in the draw binding. */
@@ -1369,6 +1380,14 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
     back->bitmap = bitmap;
     swapchain->back_buffers[0]->resource.heap_pointer = heap_pointer;
     swapchain->back_buffers[0]->resource.heap_memory = heap_memory;
+
+    /* MyOS: flip sequential - the back buffer the program draws into next holds the frame just
+     * presented (see wined3d_swapchain_gl_rotate) */
+    if (swapchain->state.desc.swap_effect == WINED3D_SWAP_EFFECT_FLIP_SEQUENTIAL
+            && swapchain->back_buffers[0]->resource.heap_memory && swapchain->front_buffer->resource.heap_memory
+            && swapchain->back_buffers[0]->resource.size == swapchain->front_buffer->resource.size)
+        memcpy(swapchain->back_buffers[0]->resource.heap_memory, swapchain->front_buffer->resource.heap_memory,
+                swapchain->front_buffer->resource.size);
 
     SetRect(&swapchain->front_buffer_update, 0, 0,
             swapchain->front_buffer->resource.width,
