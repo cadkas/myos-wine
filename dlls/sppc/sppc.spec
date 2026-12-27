@@ -23,45 +23,45 @@
 @ stub SLDepositOfflineConfirmationId
 @ stub SLDepositOfflineConfirmationIdEx
 @ stub SLDepositStoreToken
-@ stub SLFireEvent
+@ stdcall SLFireEvent(ptr wstr ptr)
 @ stub SLGatherMigrationBlob
 @ stub SLGatherMigrationBlobEx
 @ stub SLGenerateOfflineInstallationId
 @ stub SLGenerateOfflineInstallationIdEx
 @ stub SLGetActiveLicenseInfo
-@ stub SLGetApplicationInformation
-@ stub SLGetApplicationPolicy
+@ stdcall SLGetApplicationInformation(ptr ptr wstr ptr ptr ptr)
+@ stdcall SLGetApplicationPolicy(ptr wstr ptr ptr ptr)
 @ stub SLGetAuthenticationResult
 @ stub SLGetEncryptedPIDEx
-@ stub SLGetGenuineInformation
+@ stdcall SLGetGenuineInformation(ptr wstr ptr ptr ptr)
 @ stdcall SLGetInstalledProductKeyIds(ptr ptr ptr ptr)
-@ stub SLGetLicense
-@ stub SLGetLicenseFileId
+@ stdcall SLGetLicense(ptr ptr ptr ptr)
+@ stdcall SLGetLicenseFileId(ptr long ptr ptr)
 @ stdcall SLGetLicenseInformation(ptr ptr wstr ptr ptr ptr)
 @ stdcall SLGetLicensingStatusInformation(ptr ptr ptr wstr ptr ptr)
-@ stub SLGetPKeyId
+@ stdcall SLGetPKeyId(ptr wstr wstr long ptr ptr)
 @ stdcall SLGetPKeyInformation(ptr ptr wstr ptr ptr ptr)
-@ stub SLGetPolicyInformation
+@ stdcall SLGetPolicyInformation(ptr wstr ptr ptr ptr)
 @ stdcall SLGetPolicyInformationDWORD(ptr wstr ptr)
-@ stub SLGetProductSkuInformation
+@ stdcall SLGetProductSkuInformation(ptr ptr wstr ptr ptr ptr)
 @ stdcall SLGetSLIDList(ptr long ptr long ptr ptr)
-@ stub SLGetServiceInformation
+@ stdcall SLGetServiceInformation(ptr wstr ptr ptr ptr)
 @ stdcall SLInstallLicense(ptr long ptr ptr)
 @ stdcall SLInstallProofOfPurchase(ptr wstr wstr long ptr ptr)
 @ stub SLInstallProofOfPurchaseEx
 @ stub SLIsGenuineLocalEx
-@ stub SLLoadApplicationPolicies
+@ stdcall SLLoadApplicationPolicies(ptr ptr long ptr)
 @ stdcall SLOpen(ptr)
 @ stdcall SLPersistApplicationPolicies(ptr ptr long)
 @ stub SLPersistRTSPayloadOverride
 @ stub SLReArm
-@ stub SLRegisterEvent
+@ stdcall SLRegisterEvent(ptr wstr ptr ptr)
 @ stub SLRegisterPlugin
 @ stub SLSetAuthenticationData
-@ stub SLSetCurrentProductKey
+@ stdcall SLSetCurrentProductKey(ptr ptr ptr)
 @ stub SLSetGenuineInformation
 @ stdcall SLUninstallLicense(ptr ptr)
 @ stdcall SLUninstallProofOfPurchase(ptr ptr)
-@ stub SLUnloadApplicationPolicies
-@ stub SLUnregisterEvent
+@ stdcall SLUnloadApplicationPolicies(ptr long)
+@ stdcall SLUnregisterEvent(ptr wstr ptr ptr)
 @ stub SLUnregisterPlugin

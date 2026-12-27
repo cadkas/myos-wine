@@ -304,3 +304,145 @@ HRESULT WINAPI SLConsumeRight(HSLC handle, const SLID *app, const SLID *product,
           debugstr_w(right), reserved);
     return SL_E_RIGHT_NOT_GRANTED;
 }
+
+/* ---- MyOS: the queries a program makes at run time ---------------------------------------------
+ * Nothing is licensed by this store, and every query says so in the way the Software Protection
+ * Platform does: policies load (an empty set), a single policy / property is "value not found",
+ * events register and never fire.  Microsoft Office asks these at every start; as unimplemented
+ * exports they ended the program. */
+
+HRESULT WINAPI SLLoadApplicationPolicies(const SLID *app, const SLID *product, DWORD flags, void **context)
+{
+    FIXME("(%s %s %#lx %p) an empty policy set\n", wine_dbgstr_guid(app), wine_dbgstr_guid(product), flags, context);
+    if (!context) return E_INVALIDARG;
+    *context = (void *)(ULONG_PTR)0x534c5031;      /* "SLP1": nothing behind it */
+    return S_OK;
+}
+
+HRESULT WINAPI SLUnloadApplicationPolicies(void *context, DWORD flags)
+{
+    TRACE("(%p %#lx)\n", context, flags);
+    return S_OK;
+}
+
+HRESULT WINAPI SLGetApplicationPolicy(void *context, const WCHAR *name, UINT *type, UINT *size, BYTE **value)
+{
+    FIXME("(%p %s %p %p %p) not found\n", context, debugstr_w(name), type, size, value);
+    return SL_E_VALUE_NOT_FOUND;
+}
+
+HRESULT WINAPI SLGetPolicyInformation(HSLC handle, const WCHAR *name, UINT *type, UINT *size, BYTE **value)
+{
+    FIXME("(%p %s %p %p %p) not found\n", handle, debugstr_w(name), type, size, value);
+    return SL_E_VALUE_NOT_FOUND;
+}
+
+HRESULT WINAPI SLGetProductSkuInformation(HSLC handle, const SLID *product, const WCHAR *name, UINT *type,
+                                          UINT *size, BYTE **value)
+{
+    FIXME("(%p %s %s %p %p %p) not found\n", handle, wine_dbgstr_guid(product), debugstr_w(name), type, size, value);
+    return SL_E_VALUE_NOT_FOUND;
+}
+
+HRESULT WINAPI SLGetApplicationInformation(HSLC handle, const SLID *app, const WCHAR *name, UINT *type,
+                                           UINT *size, BYTE **value)
+{
+    FIXME("(%p %s %s %p %p %p) not found\n", handle, wine_dbgstr_guid(app), debugstr_w(name), type, size, value);
+    return SL_E_VALUE_NOT_FOUND;
+}
+
+HRESULT WINAPI SLGetServiceInformation(HSLC handle, const WCHAR *name, UINT *type, UINT *size, BYTE **value)
+{
+    FIXME("(%p %s %p %p %p) not found\n", handle, debugstr_w(name), type, size, value);
+    return SL_E_VALUE_NOT_FOUND;
+}
+
+HRESULT WINAPI SLGetGenuineInformation(const SLID *app, const WCHAR *name, UINT *type, UINT *size, BYTE **value)
+{
+    FIXME("(%s %s %p %p %p) not found\n", wine_dbgstr_guid(app), debugstr_w(name), type, size, value);
+    return SL_E_VALUE_NOT_FOUND;
+}
+
+HRESULT WINAPI SLRegisterEvent(HSLC handle, const WCHAR *name, const SLID *app, HANDLE event)
+{
+    FIXME("(%p %s %s %p) noted, never signalled\n", handle, debugstr_w(name), wine_dbgstr_guid(app), event);
+    return S_OK;
+}
+
+HRESULT WINAPI SLUnregisterEvent(HSLC handle, const WCHAR *name, const SLID *app, HANDLE event)
+{
+    TRACE("(%p %s %s %p)\n", handle, debugstr_w(name), wine_dbgstr_guid(app), event);
+    return S_OK;
+}
+
+HRESULT WINAPI SLFireEvent(HSLC handle, const WCHAR *name, const SLID *app)
+{
+    TRACE("(%p %s %s)\n", handle, debugstr_w(name), wine_dbgstr_guid(app));
+    return S_OK;
+}
+
+HRESULT WINAPI SLGetLicenseFileId(HSLC handle, UINT size, const BYTE *blob, SLID *file_id)
+{
+    WCHAR path[MAX_PATH + 80], name[48];
+    GUID id;
+
+    TRACE("(%p %u %p %p)\n", handle, size, blob, file_id);
+    if (!blob || !size || !file_id) return E_INVALIDARG;
+    myos_id_of(blob, size, 1, &id);
+    myos_store_dir(path, L"\\licenses");
+    myos_id_name(&id, L".xrm-ms", name);
+    lstrcatW(path, name);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return MYOS_SL_E_LICENSE_FILE_NOT_INSTALLED;
+    *file_id = id;
+    return S_OK;
+}
+
+HRESULT WINAPI SLGetLicense(HSLC handle, const SLID *file_id, UINT *size, BYTE **blob)
+{
+    WCHAR path[MAX_PATH + 80], name[48];
+    HANDLE file;
+    DWORD len, got = 0;
+    BYTE *data;
+
+    TRACE("(%p %s %p %p)\n", handle, wine_dbgstr_guid(file_id), size, blob);
+    if (!file_id || !size || !blob) return E_INVALIDARG;
+    myos_store_dir(path, L"\\licenses");
+    myos_id_name(file_id, L".xrm-ms", name);
+    lstrcatW(path, name);
+    file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) return MYOS_SL_E_LICENSE_FILE_NOT_INSTALLED;
+    len = GetFileSize(file, NULL);
+    data = LocalAlloc(LMEM_ZEROINIT, len ? len : 1);
+    if (!data || !ReadFile(file, data, len, &got, NULL) || got != len)
+    {
+        CloseHandle(file);
+        if (data) LocalFree(data);
+        return E_FAIL;
+    }
+    CloseHandle(file);
+    *size = len;
+    *blob = data;
+    return S_OK;
+}
+
+HRESULT WINAPI SLGetPKeyId(HSLC handle, const WCHAR *algorithm, const WCHAR *key, UINT size, const BYTE *data, SLID *pkey_id)
+{
+    WCHAR path[MAX_PATH + 80], name[48];
+    GUID id;
+
+    TRACE("(%p %s <key> %u %p %p)\n", handle, debugstr_w(algorithm), size, data, pkey_id);
+    if (!key || !key[0] || !pkey_id) return E_INVALIDARG;
+    myos_id_of((const BYTE *)key, lstrlenW(key) * sizeof(WCHAR), 2, &id);
+    myos_store_dir(path, L"\\pkeys");
+    myos_id_name(&id, L".txt", name);
+    lstrcatW(path, name);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return MYOS_SL_E_PKEY_NOT_INSTALLED;
+    *pkey_id = id;
+    return S_OK;
+}
+
+HRESULT WINAPI SLSetCurrentProductKey(HSLC handle, const SLID *product, const SLID *pkey)
+{
+    FIXME("(%p %s %s) stub\n", handle, wine_dbgstr_guid(product), wine_dbgstr_guid(pkey));
+    return S_OK;
+}
