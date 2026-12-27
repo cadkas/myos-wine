@@ -236,6 +236,68 @@ VOID WINAPI MmFreeContiguousMemorySpecifyCache( PVOID base, SIZE_T size, MEMORY_
 }
 
 /***********************************************************************
+ *           MmAllocatePagesForMdlEx   (NTOSKRNL.EXE.@)
+ *
+ * Physical pages that belong to the caller until MmFreePagesFromMdl: an MDL whose page frame numbers
+ * (8 bytes each behind the header, as Windows x64 lays them out) name them.  The pages are zeroed,
+ * lie below 4 GB and are mapped (MappedSystemVa).  As on Windows the MDL may describe fewer bytes
+ * than asked for - one run of pages is taken, and when memory is tight a shorter one.
+ * A memory balloon driver hands such pages to the host.
+ */
+PHYSICAL_ADDRESS WINAPI MmGetPhysicalAddress( void *va );
+
+PMDL WINAPI MmAllocatePagesForMdlEx( PHYSICAL_ADDRESS low, PHYSICAL_ADDRESS high, PHYSICAL_ADDRESS skip,
+                                     SIZE_T size, MEMORY_CACHING_TYPE cache, ULONG flags )
+{
+    SIZE_T pages = (size + 0xfff) >> 12, i;
+    ULONGLONG phys = 0;
+    ULONG_PTR *pfn;
+    void *va = NULL;
+    MDL *mdl;
+
+    if (!pages) return NULL;
+    if (pages > 1024) pages = 1024;                 /* one block of the driver host: 4 MB */
+    while (pages)
+    {
+        if ((va = alloc_contiguous( pages << 12 )))
+        {
+            phys = MmGetPhysicalAddress( va ).QuadPart;
+            if (phys && (ULONGLONG)high.QuadPart >= phys + (pages << 12) - 1 && (ULONGLONG)low.QuadPart <= phys) break;
+            MmFreeContiguousMemory( va );           /* outside the range the caller can use */
+            return NULL;
+        }
+        pages >>= 1;
+    }
+    if (!pages) return NULL;
+    if (!(mdl = ExAllocatePool( NonPagedPool, sizeof(*mdl) + pages * sizeof(ULONG_PTR) )))
+    {
+        MmFreeContiguousMemory( va );
+        return NULL;
+    }
+    memset( mdl, 0, sizeof(*mdl) );
+    mdl->Size = sizeof(*mdl) + pages * sizeof(ULONG_PTR);
+    mdl->MdlFlags = 0x0002 /* MDL_PAGES_LOCKED */ | 0x0001 /* MDL_MAPPED_TO_SYSTEM_VA */;
+    mdl->MappedSystemVa = va;
+    mdl->StartVa = va;
+    mdl->ByteCount = pages << 12;
+    pfn = (ULONG_PTR *)(mdl + 1);
+    for (i = 0; i < pages; i++) pfn[i] = (phys >> 12) + i;
+    return mdl;
+}
+
+/***********************************************************************
+ *           MmFreePagesFromMdl   (NTOSKRNL.EXE.@)
+ *
+ * The pages go back; the MDL itself is the caller's to free (ExFreePool).
+ */
+VOID WINAPI MmFreePagesFromMdl( PMDL mdl )
+{
+    if (!mdl || !mdl->MappedSystemVa) return;
+    MmFreeContiguousMemory( mdl->MappedSystemVa );
+    mdl->MappedSystemVa = NULL;
+}
+
+/***********************************************************************
  *           MmGetPhysicalAddress   (NTOSKRNL.EXE.@)
  */
 PHYSICAL_ADDRESS WINAPI MmGetPhysicalAddress( void *va )

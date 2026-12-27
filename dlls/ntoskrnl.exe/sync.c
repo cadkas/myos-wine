@@ -243,7 +243,19 @@ PKEVENT WINAPI IoCreateNotificationEvent( UNICODE_STRING *name, HANDLE *ret_hand
     TRACE( "(%s %p)\n", debugstr_us(name), ret_handle );
 
     InitializeObjectAttributes( &attr, name, 0, 0, NULL );
-    ret = NtCreateEvent( &handle, EVENT_ALL_ACCESS, &attr, NotificationEvent, TRUE );
+    /* MyOS: a new notification event starts signalled - but the kernel's own "something is short"
+     * events (\KernelObjects\LowMemoryCondition, LowPagedPoolCondition, LowNonPagedPoolCondition,
+     * LowCommitCondition, MemoryErrors) exist on Windows before any driver asks, unsignalled.  Created
+     * signalled here, a driver took the machine for out of memory (the balloon driver never inflated). */
+    {
+        static const WCHAR low[] = L"\\KernelObjects\\Low", errs[] = L"\\KernelObjects\\MemoryErrors";
+        BOOLEAN state = TRUE;
+        if (name && name->Buffer &&
+            ((name->Length >= sizeof(low) - sizeof(WCHAR) && !wcsnicmp( name->Buffer, low, ARRAY_SIZE(low) - 1 )) ||
+             (name->Length >= sizeof(errs) - sizeof(WCHAR) && !wcsnicmp( name->Buffer, errs, ARRAY_SIZE(errs) - 1 ))))
+            state = FALSE;
+        ret = NtCreateEvent( &handle, EVENT_ALL_ACCESS, &attr, NotificationEvent, state );
+    }
     if (ret) return NULL;
 
     if (kernel_object_from_handle( handle, ExEventObjectType, (void**)&event ))

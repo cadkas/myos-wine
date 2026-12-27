@@ -716,6 +716,7 @@
 @ stub MmAllocateMappingAddress
 @ stdcall MmAllocateNonCachedMemory(long)
 @ stdcall MmAllocatePagesForMdl(int64 int64 int64 long)
+@ stdcall MmAllocatePagesForMdlEx(int64 int64 int64 long long long)
 @ stdcall MmBuildMdlForNonPagedPool(ptr)
 @ stub MmCanFileBeTruncated
 @ stub MmCommitSessionMappedView
@@ -729,7 +730,7 @@
 @ stdcall MmFreeContiguousMemorySpecifyCache(ptr long long)
 @ stub MmFreeMappingAddress
 @ stdcall MmFreeNonCachedMemory(ptr long)
-@ stub MmFreePagesFromMdl
+@ stdcall MmFreePagesFromMdl(ptr)
 @ stdcall MmGetPhysicalAddress(ptr)
 @ stub MmGetPhysicalMemoryRanges
 @ stdcall MmGetSystemRoutineAddress(ptr)
