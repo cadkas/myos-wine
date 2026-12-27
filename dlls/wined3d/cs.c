@@ -3323,10 +3323,10 @@ static void wined3d_cs_queue_submit(struct wined3d_cs_queue *queue, struct wined
 
     if (InterlockedCompareExchange(&cs->waiting_for_event, FALSE, TRUE))
     {
-        if (pNtAlertThreadByThreadId)
-            pNtAlertThreadByThreadId((HANDLE)(ULONG_PTR)cs->thread_id);
-        else
+        if (cs->event)
             SetEvent(cs->event);
+        else
+            pNtAlertThreadByThreadId((HANDLE)(ULONG_PTR)cs->thread_id);
     }
 }
 
@@ -3476,10 +3476,23 @@ static void wined3d_cs_wait_event(struct wined3d_cs *cs)
             && InterlockedCompareExchange(&cs->waiting_for_event, FALSE, TRUE))
         return;
 
-    if (pNtWaitForAlertByThreadId)
-        pNtWaitForAlertByThreadId(NULL, timeout);
+    if (cs->event)
+    {
+        MSG msg;
+
+        /* The GL worker can own the hidden backup drawable. Its default window
+         * procedure must answer synchronous messages even when no commands arrive. */
+        if (timeout)
+        {
+            NtWaitForSingleObject(cs->event, FALSE, timeout);
+            PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+        else if (MsgWaitForMultipleObjectsEx(1, &cs->event, INFINITE, QS_SENDMESSAGE,
+                MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1)
+            PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
     else
-        NtWaitForSingleObject(cs->event, FALSE, timeout);
+        pNtWaitForAlertByThreadId(NULL, timeout);
 }
 
 static void wined3d_cs_command_lock(const struct wined3d_cs *cs)
@@ -3688,7 +3701,9 @@ struct wined3d_cs *wined3d_cs_create(struct wined3d_device *device,
             pNtWaitForAlertByThreadId = (void *)GetProcAddress(ntdll, "NtWaitForAlertByThreadId");
         }
 
-        if (!pNtAlertThreadByThreadId && !(cs->event = CreateEventW(NULL, FALSE, FALSE, NULL)))
+        if ((!pNtAlertThreadByThreadId || !pNtWaitForAlertByThreadId
+                || (!(device->wined3d->flags & WINED3D_NO3D) && wined3d_get_renderer() == WINED3D_RENDERER_OPENGL))
+                && !(cs->event = CreateEventW(NULL, FALSE, FALSE, NULL)))
         {
             ERR("Failed to create command stream event.\n");
             free(cs->data);
@@ -3697,6 +3712,7 @@ struct wined3d_cs *wined3d_cs_create(struct wined3d_device *device,
         if (!(cs->present_event = CreateEventW(NULL, FALSE, FALSE, NULL)))
         {
             ERR("Failed to create command stream present event.\n");
+            if (cs->event) CloseHandle(cs->event);
             free(cs->data);
             goto fail;
         }
