@@ -3348,57 +3348,12 @@ extern void ntdll_update_named_pipe_handle_modes(HANDLE handle, ULONG read_mode,
 extern int ntdll_is_pipe_device_handle(HANDLE handle);
 extern int ntdll_named_pipe_may(HANDLE handle, ACCESS_MASK right);
 
-/* Strip "\??\pipe\" / "\??\mailslot\" / "\Device\NamedPipe\" prefixes and
- * downcast WCHAR â†’ ASCII into out[]. Returns the number of chars written. */
+#include "ntdll_myos_names.h"
+/* the name of a pipe for the kernel; its length, 0 = none, -1 = this is no pipe's name */
 static int extract_pipe_name(const OBJECT_ATTRIBUTES_NPF *attr, char *out, int max_len)
 {
     if (!attr || !attr->ObjectName || !attr->ObjectName->Buffer) return -1;
-    const WCHAR *src = attr->ObjectName->Buffer;
-    int wlen = attr->ObjectName->Length / 2;
-
-    /* Skip leading "\??\" */
-    if (wlen >= 4 && src[0] == '\\' && src[1] == '?' && src[2] == '?' && src[3] == '\\') {
-        src += 4; wlen -= 4;
-    }
-    /* Skip "pipe\" / "PIPE\" prefix if present */
-    if (wlen >= 5 &&
-        (src[0] == 'p' || src[0] == 'P') &&
-        (src[1] == 'i' || src[1] == 'I') &&
-        (src[2] == 'p' || src[2] == 'P') &&
-        (src[3] == 'e' || src[3] == 'E') &&
-        src[4] == '\\') {
-        src += 5; wlen -= 5;
-    } else if (wlen >= 17 &&
-               src[0] == '\\' &&
-               (src[1] == 'D' || src[1] == 'd') &&
-               (src[2] == 'e' || src[2] == 'E') &&
-               (src[3] == 'v' || src[3] == 'V') &&
-               (src[4] == 'i' || src[4] == 'I') &&
-               (src[5] == 'c' || src[5] == 'C') &&
-               (src[6] == 'e' || src[6] == 'E') &&
-               src[7] == '\\' &&
-               (src[8] == 'N' || src[8] == 'n') &&
-               (src[9] == 'a' || src[9] == 'A') &&
-               (src[10] == 'm' || src[10] == 'M') &&
-               (src[11] == 'e' || src[11] == 'E') &&
-               (src[12] == 'd' || src[12] == 'D') &&
-               (src[13] == 'P' || src[13] == 'p') &&
-               (src[14] == 'i' || src[14] == 'I') &&
-               (src[15] == 'p' || src[15] == 'P') &&
-               (src[16] == 'e' || src[16] == 'E')) {
-        src += 17; wlen -= 17;
-        if (wlen > 0 && src[0] == '\\') {
-            src++; wlen--;
-        }
-    }
-    /* Convert remaining WCHARs to ASCII (best-effort: '?' for non-ASCII) */
-    int i = 0;
-    while (i < wlen && i < max_len - 1) {
-        out[i] = (src[i] < 128) ? (char)src[i] : '?';
-        i++;
-    }
-    out[i] = 0;
-    return i;
+    return myos_pipe_name(ntdll_is_pipe_device_handle(attr->RootDirectory), attr->ObjectName->Buffer, attr->ObjectName->Length / 2, out, max_len);
 }
 
 static NTSTATUS extract_pipe_wait_name(const FILE_PIPE_WAIT_FOR_BUFFER_NPF *wait,
@@ -3408,7 +3363,6 @@ static NTSTATUS extract_pipe_wait_name(const FILE_PIPE_WAIT_FOR_BUFFER_NPF *wait
     ULONG byte_len;
     ULONG chars;
     ULONG in_pos = 0;
-    size_t out_pos = 0;
 
     if (!wait || !out || out_len < 2) return STATUS_INVALID_PARAMETER;
     if (input_len < header) return STATUS_INVALID_PARAMETER;
@@ -3420,13 +3374,7 @@ static NTSTATUS extract_pipe_wait_name(const FILE_PIPE_WAIT_FOR_BUFFER_NPF *wait
     while (in_pos < chars && (wait->Name[in_pos] == '\\' || wait->Name[in_pos] == '/'))
         in_pos++;
     if (in_pos >= chars) return STATUS_OBJECT_NAME_INVALID;
-
-    while (in_pos < chars) {
-        WCHAR ch = wait->Name[in_pos++];
-        if (out_pos + 1 >= out_len) return STATUS_OBJECT_NAME_INVALID;
-        out[out_pos++] = (ch < 128) ? (char)ch : '?';
-    }
-    out[out_pos] = '\0';
+    myos_name_text(wait->Name + in_pos, (int)(chars - in_pos), out, (int)out_len, 1);
     return STATUS_SUCCESS;
 }
 
@@ -3485,7 +3433,7 @@ NTSTATUS __attribute__((stdcall)) NtCreateNamedPipeFile(
         if (CreateDisposition != FILE_CREATE && CreateDisposition != FILE_OPEN_IF) return STATUS_INVALID_PARAMETER;
     } else
         n = extract_pipe_name(oa, name, sizeof(name));
-    if (n <= 0) return STATUS_INVALID_PARAMETER;
+    if (n <= 0) return n < 0 ? STATUS_OBJECT_NAME_INVALID : STATUS_INVALID_PARAMETER;
 
     /* PIPE_UNLIMITED_INSTANCES arrives as 0xFFFFFFFF; a server creates one instance per client */
     int max_inst = (MaxInstances == 0) ? 1 : (MaxInstances >= 255) ? 255 : (int)MaxInstances;
@@ -3528,34 +3476,36 @@ NTSTATUS __attribute__((stdcall)) NtCreateNamedPipeFile(
     return STATUS_SUCCESS;
 }
 
-/* NtCreateMailslotFile â€” backed by message queues. */
+/* NtCreateMailslotFile: the reader's end of a mailslot (ntdll_myos_mailslot.h). */
 NTSTATUS __attribute__((stdcall)) NtCreateMailslotFile(
     HANDLE *FileHandle, ULONG DesiredAccess, void *ObjectAttributes,
     void *IoStatusBlock, ULONG CreateOptions, ULONG MailslotQuota,
     ULONG MaxMessageSize, void *ReadTimeout)
 {
-    DBG_ENTER("NTDLL", "NtCreateMailslotFile");
-    DBG_ARG_HEX("FileHandle", FileHandle);
-    DBG_SEP(); DBG_ARG_UINT("DesiredAccess", DesiredAccess);
-    DBG_SEP(); DBG_ARG_HEX("ObjectAttributes", ObjectAttributes);
-    DBG_END_ARGS();
-    (void)DesiredAccess; (void)CreateOptions; (void)MailslotQuota;
-    (void)MaxMessageSize; (void)ReadTimeout;
-
-    if (!FileHandle || !ObjectAttributes) return STATUS_INVALID_PARAMETER;
-
+    const OBJECT_ATTRIBUTES_NPF *attr = (const OBJECT_ATTRIBUTES_NPF *)ObjectAttributes;
     char name[256];
-    int n = extract_pipe_name((const OBJECT_ATTRIBUTES_NPF *)ObjectAttributes, name, sizeof(name));
-    if (n <= 0) return STATUS_INVALID_PARAMETER;
+    int from, n, end, h;
+    (void)MailslotQuota;
 
-    int qid = myos_msgq_create(name);
-    if (qid < 0) return STATUS_UNSUCCESSFUL;
+    if (!FileHandle || !attr || !attr->ObjectName || !attr->ObjectName->Buffer) return STATUS_INVALID_PARAMETER;
+    n = attr->ObjectName->Length / 2;
+    if (attr->RootDirectory || (from = myos_device_rest(attr->ObjectName->Buffer, n, "mailslot", "\\device\\mailslot")) < 0 ||
+        myos_name_text(attr->ObjectName->Buffer + from, n - from, name, sizeof(name), 1) < 1) return STATUS_OBJECT_NAME_INVALID;
 
-    *FileHandle = (HANDLE)(intptr_t)qid;
+    end = (int)myos_mailslot(MYOS_MAILSLOT_MAKE, (uintptr_t)name, NULL, MaxMessageSize,
+                             ReadTimeout ? *(const long long *)ReadTimeout : 0x7FFFFFFFFFFFFFFFll);
+    { extern void ntdll_npipe_name_trace(const char *op, const char *name, long result);
+      ntdll_npipe_name_trace("mailslot", name, end); }
+    if (end < 0) return end == -2 ? STATUS_OBJECT_NAME_COLLISION : end == -3 ? STATUS_OBJECT_NAME_INVALID : STATUS_INSUFFICIENT_RESOURCES;
+    if ((h = myos_handle_wrap(MYOS_HANDLE_TYPE_NPIPE, end)) < 0) return STATUS_INSUFFICIENT_RESOURCES;
+    if (attr->Attributes & 0x00000002 /* OBJ_INHERIT */) myos_handle_set_inheritable(h, 1);
+    *FileHandle = (HANDLE)(intptr_t)h;
+    /* (Wine's CreateMailslot asks for a handle for synchronous use; Windows' is one for overlapped requests.) */
+    ntdll_register_named_pipe_handle(*FileHandle, end, DesiredAccess, 3, CreateOptions & ~0x30u, MYOS_NPIPE_READ_MAILSLOT, 0, name);
     if (IoStatusBlock) {
         IO_STATUS_BLOCK_NPF *iosb = (IO_STATUS_BLOCK_NPF *)IoStatusBlock;
         iosb->Status = STATUS_SUCCESS;
-        iosb->Information = 1;
+        iosb->Information = 2;                  /* FILE_CREATED */
     }
     return STATUS_SUCCESS;
 }

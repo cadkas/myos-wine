@@ -1299,6 +1299,7 @@ __declspec(dllimport) int myos_child_vm_reservation(int handle, uint64_t *base, 
 #define MYOS_NPIPE_SET_SYNC            0x100   /* myos_npipe_set_info(.., completion_mode | this): so is this end */
 #define MYOS_NPIPE_CONFIG_SYNC         0x100
 #define MYOS_NPIPE_CONFIG_EMPTY        0x200   /* myos_npipe_query: the next message for this end is an empty one */
+#define MYOS_NPIPE_READ_MAILSLOT       2       /* read_mode of an end of a mailslot (myos_mailslot) */
 
 #define MYOS_NPIPE_STATE_DISCONNECTED 1
 #define MYOS_NPIPE_STATE_LISTENING    2
@@ -2424,6 +2425,21 @@ __declspec(dllimport) int myos_time_reload(void);      /* administrators: re-rea
 /* 0: is this an installed system (0), one that runs from a CD (1) or a stick (2) without being installed - what is changed is gone at the end?
  * 1: the CD comes out at the restart (administrators; the installer) */
 __declspec(dllimport) int myos_live_ctl(int op);
+
+/* Mailslots: one program reads, any number of others write, every write is one message.  Their ends are ends of named pipes for
+ * myos_handle_wrap(MYOS_HANDLE_TYPE_NPIPE, ...), waits and closing (myos_npipe_info_t.read_mode is MYOS_NPIPE_READ_MAILSLOT).
+ *   MAKE      what = name, len = longest message (0 = any), extra = patience: the reader's end; -2 = exists, -3 = lies below a mailslot
+ *   OPEN      what = name: a writer's end; -1 = there is none of that name
+ *   SEND      what = end, buf, len: the length; -2 the reader has gone, -5 too long, -6 too much lies there already
+ *   TAKE      what = end, buf, len, extra = ms to wait (-1 = for ever): the length; -2 closed, -3 no room for it (it stays), -4 nothing came
+ *   INFO      what = end, buf = myos_mailslot_info_t, len = its size: 0; -2 = the reader has gone
+ *   PATIENCE  what = the reader's end, extra */
+enum { MYOS_MAILSLOT_MAKE, MYOS_MAILSLOT_OPEN, MYOS_MAILSLOT_SEND, MYOS_MAILSLOT_TAKE, MYOS_MAILSLOT_INFO, MYOS_MAILSLOT_PATIENCE };
+typedef struct {
+    uint32_t longest, next, count, pad;     /* next: size of the next message, 0xFFFFFFFF = none */
+    int64_t  patience;                      /* how long a read waits, as the maker said it (NtCreateMailslotFile) */
+} myos_mailslot_info_t;
+__declspec(dllimport) int64_t myos_mailslot(int op, uintptr_t what, void *buf, uint32_t len, int64_t extra);
 /* myos_rtc_read() reports local time (zone from TIME.CFG); myos_timer_get_realtime_us() is UTC. */
 
 #endif /* MYOS_H */

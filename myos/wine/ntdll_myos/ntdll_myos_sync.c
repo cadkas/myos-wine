@@ -146,17 +146,7 @@ static int sync_ascii_ieq(const char *a, const char *b)
     }
 }
 
-static int sync_ascii_iprefix(const char *str, const char *prefix)
-{
-    size_t i = 0;
-    if (!str || !prefix) return 0;
-    while (prefix[i])
-    {
-        if (sync_ascii_tolower(str[i]) != sync_ascii_tolower(prefix[i])) return 0;
-        ++i;
-    }
-    return 1;
-}
+static int sync_same_name(const char *a, const char *b) { return a && b && strcmp(a, b) == 0; }     /* capitals count, as on Windows */
 
 static int sync_ascii_icontains(const char *str, const char *needle)
 {
@@ -193,41 +183,10 @@ static void sync_debug_salmon_name(const char *op, const char *name, int a, int 
 
 static void sync_extract_object_name(const OBJECT_ATTRIBUTES *oa, char *out, size_t out_len)
 {
-    char raw[512];
-    const UNICODE_STRING *us;
-    char *name = raw;
-    char *last = raw;
-    size_t wlen, pos = 0;
-
     if (!out || !out_len) return;
     out[0] = '\0';
-
-    if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer || !oa->ObjectName->Length)
-        return;
-
-    us = oa->ObjectName;
-    wlen = us->Length / sizeof(WCHAR);
-    memset(raw, 0, sizeof(raw));
-    while (pos < wlen && pos + 1 < sizeof(raw))
-    {
-        WCHAR c = us->Buffer[pos];
-        raw[pos] = (c < 128) ? (char)c : '?';
-        ++pos;
-    }
-    raw[pos] = '\0';
-
-    while (*name == '\\' || *name == '/') name++;
-    if (sync_ascii_iprefix(name, "BaseNamedObjects"))
-    {
-        name += 16;
-        if (*name == '\\' || *name == '/') name++;
-    }
-
-    for (char *p = name; *p; ++p)
-        if ((*p == '\\' || *p == '/') && p[1]) last = p + 1;
-
-    if (last != raw && *last) name = last;
-    sync_copy_name(out, out_len, name);
+    if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer) return;
+    myos_object_leaf(oa->ObjectName->Buffer, oa->ObjectName->Length / sizeof(WCHAR), out, out_len < 256 ? (int)out_len : 256);   /* (kernel/named_obj.c NAME_MAX) */
 }
 
 static NTSTATUS sync_prepare_name(const OBJECT_ATTRIBUTES *oa, int for_open,
@@ -2423,7 +2382,7 @@ static int sync_named_name_conflicts(const char *name, int expected_type)
     {
         sync_named_handle_track_t *track = sync_named_handle_slot((int)i);
         if (!track || !track->used || !track->refs) continue;
-        if (!sync_ascii_ieq(track->name, name)) continue;
+        if (!sync_same_name(track->name, name)) continue;
         if (track->type != expected_type) return 1;
     }
 
@@ -2431,7 +2390,7 @@ static int sync_named_name_conflicts(const char *name, int expected_type)
     {
         myos_keyed_event_object_t *object = keyed_event_object_slot((int)i);
         if (!object || !object->used || !object->name[0]) continue;
-        if (sync_ascii_ieq(object->name, name))
+        if (sync_same_name(object->name, name))
             return expected_type != NAMED_OBJ_KEYEDEVENT;
     }
 
@@ -2439,7 +2398,7 @@ static int sync_named_name_conflicts(const char *name, int expected_type)
     {
         myos_iocp_object_t *object = iocp_object_slot((int)i);
         if (!object || !object->used || !object->object_name[0]) continue;
-        if (sync_ascii_ieq(object->object_name, name))
+        if (sync_same_name(object->object_name, name))
             return expected_type != NAMED_OBJ_IOCP;
     }
 
@@ -2447,7 +2406,7 @@ static int sync_named_name_conflicts(const char *name, int expected_type)
     {
         myos_wait_packet_object_t *object = wait_packet_object_slot((int)i);
         if (!object || !object->used || !object->name[0]) continue;
-        if (sync_ascii_ieq(object->name, name))
+        if (sync_same_name(object->name, name))
             return expected_type != NAMED_OBJ_WAIT_PACKET;
     }
 
@@ -2455,7 +2414,7 @@ static int sync_named_name_conflicts(const char *name, int expected_type)
     {
         myos_timer_object_t *object = timer_object_slot((int)i);
         if (!object || !object->used || !object->name[0]) continue;
-        if (sync_ascii_ieq(object->name, name))
+        if (sync_same_name(object->name, name))
             return expected_type != NAMED_OBJ_TIMER;
     }
 
@@ -2492,7 +2451,7 @@ static int sync_named_handle_seen_before(int limit, const char *name, int type)
 
         if (!track || !track->used || !track->refs || !track->name[0]) continue;
         if (track->type != type) continue;
-        if (sync_ascii_ieq(track->name, name)) return 1;
+        if (sync_same_name(track->name, name)) return 1;
     }
     return 0;
 }
@@ -2649,7 +2608,7 @@ NTSTATUS ntdll_sync_make_temporary(HANDLE handle)
             sync_named_handle_track_t *other = sync_named_handle_slot((int)i);
             if (!other || !other->used || !other->refs) continue;
             if (other->type != detached_type) continue;
-            if (!sync_ascii_ieq(other->name, detached_name)) continue;
+            if (!sync_same_name(other->name, detached_name)) continue;
             other->name[0] = '\0';
         }
         return STATUS_SUCCESS;
@@ -6374,7 +6333,7 @@ NTSTATUS __stdcall NtCreateWaitCompletionPacket(
         for (size_t i = 0; i < sync_slot_capacity(&myos_wait_packet_objects); i++) {
             myos_wait_packet_object_t *object = wait_packet_object_slot((int)i);
             if (!object || !object->used) continue;
-            if (!sync_ascii_ieq(object->name, name)) continue;
+            if (!sync_same_name(object->name, name)) continue;
 
             handle = allocate_wait_packet_handle((int)i, inherit);
             if (handle == INVALID_HANDLE_VALUE) return STATUS_INSUFFICIENT_RESOURCES;

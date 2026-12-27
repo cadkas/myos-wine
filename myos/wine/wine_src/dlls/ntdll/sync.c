@@ -35,6 +35,7 @@
 #include "wine/list.h"
 #include "wine/exception.h"
 #include "ntdll_misc.h"
+#include "../../../ntdll_myos/lockwait.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(sync);
 WINE_DECLARE_DEBUG_CHANNEL(relay);
@@ -1006,8 +1007,9 @@ static struct futex_queue *get_futex_queue( const void *addr )
 
 static void spin_lock( LONG *lock )
 {
-    while (InterlockedCompareExchange( lock, -1, 0 ))
-        YieldProcessor();
+    unsigned int rounds = 0;
+    while (ReadNoFence( lock ) || InterlockedCompareExchange( lock, -1, 0 ))
+        myos_lock_round( &rounds );
 }
 
 static void spin_unlock( LONG *lock )

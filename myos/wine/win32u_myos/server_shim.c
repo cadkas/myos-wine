@@ -30,6 +30,7 @@
 #include "ntuser.h"
 #include "../ntdll_myos/ntdll_myos_win32srv.h"
 #include "d3dkmt_myos.h"
+#include "../ntdll_myos/lockwait.h"
 #include "../../kernel/job_policy.h"
 #include "../../userland/front_order.h"
 __declspec(dllimport) int myos_job_atom(unsigned op, myos_job_atom_req_t *req);
@@ -8813,7 +8814,7 @@ static unsigned int sight_slot( user_handle_t window, unsigned int flags )
 {
     return ((window >> 1) ^ (flags << 3) ^ (flags >> 4)) % SIGHTS;
 }
-static void sights_enter(void) { while (InterlockedExchange( &sights_lock, 1 )) YieldProcessor(); }
+static void sights_enter(void) { unsigned int rounds = 0; while (InterlockedExchange( &sights_lock, 1 )) myos_lock_round( &rounds ); }
 static void sights_leave(void) { InterlockedExchange( &sights_lock, 0 ); }
 
 static int sight_known( struct __server_request_info *info, unsigned int sight, data_size_t max_reply )
@@ -9265,12 +9266,8 @@ static volatile int prop_cache_lock;
 
 static void prop_cache_acquire(void)
 {
-    while (__atomic_exchange_n( &prop_cache_lock, 1, __ATOMIC_ACQUIRE ))
-#if defined(__aarch64__)
-        __asm__ __volatile__( "yield" );
-#else
-        __asm__ __volatile__( "pause" );
-#endif
+    unsigned int rounds = 0;
+    while (__atomic_exchange_n( &prop_cache_lock, 1, __ATOMIC_ACQUIRE )) myos_lock_round( &rounds );
 }
 
 static struct prop_cache_entry *prop_cache_place( user_handle_t window, atom_t atom, const WCHAR *name, data_size_t len )
@@ -12658,12 +12655,8 @@ unsigned int myos_hook_cache_hits, myos_hook_cache_fills;
 
 static void hook_cache_acquire(void)
 {
-    while (__atomic_exchange_n( &hook_cache_lock, 1, __ATOMIC_ACQUIRE ))
-#if defined(__aarch64__)
-        __asm__ __volatile__( "yield" );
-#else
-        __asm__ __volatile__( "pause" );
-#endif
+    unsigned int rounds = 0;
+    while (__atomic_exchange_n( &hook_cache_lock, 1, __ATOMIC_ACQUIRE )) myos_lock_round( &rounds );
 }
 static void hook_cache_release(void)
 {
@@ -13248,12 +13241,8 @@ unsigned int myos_tree_cache_hits, myos_tree_cache_misses;
 
 static void tree_cache_acquire(void)
 {
-    while (__atomic_exchange_n( &tree_cache_lock, 1, __ATOMIC_ACQUIRE ))
-#if defined(__aarch64__)
-        __asm__ __volatile__( "yield" );
-#else
-        __asm__ __volatile__( "pause" );
-#endif
+    unsigned int rounds = 0;
+    while (__atomic_exchange_n( &tree_cache_lock, 1, __ATOMIC_ACQUIRE )) myos_lock_round( &rounds );
 }
 static void tree_cache_release(void) { __atomic_store_n( &tree_cache_lock, 0, __ATOMIC_RELEASE ); }
 static unsigned tree_cache_index( user_handle_t handle )

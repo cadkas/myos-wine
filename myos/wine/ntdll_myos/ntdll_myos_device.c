@@ -165,6 +165,7 @@ static int mgr_qid = -1;
 static uint32_t mgr_handle;
 static uint32_t mgr_pid;                /* the id the manager queue is named after (the thread that made it) */
 static int cur_irp = -1;                /* the request handed out by the last get_next_device_request */
+static uint32_t cur_client;             /* ... and the process that sent it, as the kernel says */
 static dev_msg_t *held;                 /* a request that did not fit into the caller's buffer yet */
 static uint32_t next_token = 0x7d000000u;
 
@@ -416,6 +417,9 @@ static uint32_t srv_delete_device(struct srv_info *info)
     return 0;
 }
 
+/* for the display port (wine/myosdxg/borrow.h): whose request is it */
+unsigned int __cdecl __myos_drv_client(void) { return cur_client; }
+
 static uint32_t srv_get_next(struct srv_info *info)
 {
     struct req_get_next *req = (struct req_get_next *)info;
@@ -475,6 +479,7 @@ static uint32_t srv_get_next(struct srv_info *info)
     }
     rep->next = irps[idx].handle;
     rep->client_tid = m->client_tid;
+    cur_client = m->client_pid;
     if (m->in_size && info->reply_data) memcpy(info->reply_data, m->data, m->in_size);
     rep->h.reply_size = m->in_size;
     cur_irp = idx;

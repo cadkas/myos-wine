@@ -958,6 +958,30 @@ NTSTATUS ntdll_myos_query_handle_security(HANDLE handle, ULONG info,
             0, 2, 24, 0,  0x3f, 0x00, 0x0f, 0x00,  1, 2, 0, 0, 0, 0, 0, 5,  32, 0, 0, 0,  0x20, 0x02, 0, 0,
             0, 2, 24, 0,  0x19, 0x00, 0x02, 0x00,  1, 2, 0, 0, 0, 0, 0, 5,  32, 0, 0, 0,  0x21, 0x02, 0, 0,
         };
+        /* a key of an account belongs to it: the account, SYSTEM and Administrators full, RESTRICTED read; objects and containers inherit */
+        static const unsigned char reg_account_sd[] = {
+            1, 0, 0x04, 0x80,  20, 0, 0, 0,  48, 0, 0, 0,  0, 0, 0, 0,  60, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,      /* the account (at 20) */
+            1, 1, 0, 0, 0, 0, 0, 5,  18, 0, 0, 0,                                                   /* S-1-5-18 */
+            2, 0, 108, 0, 4, 0, 0, 0,
+            0, 3, 36, 0,  0x3f, 0x00, 0x0f, 0x00,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,      /* the account (at 76) */
+            0, 3, 20, 0,  0x3f, 0x00, 0x0f, 0x00,  1, 1, 0, 0, 0, 0, 0, 5,  18, 0, 0, 0,
+            0, 3, 24, 0,  0x3f, 0x00, 0x0f, 0x00,  1, 2, 0, 0, 0, 0, 0, 5,  32, 0, 0, 0,  0x20, 0x02, 0, 0,
+            0, 3, 20, 0,  0x19, 0x00, 0x02, 0x00,  1, 1, 0, 0, 0, 0, 0, 5,  12, 0, 0, 0,
+        };
+        extern int ntdll_myos_registry_account(HANDLE h, unsigned char sid[28]);
+        unsigned char sd[sizeof(reg_account_sd)];
+
+        _Static_assert(sizeof(reg_account_sd) == 168, "the parts of the descriptor");
+        if (ntdll_myos_registry_account(handle, sd + 20)) {
+            unsigned char who[28];
+            memcpy(who, sd + 20, 28);
+            memcpy(sd, reg_account_sd, sizeof(sd));
+            memcpy(sd + 20, who, 28);
+            memcpy(sd + 76, who, 28);
+            return RtlQuerySecurityObject(sd, info, security_descriptor, length, return_length);
+        }
         if (ntdll_myos_is_registry_handle(handle))
             return RtlQuerySecurityObject((void *)reg_default_sd, info, security_descriptor,
                                           length, return_length);

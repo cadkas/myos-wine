@@ -857,7 +857,7 @@ printer: $(WINE_BUILD)/wineps.drv
 # the 32-bit driver (WoW64): syswow64 for gdi32's LoadLibrary, system32\spool for
 # winspool / localspl (the spool tree is not redirected)
 ifneq ($(ARCH),arm64)
-LLVM_MINGW32 ?= $(HOME)/llvm-mingw-20261006-ucrt-ubuntu-22.04-aarch64/bin
+LLVM_MINGW32 ?= $(lastword $(sort $(wildcard $(HOME)/llvm-mingw-*/bin)))
 $(WINE_BUILD)/wineps32.drv: myospdf/wineps_pdf.c | dirs
 	$(LLVM_MINGW32)/i686-w64-mingw32-gcc $(MYOSPDF_CFLAGS) -shared \
 	    -o $@ $< -lkernel32 -lclang_rt.builtins-i386 -Wl,--entry,_DllMain@12 -Wl,--kill-at
@@ -1100,7 +1100,7 @@ $(WINE_BUILD)/wine_test3.exe: tests/wine_test3.c $(WINE_BUILD)/libmsvcrt_wine.a 
 
 # --- WoW64: 32-bit test programs (i386 PE, llvm-mingw) -> C:\TESTS32 ---
 ifneq ($(ARCH),arm64)
-LLVM_MINGW32 ?= $(HOME)/llvm-mingw-20261006-ucrt-ubuntu-22.04-aarch64/bin
+LLVM_MINGW32 ?= $(lastword $(sort $(wildcard $(HOME)/llvm-mingw-*/bin)))
 CC32 = $(LLVM_MINGW32)/i686-w64-mingw32-gcc
 TESTS32_DIR = ../diskfiles/TESTS32
 

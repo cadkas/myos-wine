@@ -915,6 +915,10 @@ typedef struct {
     ULONG_PTR key;
     volatile int claimed;   /* taken by a pool worker */
     int is_write;           /* asynchronous WRITE (completed by a pool worker, never by the poller) */
+    int mail;               /* a read of a mailslot (ntdll_myos_mailslot.h) ... */
+    uint64_t deadline;      /* ... that waits until then (monotonic us), 0 = for ever */
+    int late;               /* its time is over */
+    uint32_t seq;           /* which came first (npipe_submit_async) */
 } npipe_async_ctx_t;
 
 /* Registry of in-flight asynchronous pipe reads so they can be cancelled
@@ -926,6 +930,7 @@ static npipe_async_ctx_t *npipe_pending_first[128], **npipe_pending = npipe_pend
 static int npipe_pending_max = 128;
 #define NPIPE_PENDING_MAX npipe_pending_max
 static volatile LONG npipe_pending_lock;
+static uint32_t npipe_pending_seq;
 
 static void npipe_pending_lock_acquire(void)
 {
@@ -945,6 +950,19 @@ static int npipe_pending_grow(void)
     npipe_pending = more;
     npipe_pending_max *= 2;
     return 1;
+}
+/* the read that has waited longest on a pipe (handle), or on a mailslot of this process (end, any of its ends): several may wait, and what
+ * comes belongs to the first of them.  The lock is held; it is the caller's now. */
+static npipe_async_ctx_t *npipe_claim_first(int handle, int end)
+{
+    npipe_async_ctx_t *first = NULL;
+    for (int i = 0; i < NPIPE_PENDING_MAX; i++) {
+        npipe_async_ctx_t *c = npipe_pending[i];
+        if (!c || c->claimed || c->is_write || (handle ? c->nt_handle != handle : !c->mail || (c->endpoint_id | 1) != (end | 1))) continue;
+        if (!first || (int32_t)(c->seq - first->seq) < 0) first = c;
+    }
+    if (first) first->claimed = 1;
+    return first;
 }
 static void npipe_pending_remove(npipe_async_ctx_t *c)
 {
@@ -1053,12 +1071,13 @@ static int npipe_cancel_begin(HANDLE handle, int tid, void *iosb, NTSTATUS why, 
 
     for (int k = 0; k < nnow; k++) {
         npipe_async_ctx_t *c = now[k];
+        NTSTATUS said = c->mail && why == STATUS_PIPE_BROKEN ? (NTSTATUS)0xC00000B6 /* STATUS_FILE_FORCED_CLOSED */ : why;
         npipe_trace(c->is_write ? "async-write-cancelled" : "async-read-cancelled", (HANDLE)(intptr_t)c->nt_handle,
-                    c->endpoint_id, (unsigned)c->length, 0, (unsigned)why);
-        npipe_complete_io(NULL, c->event, c->apc, c->apc_ctx, c->iosb, why, 0, 0, c->origin_tid);
+                    c->endpoint_id, (unsigned)c->length, 0, (unsigned)said);
+        npipe_complete_io(NULL, c->event, c->apc, c->apc_ctx, c->iosb, said, 0, 0, c->origin_tid);
         if (!c->event) ntdll_named_pipe_signal(handle, c->endpoint_id, 1);
         if (c->port && c->apc_ctx)
-            NtSetIoCompletion(c->port, c->key, (ULONG_PTR)c->apc_ctx, why, 0);
+            NtSetIoCompletion(c->port, c->key, (ULONG_PTR)c->apc_ctx, said, 0);
         myos_free(c);
     }
 
@@ -1142,7 +1161,7 @@ static void npipe_complete_io(myos_npipe_track_t *track, HANDLE event, PIO_APC_R
     extern NTSTATUS __stdcall NtSetIoCompletion(HANDLE, ULONG_PTR, ULONG_PTR, NTSTATUS, ULONG);
 
     myos_iosb_async_set(iosb, status, information);   /* a pending request of a 32-bit caller keeps a tagged pointer */
-    if (status != STATUS_SUCCESS && status != STATUS_PENDING && status != STATUS_BUFFER_OVERFLOW) {
+    if (status != STATUS_SUCCESS && status != STATUS_PENDING && status != STATUS_BUFFER_OVERFLOW && status != (NTSTATUS)0xC00000B5 /* a time limit */) {
         /* any process (the content process has no name for its inherited cubeb pipe handles):
          * Firefox's AudioIPC client threads exited without a word after the last callback -
          * an error status handed to Rust mio here would explain that */
@@ -1196,6 +1215,30 @@ static int npipe_wants_async(const myos_npipe_track_t *track, HANDLE event, PIO_
      * end of somebody else's request on it. */
     return (event || apc || track->completion_port ||
             (apc_ctx && !(track->create_options & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT)))) ? 1 : 0;
+}
+
+/* a request that is going to wait */
+static npipe_async_ctx_t *npipe_async_new(HANDLE handle, myos_npipe_track_t *track, HANDLE event, PIO_APC_ROUTINE apc, PVOID apc_ctx,
+                                          PIO_STATUS_BLOCK iosb /* the caller's own: a 32-bit one under WoW64 */, void *buffer, ULONG length)
+{
+    npipe_async_ctx_t *c = (npipe_async_ctx_t *)myos_alloc(sizeof(*c));
+    if (!c) return NULL;
+    memset(c, 0, sizeof(*c));
+    c->nt_handle = (int)(intptr_t)handle;
+    c->endpoint_id = track->endpoint_id;
+    c->buffer = buffer;
+    c->length = length;
+    c->event = event;
+    c->apc = apc;
+    c->apc_ctx = apc_ctx;
+    c->iosb = iosb;
+    c->origin_tid = myos_thread_self();
+    c->port = track->completion_port;
+    c->key = track->completion_key;
+    /* NT clears the caller's event when the request starts.  rpcrt4 keeps one manual-reset event per connection: still
+     * signalled from the write before, it made the wait for this request return at once with a stale result */
+    if (event) { extern NTSTATUS __stdcall NtResetEvent(HANDLE, PVOID); NtResetEvent(event, NULL); }
+    return c;
 }
 
 /* Complete one asynchronous read whose pipe is known to be readable (data,
@@ -1272,6 +1315,7 @@ static void npipe_stats_tick(void)
     }
 }
 
+static NTSTATUS mailslot_status(int64_t r);
 static void npipe_async_read_finish(npipe_async_ctx_t *c)
 {
     myos_npipe_track_t *track;
@@ -1280,7 +1324,17 @@ static void npipe_async_read_finish(npipe_async_ctx_t *c)
 
     track = get_npipe_track((HANDLE)(intptr_t)c->nt_handle);
     if (c->cancel || !track || track->endpoint_id != c->endpoint_id) { status = STATUS_CANCELLED; goto done; }
-    if (!c->length) {                     /* zero-byte read: npipe_zero_read_status */
+    if (c->mail) {
+        int64_t r = c->late ? -4 : myos_mailslot(MYOS_MAILSLOT_TAKE, (uintptr_t)c->endpoint_id, c->buffer, c->length, 0);
+        if (r == -4 && !c->late) {        /* somebody else was faster: it goes on waiting */
+            npipe_pending_lock_acquire();
+            c->claimed = 0;
+            npipe_pending_lock_release();
+            return;
+        }
+        status = mailslot_status(r);
+        n = r > 0 ? (int)r : 0;
+    } else if (!c->length) {              /* zero-byte read: npipe_zero_read_status */
         status = npipe_zero_read_status((HANDLE)(intptr_t)c->nt_handle, c->endpoint_id);
         if (status == STATUS_PENDING) status = STATUS_SUCCESS;   /* woken while connected: the caller peeks */
     } else {
@@ -1319,6 +1373,7 @@ static void npipe_async_read_run(npipe_async_ctx_t *c)
         if (c->cancel || !track || track->endpoint_id != c->endpoint_id) break;
         if (rc == 0) break;                       /* readable (data or EOF) */
         if (rc != -1) break;                      /* error: let the read report it */
+        if (c->deadline && myos_timer_get_monotonic_us() >= c->deadline) { c->late = 1; break; }
         memset(&info, 0, sizeof(info));
         if (myos_npipe_query(c->endpoint_id, &info) < 0) break;
         if (info.read_data_available || (info.pipe_configuration & MYOS_NPIPE_CONFIG_EMPTY) ||
@@ -1362,6 +1417,7 @@ static void npipe_poller_thread(void *arg)
     (void)arg;
     for (;;) {
         int n = 1, i;
+        uint64_t now = myos_timer_get_monotonic_us(), next = 0;     /* when the first read's time is over */
         handles[0] = npipe_read_handle;
         ctxs[0] = NULL;
         npipe_pending_lock_acquire();
@@ -1369,8 +1425,10 @@ static void npipe_poller_thread(void *arg)
         for (i = from; i < NPIPE_PENDING_MAX && n <= NPIPE_POLL_MAX; i++) {
             npipe_async_ctx_t *c = npipe_pending[i];
             if (!c || c->claimed || c->is_write) continue;
-            if (c->cancel || myos_handle_get_type(c->nt_handle) < 0) {
-                /* cancelled or handle already closed: complete right away */
+            if (c->deadline && now >= c->deadline) c->late = 1;
+            else if (c->deadline && (!next || c->deadline < next)) next = c->deadline;
+            if (c->cancel || c->late || myos_handle_get_type(c->nt_handle) < 0) {
+                /* cancelled, too late or handle already closed: complete right away */
                 c->claimed = 1;
                 npipe_pending_lock_release();
                 npipe_async_read_finish(c);
@@ -1388,7 +1446,9 @@ static void npipe_poller_thread(void *arg)
         int turns = from || n > NPIPE_POLL_MAX;
         from = n > NPIPE_POLL_MAX ? i : 0;
 
-        int rc = myos_wait_multiple(handles, n, 0, turns ? 5 : 200);
+        int most = turns ? 5 : 200;
+        if (next && next < now + (uint64_t)most * 1000) most = (int)((next - now + 999) / 1000);
+        int rc = myos_wait_multiple(handles, n, 0, most);
         npipe_stats_tick();
         if (rc == -2) {
             /* One of them cannot be waited for (a pipe that is gone): its read ends now, with the error.  It must not hold up the reads of all the
@@ -1413,7 +1473,7 @@ static void npipe_poller_thread(void *arg)
         npipe_pending_lock_acquire();
         for (int i = 0; i < NPIPE_PENDING_MAX; i++) {
             if (npipe_pending[i] == c) {
-                if (!c->claimed) { c->claimed = 1; mine = 1; }
+                if (!c->claimed) { c = npipe_claim_first(c->nt_handle, 0); mine = 1; }
                 break;
             }
         }
@@ -1611,6 +1671,7 @@ static int npipe_submit_async(npipe_async_ctx_t *c, myos_npipe_track_t *track)
     }
     if (!c->is_write) NPSTAT_ADD((HANDLE)(intptr_t)c->nt_handle, submit, 1);
     c->claimed = 0;
+    c->seq = ++npipe_pending_seq;
     npipe_signal(track, c->endpoint_id, 0);
     npipe_pending[slot] = c;
     npipe_pending_lock_release();
@@ -3329,78 +3390,35 @@ static int object_attributes_to_myos_path(const OBJECT_ATTRIBUTES *attr, char *o
     return 0;
 }
 
+/* A name relative to the pipe file system (RootDirectory = a handle of \Device\NamedPipe\): the Cygwin / MSYS2 runtime creates the read end of
+ * every pipe() that way and opens the write end with NtOpenFile and the same attributes. */
 static int object_attributes_to_pipe_name(const OBJECT_ATTRIBUTES *attr, char *out, size_t out_len)
 {
-    const WCHAR *src;
-    int wlen;
-    int pos = 0;
-
     if (!attr || !attr->ObjectName || !attr->ObjectName->Buffer || !out || out_len < 2) return -1;
-
-    src = attr->ObjectName->Buffer;
-    wlen = attr->ObjectName->Length / 2;
-
-    if ((intptr_t)myos_nth_canon(attr->RootDirectory) == MYOS_NT_PIPE_DEVICE_HANDLE) {   /* tag bits (A4 step 3) */
-        /* A name relative to the pipe file system (RootDirectory = a handle of \Device\NamedPipe\):
-         * the Cygwin / MSYS2 runtime creates the read end of every pipe() that way and opens the
-         * write end with NtOpenFile and the same attributes.  The name fell through to the file
-         * path conversion, so Git Bash's pipelines failed ("pipe error: No such file or directory"). */
-        if (wlen > 0 && src[0] == '\\') {
-            src++;
-            wlen--;
-        }
-        goto copy_name;
-    }
-
-    if (wlen >= 4 && src[0] == '\\' && src[1] == '?' && src[2] == '?' && src[3] == '\\') {
-        src += 4;
-        wlen -= 4;
-    }
-
-    if (wlen >= 5 &&
-        (src[0] == 'p' || src[0] == 'P') &&
-        (src[1] == 'i' || src[1] == 'I') &&
-        (src[2] == 'p' || src[2] == 'P') &&
-        (src[3] == 'e' || src[3] == 'E') &&
-        src[4] == '\\') {
-        src += 5;
-        wlen -= 5;
-    } else if (wlen >= 17 &&
-               src[0] == '\\' &&
-               (src[1] == 'D' || src[1] == 'd') &&
-               (src[2] == 'e' || src[2] == 'E') &&
-               (src[3] == 'v' || src[3] == 'V') &&
-               (src[4] == 'i' || src[4] == 'I') &&
-               (src[5] == 'c' || src[5] == 'C') &&
-               (src[6] == 'e' || src[6] == 'E') &&
-               src[7] == '\\' &&
-               (src[8] == 'N' || src[8] == 'n') &&
-               (src[9] == 'a' || src[9] == 'A') &&
-               (src[10] == 'm' || src[10] == 'M') &&
-               (src[11] == 'e' || src[11] == 'E') &&
-               (src[12] == 'd' || src[12] == 'D') &&
-               (src[13] == 'P' || src[13] == 'p') &&
-               (src[14] == 'i' || src[14] == 'I') &&
-               (src[15] == 'p' || src[15] == 'P') &&
-               (src[16] == 'e' || src[16] == 'E')) {
-        src += 17;
-        wlen -= 17;
-        if (wlen > 0 && src[0] == '\\') {
-            src++;
-            wlen--;
-        }
-    } else {
-        return -1;
-    }
-
-copy_name:
-    while (wlen-- > 0 && pos < (int)out_len - 1) {
-        out[pos++] = (*src < 128) ? (char)*src : '?';
-        src++;
-    }
-    out[pos] = '\0';
-    return pos ? 0 : -1;
+    return myos_pipe_name(ntdll_is_pipe_device_handle(attr->RootDirectory), attr->ObjectName->Buffer, attr->ObjectName->Length / 2,
+                          out, (int)out_len) > 0 ? 0 : -1;
 }
+
+/* a handle for an end of a pipe or a mailslot this process has just opened */
+static NTSTATUS npipe_handle_new(int endpoint, const OBJECT_ATTRIBUTES *attr, ACCESS_MASK access, ULONG sharing, ULONG options,
+                                 const char *name, HANDLE *handle)
+{
+    myos_npipe_info_t info;
+    int h = myos_handle_wrap(MYOS_HANDLE_TYPE_NPIPE, endpoint);
+    if (h < 0) return STATUS_INSUFFICIENT_RESOURCES;
+    /* CreatePipe with an inheritable SECURITY_ATTRIBUTES opens the write end by name with OBJ_INHERIT (the C runtime's _pipe:
+     * busybox ash's pipeline stages got a write end that was never inherited, the child's CRT dropped the fd) */
+    if (attr->Attributes & OBJ_INHERIT) myos_handle_set_inheritable(h, 1);
+    memset(&info, 0, sizeof(info));
+    myos_npipe_query(endpoint, &info);
+    if (options & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT))
+        myos_npipe_set_info(endpoint, (int)info.read_mode, (int)info.completion_mode | MYOS_NPIPE_SET_SYNC);
+    *handle = (HANDLE)(intptr_t)h;
+    ntdll_register_named_pipe_handle(*handle, endpoint, access, sharing, options, info.read_mode, info.completion_mode, name);
+    return STATUS_SUCCESS;
+}
+
+#include "ntdll_myos_mailslot.h"
 
 /* Claims and releases of directory-handle slots are serialised: the claim was a check-then-set, and
  * two threads opening directories at once (Chromium's network service: a file watcher and the disk
@@ -5238,8 +5256,8 @@ static NTSTATUS NtCreateFile_impl(
         myos_npipe_track_t *srv = get_npipe_track(ObjectAttributes->RootDirectory);
         if (srv) {
             char pipe_name[256];
-            myos_npipe_info_t info;
-            int endpoint, handle_id;
+            int endpoint;
+            NTSTATUS status;
             if (!npipe_client_disposition_ok(CreateDisposition))
                 return iosb_return(IoStatusBlock, STATUS_INVALID_PARAMETER, 0);
             strncpy(pipe_name, srv->name, sizeof(pipe_name) - 1);
@@ -5248,19 +5266,8 @@ static NTSTATUS NtCreateFile_impl(
             endpoint = pipe_name[0] ? myos_npipe_connect(pipe_name) : -1;
             if (endpoint < 0)
                 return iosb_return(IoStatusBlock, STATUS_PIPE_NOT_AVAILABLE, 0);
-            handle_id = myos_handle_wrap(MYOS_HANDLE_TYPE_NPIPE, endpoint);
-            if (handle_id < 0)
-                return iosb_return(IoStatusBlock, STATUS_INSUFFICIENT_RESOURCES, 0);
-            if (ObjectAttributes->Attributes & OBJ_INHERIT)
-                myos_handle_set_inheritable(handle_id, 1);
-            memset(&info, 0, sizeof(info));
-            myos_npipe_query(endpoint, &info);
-            *FileHandle = (HANDLE)(intptr_t)handle_id;
-            if (CreateOptions & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT))
-                myos_npipe_set_info(endpoint, (int)info.read_mode, (int)info.completion_mode | MYOS_NPIPE_SET_SYNC);
-            ntdll_register_named_pipe_handle(*FileHandle, endpoint, DesiredAccess, ShareAccess,
-                                             CreateOptions, info.read_mode, info.completion_mode, pipe_name);
-            return iosb_return(IoStatusBlock, STATUS_SUCCESS, FILE_OPENED);
+            status = npipe_handle_new(endpoint, ObjectAttributes, DesiredAccess, ShareAccess, CreateOptions, pipe_name, FileHandle);
+            return iosb_return(IoStatusBlock, status, status == STATUS_SUCCESS ? FILE_OPENED : 0);
         }
     }
 
@@ -5348,11 +5355,16 @@ static NTSTATUS NtCreateFile_impl(
     }
 
     {
+        NTSTATUS status;
+        if (mailslot_open_file(ObjectAttributes, DesiredAccess, ShareAccess, CreateOptions, FileHandle, &status))
+            return iosb_return(IoStatusBlock, status, status == STATUS_SUCCESS ? FILE_OPENED : 0);
+    }
+
+    {
         char pipe_name[256];
         if (object_attributes_to_pipe_name(ObjectAttributes, pipe_name, sizeof(pipe_name)) == 0) {
-            myos_npipe_info_t info;
             int endpoint;
-            int handle_id;
+            NTSTATUS status;
 
             if (!npipe_client_disposition_ok(CreateDisposition))
                 return iosb_return(IoStatusBlock, STATUS_INVALID_PARAMETER, 0);
@@ -5380,24 +5392,8 @@ static NTSTATUS NtCreateFile_impl(
                 return iosb_return(IoStatusBlock, myos_npipe_wait(pipe_name) >= 0 ? STATUS_PIPE_NOT_AVAILABLE : STATUS_OBJECT_NAME_NOT_FOUND, 0);
             }
 
-            handle_id = myos_handle_wrap(MYOS_HANDLE_TYPE_NPIPE, endpoint);
-            if (handle_id < 0)
-                return iosb_return(IoStatusBlock, STATUS_INSUFFICIENT_RESOURCES, 0);
-            /* CreatePipe with an inheritable SECURITY_ATTRIBUTES opens the write end by name with
-             * OBJ_INHERIT (the C runtime's _pipe: busybox ash's pipeline stages got a write end
-             * that was never inherited, the child's CRT dropped the fd) */
-            if (ObjectAttributes->Attributes & OBJ_INHERIT)
-                myos_handle_set_inheritable(handle_id, 1);
-
-            memset(&info, 0, sizeof(info));
-            myos_npipe_query(endpoint, &info);
-            *FileHandle = (HANDLE)(intptr_t)handle_id;
-            if (CreateOptions & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT))
-                myos_npipe_set_info(endpoint, (int)info.read_mode, (int)info.completion_mode | MYOS_NPIPE_SET_SYNC);
-            ntdll_register_named_pipe_handle(*FileHandle, endpoint, DesiredAccess, ShareAccess,
-                                             CreateOptions, info.read_mode,
-                                             info.completion_mode, pipe_name);
-            return iosb_return(IoStatusBlock, STATUS_SUCCESS, FILE_OPENED);
+            status = npipe_handle_new(endpoint, ObjectAttributes, DesiredAccess, ShareAccess, CreateOptions, pipe_name, FileHandle);
+            return iosb_return(IoStatusBlock, status, status == STATUS_SUCCESS ? FILE_OPENED : 0);
         }
     }
 
@@ -5768,30 +5764,16 @@ static NTSTATUS NtReadFile_impl(
             NTSTATUS status;
 
             if (!(map_file_generic_access(track->desired_access) & FILE_READ_DATA)) return STATUS_ACCESS_DENIED;
+            if (track->read_mode == MYOS_NPIPE_READ_MAILSLOT)
+                return mailslot_read(FileHandle, track, Event, ApcRoutine, ApcContext, IoStatusBlock, AsyncIosb, Buffer, Length);
             if (npipe_wants_async(track, Event, ApcRoutine, ApcContext)) {
                 myos_npipe_info_t info;
                 memset(&info, 0, sizeof(info));
                 if (track->completion_mode != 1 && myos_npipe_query(track->endpoint_id, &info) == 0 &&
                     info.read_data_available == 0 && !(info.pipe_configuration & MYOS_NPIPE_CONFIG_EMPTY) &&
                     info.state == MYOS_NPIPE_STATE_CONNECTED) {
-                    npipe_async_ctx_t *c = (npipe_async_ctx_t *)myos_alloc(sizeof(*c));
+                    npipe_async_ctx_t *c = npipe_async_new(FileHandle, track, Event, ApcRoutine, ApcContext, AsyncIosb, Buffer, Length);
                     if (c) {
-                        memset(c, 0, sizeof(*c));
-                        c->nt_handle = (int)(intptr_t)FileHandle;
-                        c->endpoint_id = track->endpoint_id;
-                        c->buffer = Buffer;
-                        c->length = Length;
-                        c->event = Event;
-                        c->apc = ApcRoutine;
-                        c->apc_ctx = ApcContext;
-                        c->iosb = AsyncIosb;   /* WoW64: the caller's 32-bit block */
-                        /* NT clears the caller's event when the request starts.  rpcrt4 keeps one
-                         * manual-reset event per connection: still signalled from the write before,
-                         * it made the wait for this request return at once with a stale result */
-                        if (Event) { extern NTSTATUS __stdcall NtResetEvent(HANDLE, PVOID); NtResetEvent(Event, NULL); }
-                        c->origin_tid = myos_thread_self();
-                        c->port = track->completion_port;
-                        c->key = track->completion_key;
                         if (IoStatusBlock) IoStatusBlock->Status = STATUS_PENDING;
                         if (npipe_submit_async(c, track) == 0) {
                             npipe_trace("read-pending", FileHandle, track->endpoint_id, (unsigned)Length, 0, 0x103);
@@ -5979,23 +5961,8 @@ static NTSTATUS NtWriteFile_impl(
             int bytes_written;
             NTSTATUS status = STATUS_SUCCESS;
             if (!(map_file_generic_access(track->desired_access) & FILE_WRITE_DATA)) return STATUS_ACCESS_DENIED;
-#ifndef MYOS_IPC_W_TRACE
-#define MYOS_IPC_W_TRACE 0   /* experiment: dump the first 14 dwords of every named-pipe write (header segments) */
-#endif
-#if MYOS_IPC_W_TRACE
-            if (Buffer && Length >= 56) {
-                static int ipc_w_lines;
-                if (ipc_w_lines++ < 3000) {
-                    extern void myos_print(const char *s);
-                    const uint32_t *d = (const uint32_t *)Buffer;
-                    char il[260];
-                    snprintf(il, sizeof(il), "[IPC-W] pid=%d h=%p len=%lu %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
-                             myos_get_pid(), FileHandle, (unsigned long)Length,
-                             d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13]);
-                    myos_print(il);
-                }
-            }
-#endif
+            if (track->read_mode == MYOS_NPIPE_READ_MAILSLOT)
+                return mailslot_write(track, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length);
             if (track->completion_mode == 1 /* PIPE_NOWAIT */) {
                 /* all of it or nothing: a write that does not fit into what is free of the pipe's size succeeds with
                  * 0 bytes (Windows; Cygwin's pipes count on it) */
@@ -6016,25 +5983,9 @@ static NTSTATUS NtWriteFile_impl(
                 if (myos_npipe_query(track->endpoint_id, &info) == 0 &&
                     info.write_quota_available < Length &&
                     info.state == MYOS_NPIPE_STATE_CONNECTED) {
-                    npipe_async_ctx_t *c = (npipe_async_ctx_t *)myos_alloc(sizeof(*c));
+                    npipe_async_ctx_t *c = npipe_async_new(FileHandle, track, Event, ApcRoutine, ApcContext, AsyncIosb, (void *)Buffer, Length);
                     if (c) {
-                        memset(c, 0, sizeof(*c));
                         c->is_write = 1;
-                        c->nt_handle = (int)(intptr_t)FileHandle;
-                        c->endpoint_id = track->endpoint_id;
-                        c->buffer = Buffer;
-                        c->length = Length;
-                        c->event = Event;
-                        c->apc = ApcRoutine;
-                        c->apc_ctx = ApcContext;
-                        c->iosb = AsyncIosb;   /* WoW64: the caller's 32-bit block */
-                        /* NT clears the caller's event when the request starts.  rpcrt4 keeps one
-                         * manual-reset event per connection: still signalled from the write before,
-                         * it made the wait for this request return at once with a stale result */
-                        if (Event) { extern NTSTATUS __stdcall NtResetEvent(HANDLE, PVOID); NtResetEvent(Event, NULL); }
-                        c->origin_tid = myos_thread_self();
-                        c->port = track->completion_port;
-                        c->key = track->completion_key;
                         if (IoStatusBlock) IoStatusBlock->Status = STATUS_PENDING;
                         if (npipe_submit_async(c, track) == 0) {
                             npipe_trace("write-pending", FileHandle, track->endpoint_id, (unsigned)Length, 0, 0x103);
@@ -6649,6 +6600,13 @@ static NTSTATUS NtQueryInformationFile_impl(
         if (myos_npipe_query(npipe_track->endpoint_id, &pipe_info) < 0)
             return iosb_return(IoStatusBlock, map_npipe_io_failure(npipe_track->endpoint_id, STATUS_INVALID_HANDLE), 0);
 
+        if (npipe_track->read_mode == MYOS_NPIPE_READ_MAILSLOT &&
+            ((int)FileInformationClass >= 23 && (int)FileInformationClass <= 27)) {         /* the classes of pipes and mailslots */
+            ULONG used = 0;
+            NTSTATUS st = (int)FileInformationClass == 26 /* FileMailslotQueryInformation */ ? mailslot_query(npipe_track, FileInformation, Length, &used)
+                                                                                             : STATUS_INVALID_PARAMETER;
+            return iosb_return(IoStatusBlock, st, used);
+        }
         switch (FileInformationClass) {
         case FilePipeInformation:
             if (Length < sizeof(FILE_PIPE_INFORMATION))
@@ -6696,18 +6654,19 @@ static NTSTATUS NtQueryInformationFile_impl(
              * stopped with a fatal error without it. */
             struct { ULONG FileNameLength; WCHAR FileName[1]; } *ni = FileInformation;
             const char *nm = npipe_track->name;
-            ULONG n = 0, cap;
+            WCHAR wide[256];
+            ULONG n, cap;
             if (Length < sizeof(ULONG) + sizeof(WCHAR))
                 return iosb_return(IoStatusBlock, STATUS_INFO_LENGTH_MISMATCH, 0);
             if (!nm[0]) {
                 myos_npipe_get_name(npipe_track->endpoint_id, npipe_track->name, sizeof(npipe_track->name));
                 nm = npipe_track->name;
             }
-            while (nm[n]) n++;
+            n = (ULONG)myos_utf8_to_wide(nm, (int)strlen(nm), wide, 256);
             cap = (Length - sizeof(ULONG)) / sizeof(WCHAR);
             ni->FileNameLength = (n + 1) * sizeof(WCHAR);
             if (cap) ni->FileName[0] = '\\';
-            for (ULONG k = 0; k < n && k + 1 < cap; k++) ni->FileName[k + 1] = (unsigned char)nm[k];
+            for (ULONG k = 0; k < n && k + 1 < cap; k++) ni->FileName[k + 1] = wide[k];
             if (cap < n + 1)
                 return iosb_return(IoStatusBlock, STATUS_BUFFER_OVERFLOW, Length);
             return iosb_return(IoStatusBlock, STATUS_SUCCESS, sizeof(ULONG) + (n + 1) * sizeof(WCHAR));
@@ -7278,6 +7237,9 @@ static NTSTATUS NtSetInformationFile_impl(
     {
         myos_npipe_track_t *track = get_npipe_track(FileHandle);
         if (track) {
+            if (track->read_mode == MYOS_NPIPE_READ_MAILSLOT && (int)FileInformationClass >= 23 && (int)FileInformationClass <= 27)
+                return iosb_return(IoStatusBlock, (int)FileInformationClass == 27 /* FileMailslotSetInformation */ ?
+                                   mailslot_set(track, FileInformation, Length) : STATUS_INVALID_PARAMETER, 0);
             switch (FileInformationClass) {
             case FilePipeInformation: {
                 FILE_PIPE_INFORMATION *info;
@@ -8455,7 +8417,7 @@ NTSTATUS __stdcall NtQueryVolumeInformationFile(
     ULONG FsInformationClass)
 {
     /* @DBG_AUTO@ */
-    myos_npipe_track_t *npipe_track;
+    myos_npipe_track_t *npipe_track = NULL;
     myos_file_track_t *track = NULL;
     const char *path = NULL;
     char letter;
@@ -8513,6 +8475,7 @@ NTSTATUS __stdcall NtQueryVolumeInformationFile(
             FILE_FS_DEVICE_INFORMATION *info = (FILE_FS_DEVICE_INFORMATION *)FsInformation;
             info->DeviceType = (console_is_handle(FileHandle) && !console_is_std_pipe(FileHandle))
                                    ? 0x00000050 /* FILE_DEVICE_CONSOLE */
+                                   : npipe_track && npipe_track->read_mode == MYOS_NPIPE_READ_MAILSLOT ? 0x0000000c /* FILE_DEVICE_MAILSLOT */
                                    : 0x00000011 /* FILE_DEVICE_NAMED_PIPE (a redirected std handle too) */;
             info->Characteristics = 0;
         }
@@ -8688,7 +8651,7 @@ NTSTATUS __stdcall NtSetVolumeInformationFile(
     ULONG Length,
     ULONG FsInformationClass)
 {
-    myos_npipe_track_t *npipe_track;
+    myos_npipe_track_t *npipe_track = NULL;
     myos_file_track_t *track = NULL;
     const char *path = NULL;
     const FILE_FS_LABEL_INFORMATION *info;

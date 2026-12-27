@@ -806,56 +806,7 @@ typedef enum _SECTION_INHERIT {
  * Path Conversion Helpers
  * ============================================================================ */
 
-/* File names: Windows programs use UTF-16, the kernel UTF-8.  (Every character above 127 used to
- * become '?' on the way in and every byte one WCHAR on the way out: a Windows program could not
- * create, open or list a name with an umlaut or any other non-ASCII character - Visual Studio's
- * installer stopped at "File(Glob <U+2026>).tmSnippet".) */
-static inline int myos_wide_to_utf8(const WCHAR *src, int n, char *dst, int cap)
-{
-    int k = 0;
-    for (int i = 0; i < n; i++) {
-        unsigned int c = src[i];
-        if (c >= 0xD800 && c < 0xDC00 && i + 1 < n && src[i + 1] >= 0xDC00 && src[i + 1] < 0xE000) {
-            c = 0x10000 + ((c - 0xD800) << 10) + (src[i + 1] - 0xDC00);
-            i++;
-        }
-        if (c < 0x80) { if (k + 1 > cap) break; dst[k++] = (char)c; }
-        else if (c < 0x800) { if (k + 2 > cap) break; dst[k++] = (char)(0xC0 | (c >> 6)); dst[k++] = (char)(0x80 | (c & 0x3F)); }
-        else if (c < 0x10000) { if (k + 3 > cap) break; dst[k++] = (char)(0xE0 | (c >> 12)); dst[k++] = (char)(0x80 | ((c >> 6) & 0x3F)); dst[k++] = (char)(0x80 | (c & 0x3F)); }
-        else { if (k + 4 > cap) break; dst[k++] = (char)(0xF0 | (c >> 18)); dst[k++] = (char)(0x80 | ((c >> 12) & 0x3F)); dst[k++] = (char)(0x80 | ((c >> 6) & 0x3F)); dst[k++] = (char)(0x80 | (c & 0x3F)); }
-    }
-    return k;
-}
-
-/* UTF-8 -> UTF-16; a byte that is not part of a valid sequence counts as Latin-1 (old names).
- * dst may be NULL (count only).  Returns the number of WCHARs. */
-static inline int myos_utf8_to_wide(const char *src, int n, WCHAR *dst, int cap)
-{
-    const unsigned char *u = (const unsigned char *)src;
-    int k = 0;
-    for (int i = 0; i < n; ) {
-        unsigned int c = u[i];
-        int len = 1;
-        if (c >= 0xC2 && c < 0xE0 && i + 1 < n && (u[i + 1] & 0xC0) == 0x80) {
-            c = ((c & 0x1F) << 6) | (u[i + 1] & 0x3F); len = 2;
-        } else if (c >= 0xE0 && c < 0xF0 && i + 2 < n && (u[i + 1] & 0xC0) == 0x80 && (u[i + 2] & 0xC0) == 0x80) {
-            unsigned int v = ((c & 0x0F) << 12) | ((u[i + 1] & 0x3F) << 6) | (u[i + 2] & 0x3F);
-            if (v >= 0x800 && !(v >= 0xD800 && v < 0xE000)) { c = v; len = 3; }
-        } else if (c >= 0xF0 && c < 0xF5 && i + 3 < n && (u[i + 1] & 0xC0) == 0x80 && (u[i + 2] & 0xC0) == 0x80 && (u[i + 3] & 0xC0) == 0x80) {
-            unsigned int v = ((c & 0x07) << 18) | ((u[i + 1] & 0x3F) << 12) | ((u[i + 2] & 0x3F) << 6) | (u[i + 3] & 0x3F);
-            if (v >= 0x10000 && v < 0x110000) { c = v; len = 4; }
-        }
-        i += len;
-        if (c >= 0x10000) {
-            if (dst) { if (k + 2 > cap) break; dst[k] = (WCHAR)(0xD800 + ((c - 0x10000) >> 10)); dst[k + 1] = (WCHAR)(0xDC00 + ((c - 0x10000) & 0x3FF)); }
-            k += 2;
-        } else {
-            if (dst) { if (k + 1 > cap) break; dst[k] = (WCHAR)c; }
-            k++;
-        }
-    }
-    return k;
-}
+#include "ntdll_myos_names.h"
 
 /* Convert NT path to MyOS path.
  * NT paths like "\??\C:\foo\bar" or "\DosDevices\C:\foo" become "C:\foo\bar".

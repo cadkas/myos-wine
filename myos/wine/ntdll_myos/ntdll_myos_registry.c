@@ -6060,3 +6060,27 @@ int ntdll_myos_is_registry_handle(HANDLE h)
 {
     return find_reg_handle_entry(h) != NULL;
 }
+
+/* the account whose part of the registry a key lies in (\Registry\User\S-1-5-21-a-b-c-d...), as a SID of 28 bytes; 0 = nobody's */
+int ntdll_myos_registry_account(HANDLE h, unsigned char sid[28])
+{
+    static const char begin[] = "Registry\\User\\S-1-5-21-";
+    static const unsigned char head[12] = { 1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0 };
+    reg_handle_entry_t *entry = find_reg_handle_entry(h);
+    const WCHAR *p;
+
+    if (!entry || !registry_handle_is_kernel(entry) || !NT_SUCCESS(reg_ensure_kernel_path(entry))) return 0;
+    p = entry->kernel_path;
+    if (*p == '\\') p++;
+    for (int i = 0; begin[i]; i++, p++)
+        if ((*p | (begin[i] >= 'A' ? 0x20 : 0)) != (begin[i] | (begin[i] >= 'A' ? 0x20 : 0))) return 0;
+    memcpy(sid, head, sizeof(head));
+    for (int i = 0; i < 4; i++) {
+        uint32_t v = 0;
+        if (*p < '0' || *p > '9') return 0;
+        while (*p >= '0' && *p <= '9') v = v * 10 + (uint32_t)(*p++ - '0');
+        memcpy(sid + 12 + 4 * i, &v, 4);
+        if (i < 3 && *p++ != '-') return 0;
+    }
+    return !*p || *p == '\\' || *p == '_';
+}
