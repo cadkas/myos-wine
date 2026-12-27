@@ -553,3 +553,96 @@ BOOL WINAPI GetPointerDevice(HANDLE device, POINTER_DEVICE_INFO *info)
     SetLastError(ERROR_NO_DATA);
     return FALSE;
 }
+
+#ifndef TPM_WORKAREA
+#define TPM_WORKAREA 0x10000
+#endif
+/**********************************************************************
+ * CalculatePopupWindowPosition [USER32.@]
+ *
+ * MyOS: where a popup of a given size goes for an anchor point - aligned to the point as the
+ * TPM_* flags say, kept inside the monitor (its work area with TPM_WORKAREA) and out of the
+ * rectangle to exclude, the way TrackPopupMenuEx places a menu.
+ */
+BOOL WINAPI CalculatePopupWindowPosition(const POINT *anchor, const SIZE *size, UINT flags,
+                                         RECT *exclude, RECT *position)
+{
+    MONITORINFO info;
+    HMONITOR monitor;
+    RECT area, r;
+    LONG w, h;
+
+    TRACE("(%p %p %#x %p %p)\n", anchor, size, flags, exclude, position);
+
+    if (!anchor || !size || !position || size->cx < 0 || size->cy < 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    w = size->cx;
+    h = size->cy;
+
+    info.cbSize = sizeof(info);
+    monitor = MonitorFromPoint(*anchor, MONITOR_DEFAULTTONEAREST);
+    if (!monitor || !GetMonitorInfoW(monitor, &info))
+    {
+        SetRect(&info.rcMonitor, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        info.rcWork = info.rcMonitor;
+    }
+    area = (flags & TPM_WORKAREA) ? info.rcWork : info.rcMonitor;
+
+    if (flags & TPM_CENTERALIGN) r.left = anchor->x - w / 2;
+    else if (flags & TPM_RIGHTALIGN) r.left = anchor->x - w;
+    else r.left = anchor->x;
+    if (flags & TPM_VCENTERALIGN) r.top = anchor->y - h / 2;
+    else if (flags & TPM_BOTTOMALIGN) r.top = anchor->y - h;
+    else r.top = anchor->y;
+
+    /* a popup that would leave the area on one side opens to the other side of the point */
+    if (r.left + w > area.right && !(flags & (TPM_CENTERALIGN | TPM_RIGHTALIGN)) && anchor->x - w >= area.left)
+        r.left = anchor->x - w;
+    if (r.left < area.left && (flags & TPM_RIGHTALIGN) && anchor->x + w <= area.right)
+        r.left = anchor->x;
+    if (r.top + h > area.bottom && !(flags & (TPM_VCENTERALIGN | TPM_BOTTOMALIGN)) && anchor->y - h >= area.top)
+        r.top = anchor->y - h;
+    if (r.top < area.top && (flags & TPM_BOTTOMALIGN) && anchor->y + h <= area.bottom)
+        r.top = anchor->y;
+
+    if (r.left + w > area.right) r.left = area.right - w;
+    if (r.left < area.left) r.left = area.left;
+    if (r.top + h > area.bottom) r.top = area.bottom - h;
+    if (r.top < area.top) r.top = area.top;
+    r.right = r.left + w;
+    r.bottom = r.top + h;
+
+    if (exclude)
+    {
+        RECT hit;
+        if (IntersectRect(&hit, &r, exclude))
+        {
+            /* move it beside (or, with TPM_VERTICAL, above / below) the excluded rectangle, on the
+             * side where it fits; when it fits nowhere it stays where it is */
+            BOOL moved = FALSE;
+            if (!(flags & TPM_VERTICAL))
+            {
+                if (exclude->right + w <= area.right) { r.left = exclude->right; moved = TRUE; }
+                else if (exclude->left - w >= area.left) { r.left = exclude->left - w; moved = TRUE; }
+            }
+            if (!moved)
+            {
+                if (exclude->bottom + h <= area.bottom) { r.top = exclude->bottom; moved = TRUE; }
+                else if (exclude->top - h >= area.top) { r.top = exclude->top - h; moved = TRUE; }
+            }
+            if (!moved && (flags & TPM_VERTICAL))
+            {
+                if (exclude->right + w <= area.right) r.left = exclude->right;
+                else if (exclude->left - w >= area.left) r.left = exclude->left - w;
+            }
+            r.right = r.left + w;
+            r.bottom = r.top + h;
+        }
+    }
+
+    *position = r;
+    return TRUE;
+}
