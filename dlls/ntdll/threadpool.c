@@ -33,6 +33,10 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(threadpool);
 
+/* MyOS: with Ex they answer whether a pending timer / wait was taken back */
+BOOL WINAPI TpSetTimerEx( TP_TIMER *timer, LARGE_INTEGER *timeout, LONG period, LONG window_length );
+BOOL WINAPI TpSetWaitEx( TP_WAIT *wait, HANDLE handle, LARGE_INTEGER *timeout, void *reserved );
+
 /*
  * Old thread pooling API
  */
@@ -3075,6 +3079,17 @@ BOOL WINAPI TpSetPoolMinThreads( TP_POOL *pool, DWORD minimum )
  */
 VOID WINAPI TpSetTimer( TP_TIMER *timer, LARGE_INTEGER *timeout, LONG period, LONG window_length )
 {
+    TpSetTimerEx( timer, timeout, period, window_length );
+}
+
+/***********************************************************************
+ *           TpSetTimerEx    (NTDLL.@)
+ *
+ * TRUE when the timer was pending: its callback will not run any more.
+ */
+BOOL WINAPI TpSetTimerEx( TP_TIMER *timer, LARGE_INTEGER *timeout, LONG period, LONG window_length )
+{
+    BOOL pending;
     struct threadpool_object *this = impl_from_TP_TIMER( timer );
     struct threadpool_object *other_timer;
     struct list *pending_timers;
@@ -3120,7 +3135,7 @@ VOID WINAPI TpSetTimer( TP_TIMER *timer, LARGE_INTEGER *timeout, LONG period, LO
     }
 
     /* First remove existing timeout. */
-    if (this->u.timer.timer_pending)
+    if ((pending = this->u.timer.timer_pending))
     {
         list_remove( &this->u.timer.timer_entry );
         this->u.timer.timer_pending = FALSE;
@@ -3157,6 +3172,7 @@ VOID WINAPI TpSetTimer( TP_TIMER *timer, LARGE_INTEGER *timeout, LONG period, LO
 
     if (submit_timer)
        tp_object_submit( this, FALSE );
+    return pending;
 }
 
 /***********************************************************************
@@ -3164,6 +3180,17 @@ VOID WINAPI TpSetTimer( TP_TIMER *timer, LARGE_INTEGER *timeout, LONG period, LO
  */
 VOID WINAPI TpSetWait( TP_WAIT *wait, HANDLE handle, LARGE_INTEGER *timeout )
 {
+    TpSetWaitEx( wait, handle, timeout, NULL );
+}
+
+/***********************************************************************
+ *           TpSetWaitEx    (NTDLL.@)
+ *
+ * TRUE when the wait was pending: its callback will not run any more.
+ */
+BOOL WINAPI TpSetWaitEx( TP_WAIT *wait, HANDLE handle, LARGE_INTEGER *timeout, void *reserved )
+{
+    BOOL pending;
     struct threadpool_object *this = impl_from_TP_WAIT( wait );
     ULONGLONG timestamp = MAXLONGLONG;
     BOOL same_handle;
@@ -3174,6 +3201,7 @@ VOID WINAPI TpSetWait( TP_WAIT *wait, HANDLE handle, LARGE_INTEGER *timeout )
 
     assert( this->u.wait.bucket );
 
+    pending = this->u.wait.wait_pending;
     same_handle = this->u.wait.handle == handle;
     tp_wait_close_duped_handle( this );
     if (handle && NtDuplicateObject( NtCurrentProcess(), handle, NtCurrentProcess(),
@@ -3220,6 +3248,7 @@ VOID WINAPI TpSetWait( TP_WAIT *wait, HANDLE handle, LARGE_INTEGER *timeout )
     }
 
     RtlLeaveCriticalSection( &waitqueue.cs );
+    return pending;
 }
 
 /***********************************************************************
