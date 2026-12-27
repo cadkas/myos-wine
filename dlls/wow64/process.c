@@ -577,7 +577,17 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
             if (!(status = NtQueryInformationProcess( handle, class, &info, sizeof(info), NULL )))
             {
                 if (is_process_wow64( handle ))
-                    info32->PebBaseAddress = PtrToUlong( info.PebBaseAddress ) + 0x1000;
+                {
+                    ULONG_PTR peb32 = 0;
+
+                    /* the 32-bit PEB is where ProcessWow64Information says (MyOS keeps it behind
+                     * the first thread's TEB, not right behind the 64-bit PEB) */
+                    if (!NtQueryInformationProcess( handle, ProcessWow64Information, &peb32, sizeof(peb32), NULL )
+                        && peb32 > 1 && peb32 <= 0xffffffff)
+                        info32->PebBaseAddress = (ULONG)peb32;
+                    else
+                        info32->PebBaseAddress = PtrToUlong( info.PebBaseAddress ) + 0x1000;
+                }
                 else
                     info32->PebBaseAddress = 0;
                 info32->ExitStatus = info.ExitStatus;
