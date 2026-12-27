@@ -221,8 +221,8 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_inner_QueryInterface(IUnknow
 
     TRACE("iface %p, iid %s, out %p.\n", iface, debugstr_guid(iid), out);
 
-    if (IsEqualGUID(iid, &IID_ID2D1DeviceContext6)
-            || IsEqualGUID(iid, &IID_ID2D1DeviceContext5)
+    if ((IsEqualGUID(iid, &IID_ID2D1DeviceContext6) && d2d_settings.max_version_factory >= 7)
+            || (IsEqualGUID(iid, &IID_ID2D1DeviceContext5) && d2d_settings.max_version_factory >= 6)
             || IsEqualGUID(iid, &IID_ID2D1DeviceContext4)
             || IsEqualGUID(iid, &IID_ID2D1DeviceContext3)
             || IsEqualGUID(iid, &IID_ID2D1DeviceContext2)
@@ -4485,8 +4485,8 @@ static HRESULT WINAPI d2d_device_QueryInterface(ID2D1Device6 *iface, REFIID iid,
 {
     TRACE("iface %p, iid %s, out %p.\n", iface, debugstr_guid(iid), out);
 
-    if (IsEqualGUID(iid, &IID_ID2D1Device6)
-            || IsEqualGUID(iid, &IID_ID2D1Device5)
+    if ((IsEqualGUID(iid, &IID_ID2D1Device6) && d2d_settings.max_version_factory >= 7)
+            || (IsEqualGUID(iid, &IID_ID2D1Device5) && d2d_settings.max_version_factory >= 6)
             || IsEqualGUID(iid, &IID_ID2D1Device4)
             || IsEqualGUID(iid, &IID_ID2D1Device3)
             || IsEqualGUID(iid, &IID_ID2D1Device2)
