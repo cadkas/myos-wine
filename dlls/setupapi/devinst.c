@@ -2522,9 +2522,12 @@ static void seed_myos_pci_display_devices(void)
                         hwid[pos++] = 0;
                         RegSetValueExW(ek, L"HardwareID", 0, REG_MULTI_SZ, (const BYTE *)hwid, pos * sizeof(WCHAR));
                     }
-                    if (RegQueryValueExW(ek, L"CompatibleIDs", NULL, NULL, NULL, &dummy) != ERROR_SUCCESS)
+                    (void)dummy;         /* MyOS (0135): always rewrite, as above */
                     {
                         int pos = 0;
+                        /* MyOS (0135): Windows' first compatible id; many display INFs name a chip only by it */
+                        pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\VEN_%04X&DEV_%04X&REV_%02X",
+                                        d.vendor & 0xFFFF, d.device & 0xFFFF, rev) + 1;
                         pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\VEN_%04X&CC_%06X",
                                         d.vendor & 0xFFFF, d.class_code & 0xFFFFFF) + 1;
                         pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\CC_%06X",
@@ -2558,7 +2561,10 @@ static void seed_myos_pci_display_devices(void)
         }
         {
             int pos = 0;
-            pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\VEN_%04X&CC_%06X",
+            /* MyOS (0135): Windows' first compatible id; many display INFs name a chip only by it */
+                        pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\VEN_%04X&DEV_%04X&REV_%02X",
+                                        d.vendor & 0xFFFF, d.device & 0xFFFF, rev) + 1;
+                        pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\VEN_%04X&CC_%06X",
                             d.vendor & 0xFFFF, d.class_code & 0xFFFFFF) + 1;
             pos += swprintf(comp + pos, ARRAY_SIZE(comp) - pos, L"PCI\\CC_%06X",
                             d.class_code & 0xFFFFFF) + 1;
