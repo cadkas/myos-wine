@@ -1131,11 +1131,35 @@ BOOLEAN WINAPI myos_KeSetCoalescableTimer( KTIMER *timer, LARGE_INTEGER due, ULO
 }
 
 /* power settings (lid, display timeout ...): accepted, never reported */
+/* MyOS (0082): the callback gets the setting's current value once at registration, as on Windows */
+static const struct { GUID guid; ULONG value; const char *name; } power_settings[] = {
+    { {0xba3e0f4d, 0xb817, 0x4094, {0xa2, 0xd1, 0xd5, 0x63, 0x79, 0xe6, 0xa0, 0xf3}}, 1, "lid switch (open)" },
+    { {0x02731015, 0x4510, 0x4526, {0x99, 0xe6, 0xe5, 0xa1, 0x7e, 0xbd, 0x1a, 0xea}}, 1, "monitor power (on)" },
+    { {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}}, 1, "console display state (on)" },
+    { {0x2b84c20e, 0xad23, 0x4ddf, {0x93, 0xdb, 0x05, 0xff, 0xbd, 0x7e, 0xfc, 0xa5}}, 1, "session display status (on)" },
+    { {0x5d3e9a59, 0xe9d5, 0x4b00, {0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48}}, 0, "power source (AC)" },
+};
+
 NTSTATUS WINAPI myos_PoRegisterPowerSettingCallback( DEVICE_OBJECT *dev, const GUID *setting, void *callback,
                                                      void *context, void **handle )
 {
     static LONG next;
+    unsigned int i;
     if (handle) *handle = (void *)(ULONG_PTR)(0x4d790000 | InterlockedIncrement( &next ));
+    if (!setting) return STATUS_SUCCESS;
+    for (i = 0; i < ARRAY_SIZE(power_settings); i++)
+        if (IsEqualGUID( setting, &power_settings[i].guid )) break;
+    if (i == ARRAY_SIZE(power_settings))
+    {
+        ERR( "power setting %s: no value given to the callback\n", debugstr_guid( setting ) );
+        return STATUS_SUCCESS;
+    }
+    ERR( "power setting %s: callback gets %u\n", power_settings[i].name, (unsigned int)power_settings[i].value );
+    if (callback)
+    {
+        ULONG value = power_settings[i].value;
+        ((NTSTATUS (WINAPI *)(const GUID *, void *, ULONG, void *))callback)( setting, &value, sizeof(value), context );
+    }
     return STATUS_SUCCESS;
 }
 NTSTATUS WINAPI myos_PoUnregisterPowerSettingCallback( void *handle ) { return STATUS_SUCCESS; }
