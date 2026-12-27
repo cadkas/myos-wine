@@ -3635,7 +3635,7 @@ static const LPCWSTR header_lookup[] = {
     L"Content-Type",              /* HTTP_QUERY_CONTENT_TYPE = 1 */
     L"Content-Transfer-Encoding", /* HTTP_QUERY_CONTENT_TRANSFER_ENCODING = 2 */
     L"Content-ID",                /* HTTP_QUERY_CONTENT_ID = 3 */
-    NULL,                         /* HTTP_QUERY_CONTENT_DESCRIPTION = 4 */
+    L"Content-Description",       /* HTTP_QUERY_CONTENT_DESCRIPTION = 4 */
     L"Content-Length",            /* HTTP_QUERY_CONTENT_LENGTH =  5 */
     L"Content-Language",          /* HTTP_QUERY_CONTENT_LANGUAGE =  6 */
     L"Allow",                     /* HTTP_QUERY_ALLOW = 7 */
@@ -3643,11 +3643,11 @@ static const LPCWSTR header_lookup[] = {
     L"Date",                      /* HTTP_QUERY_DATE = 9 */
     L"Expires",                   /* HTTP_QUERY_EXPIRES = 10 */
     L"Last-Modified",             /* HTTP_QUERY_LAST_MODIFIED = 11 */
-    NULL,                         /* HTTP_QUERY_MESSAGE_ID = 12 */
+    L"Message-ID",                /* HTTP_QUERY_MESSAGE_ID = 12 */
     L"URI",                       /* HTTP_QUERY_URI = 13 */
     L"From",                      /* HTTP_QUERY_DERIVED_FROM = 14 */
-    NULL,                         /* HTTP_QUERY_COST = 15 */
-    NULL,                         /* HTTP_QUERY_LINK = 16 */
+    L"Cost",                      /* HTTP_QUERY_COST = 15 */
+    L"Link",                      /* HTTP_QUERY_LINK = 16 */
     L"Pragma",                    /* HTTP_QUERY_PRAGMA = 17 */
     NULL,                         /* HTTP_QUERY_VERSION = 18 */
     L"Status",                    /* HTTP_QUERY_STATUS_CODE = 19 */
@@ -3661,15 +3661,15 @@ static const LPCWSTR header_lookup[] = {
     L"Accept-Language",           /* HTTP_QUERY_ACCEPT_LANGUAGE = 27 */
     L"Authorization",             /* HTTP_QUERY_AUTHORIZATION = 28 */
     L"Content-Encoding",          /* HTTP_QUERY_CONTENT_ENCODING = 29 */
-    NULL,                         /* HTTP_QUERY_FORWARDED = 30 */
-    NULL,                         /* HTTP_QUERY_FROM = 31 */
+    L"Forwarded",                 /* HTTP_QUERY_FORWARDED = 30 */
+    L"From",                      /* HTTP_QUERY_FROM = 31 */
     L"If-Modified-Since",         /* HTTP_QUERY_IF_MODIFIED_SINCE = 32 */
     L"Location",                  /* HTTP_QUERY_LOCATION = 33 */
-    NULL,                         /* HTTP_QUERY_ORIG_URI = 34 */
+    L"Orig-URI",                  /* HTTP_QUERY_ORIG_URI = 34 */
     L"Referer",                   /* HTTP_QUERY_REFERER = 35 */
     L"Retry-After",               /* HTTP_QUERY_RETRY_AFTER = 36 */
     L"Server",                    /* HTTP_QUERY_SERVER = 37 */
-    NULL,                         /* HTTP_TITLE = 38 */
+    L"Title",                     /* HTTP_TITLE = 38 */
     L"User-Agent",                /* HTTP_QUERY_USER_AGENT = 39 */
     L"WWW-Authenticate",          /* HTTP_QUERY_WWW_AUTHENTICATE = 40 */
     L"Proxy-Authenticate",        /* HTTP_QUERY_PROXY_AUTHENTICATE = 41 */
@@ -3677,7 +3677,7 @@ static const LPCWSTR header_lookup[] = {
     L"Set-Cookie",                /* HTTP_QUERY_SET_COOKIE = 43 */
     L"Cookie",                    /* HTTP_QUERY_COOKIE = 44 */
     NULL,                         /* HTTP_QUERY_REQUEST_METHOD = 45 */
-    NULL,                         /* HTTP_QUERY_REFRESH = 46 */
+    L"Refresh",                   /* HTTP_QUERY_REFRESH = 46 */
     L"Content-Disposition",       /* HTTP_QUERY_CONTENT_DISPOSITION = 47 */
     L"Age",                       /* HTTP_QUERY_AGE = 48 */
     L"Cache-Control",             /* HTTP_QUERY_CACHE_CONTROL = 49 */
@@ -3707,14 +3707,42 @@ static const LPCWSTR header_lookup[] = {
 /***********************************************************************
  *           HTTP_HttpQueryInfoW (internal)
  */
+/* MyOS: the number at the start of a header's value as Windows reads it: blanks, digits, then anything.
+ * Returns how many digits there were, -1 when the number has more than 64 bits. */
+static int header_number( const WCHAR *p, ULONGLONG *value )
+{
+    ULONGLONG v = 0;
+    int digits = 0;
+
+    while (*p == ' ' || *p == '\t') p++;
+    for (; *p >= '0' && *p <= '9'; p++, digits++)
+    {
+        if (v > (~(ULONGLONG)0 - (*p - '0')) / 10) return -1;
+        v = v * 10 + (*p - '0');
+    }
+    *value = v;
+    return digits;
+}
+
 static DWORD HTTP_HttpQueryInfoW(http_request_t *request, DWORD dwInfoLevel,
         LPVOID lpBuffer, LPDWORD lpdwBufferLength, LPDWORD lpdwIndex)
 {
+    const DWORD number_flags = HTTP_QUERY_FLAG_NUMBER | HTTP_QUERY_FLAG_NUMBER64;
     LPHTTPHEADERW lphttpHdr = NULL;
     BOOL request_only = !!(dwInfoLevel & HTTP_QUERY_FLAG_REQUEST_HEADERS);
     INT requested_index = lpdwIndex ? *lpdwIndex : 0;
     DWORD level = (dwInfoLevel & ~HTTP_QUERY_MODIFIER_FLAGS_MASK);
     INT index = -1;
+
+    /* MyOS: which headers Windows 11 gives as a number or a time (measured, httpnum.c) */
+    if ((dwInfoLevel & number_flags) == number_flags) return ERROR_INVALID_PARAMETER;
+    if (level != HTTP_QUERY_CUSTOM && (dwInfoLevel & number_flags) && level != HTTP_QUERY_CONTENT_LENGTH &&
+        !(level == HTTP_QUERY_STATUS_CODE && (dwInfoLevel & HTTP_QUERY_FLAG_NUMBER)))
+        return ERROR_HTTP_INVALID_QUERY_REQUEST;
+    if (level != HTTP_QUERY_CUSTOM && (dwInfoLevel & HTTP_QUERY_FLAG_SYSTEMTIME) && !(dwInfoLevel & number_flags) &&
+        level != HTTP_QUERY_DATE && level != HTTP_QUERY_LAST_MODIFIED && level != HTTP_QUERY_IF_MODIFIED_SINCE &&
+        level != HTTP_QUERY_RETRY_AFTER && level != HTTP_QUERY_IF_UNMODIFIED_SINCE)
+        return ERROR_HTTP_INVALID_QUERY_REQUEST;
 
     EnterCriticalSection( &request->headers_section );
 
@@ -3908,26 +3936,27 @@ static DWORD HTTP_HttpQueryInfoW(http_request_t *request, DWORD dwInfoLevel,
     }
 
     /* coalesce value to requested type */
-    if (dwInfoLevel & HTTP_QUERY_FLAG_NUMBER && lpBuffer)
+    if (dwInfoLevel & number_flags)
     {
-        unsigned long value;
+        DWORD size = (dwInfoLevel & HTTP_QUERY_FLAG_NUMBER64) ? sizeof(ULONGLONG) : sizeof(DWORD), have = *lpdwBufferLength;
+        DWORD res = ERROR_SUCCESS;
+        ULONGLONG value;
 
-        if (*lpdwBufferLength != sizeof(DWORD))
+        if (header_number( lphttpHdr->lpszValue, &value ) < 0) res = ERROR_ARITHMETIC_OVERFLOW;
+        else if (size == sizeof(DWORD) && value > UINT_MAX) res = ERROR_HTTP_INVALID_HEADER;
+        else
+        {
+            *lpdwBufferLength = size;
+            if (!lpBuffer || have < size) res = ERROR_INSUFFICIENT_BUFFER;
+        }
+        if (res)
         {
             LeaveCriticalSection( &request->headers_section );
-            return ERROR_HTTP_INVALID_HEADER;
+            return res;
         }
-
-        errno = 0;
-        value = wcstoul( lphttpHdr->lpszValue, NULL, 10 );
-        if (value > UINT_MAX || (value == ULONG_MAX && errno == ERANGE))
-        {
-            LeaveCriticalSection( &request->headers_section );
-            return ERROR_HTTP_INVALID_HEADER;
-        }
-
-        *(DWORD *)lpBuffer = value;
-        TRACE(" returning number: %lu\n", *(DWORD *)lpBuffer);
+        if (size == sizeof(DWORD)) *(DWORD *)lpBuffer = value;
+        else memcpy( lpBuffer, &value, sizeof(value) );
+        TRACE(" returning number: %s\n", wine_dbgstr_longlong(value));
     }
     else if (dwInfoLevel & HTTP_QUERY_FLAG_SYSTEMTIME && lpBuffer)
     {
@@ -4139,9 +4168,20 @@ BOOL WINAPI HttpQueryInfoA(HINTERNET hHttpRequest, DWORD dwInfoLevel,
 
     TRACE("%p %lx\n", hHttpRequest, dwInfoLevel);
 
-    if((dwInfoLevel & HTTP_QUERY_FLAG_NUMBER) ||
-       (dwInfoLevel & HTTP_QUERY_FLAG_SYSTEMTIME))
+    if(dwInfoLevel & (HTTP_QUERY_FLAG_NUMBER | HTTP_QUERY_FLAG_NUMBER64 | HTTP_QUERY_FLAG_SYSTEMTIME))
     {
+        /* MyOS: the name of a custom header stands in the buffer; it was never found this way */
+        if ((dwInfoLevel & HTTP_QUERY_HEADER_MASK) == HTTP_QUERY_CUSTOM && lpBuffer && lpdwBufferLength)
+        {
+            int count = MultiByteToWideChar( CP_ACP, 0, lpBuffer, -1, NULL, 0 );
+
+            if (!(bufferW = malloc( max( count * sizeof(WCHAR), (size_t)*lpdwBufferLength )))) return FALSE;
+            MultiByteToWideChar( CP_ACP, 0, lpBuffer, -1, bufferW, count );
+            if ((result = HttpQueryInfoW( hHttpRequest, dwInfoLevel, bufferW, lpdwBufferLength, lpdwIndex )))
+                memcpy( lpBuffer, bufferW, *lpdwBufferLength );
+            free( bufferW );
+            return result;
+        }
         return HttpQueryInfoW( hHttpRequest, dwInfoLevel, lpBuffer,
                                lpdwBufferLength, lpdwIndex );
     }

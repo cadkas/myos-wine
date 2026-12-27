@@ -482,7 +482,7 @@ static const WCHAR *attribute_table[] =
     L"Content-Type"  ,              /* WINHTTP_QUERY_CONTENT_TYPE               = 1  */
     L"Content-Transfer-Encoding",   /* WINHTTP_QUERY_CONTENT_TRANSFER_ENCODING  = 2  */
     L"Content-ID",                  /* WINHTTP_QUERY_CONTENT_ID                 = 3  */
-    NULL,                           /* WINHTTP_QUERY_CONTENT_DESCRIPTION        = 4  */
+    L"Content-Description",         /* WINHTTP_QUERY_CONTENT_DESCRIPTION        = 4  */
     L"Content-Length",              /* WINHTTP_QUERY_CONTENT_LENGTH             = 5  */
     L"Content-Language",            /* WINHTTP_QUERY_CONTENT_LANGUAGE           = 6  */
     L"Allow",                       /* WINHTTP_QUERY_ALLOW                      = 7  */
@@ -490,11 +490,11 @@ static const WCHAR *attribute_table[] =
     L"Date",                        /* WINHTTP_QUERY_DATE                       = 9  */
     L"Expires",                     /* WINHTTP_QUERY_EXPIRES                    = 10 */
     L"Last-Modified",               /* WINHTTP_QUERY_LAST_MODIFIED              = 11 */
-    NULL,                           /* WINHTTP_QUERY_MESSAGE_ID                 = 12 */
+    L"Message-ID",                  /* WINHTTP_QUERY_MESSAGE_ID                 = 12 */
     L"URI",                         /* WINHTTP_QUERY_URI                        = 13 */
     L"From",                        /* WINHTTP_QUERY_DERIVED_FROM               = 14 */
-    NULL,                           /* WINHTTP_QUERY_COST                       = 15 */
-    NULL,                           /* WINHTTP_QUERY_LINK                       = 16 */
+    L"Cost",                        /* WINHTTP_QUERY_COST                       = 15 */
+    L"Link",                        /* WINHTTP_QUERY_LINK                       = 16 */
     L"Pragma",                      /* WINHTTP_QUERY_PRAGMA                     = 17 */
     NULL,                           /* WINHTTP_QUERY_VERSION                    = 18 */
     L"Status",                      /* WINHTTP_QUERY_STATUS_CODE                = 19 */
@@ -508,15 +508,15 @@ static const WCHAR *attribute_table[] =
     L"Accept-Language",             /* WINHTTP_QUERY_ACCEPT_LANGUAGE            = 27 */
     L"Authorization",               /* WINHTTP_QUERY_AUTHORIZATION              = 28 */
     L"Content-Encoding",            /* WINHTTP_QUERY_CONTENT_ENCODING           = 29 */
-    NULL,                           /* WINHTTP_QUERY_FORWARDED                  = 30 */
-    NULL,                           /* WINHTTP_QUERY_FROM                       = 31 */
+    L"Forwarded",                   /* WINHTTP_QUERY_FORWARDED                  = 30 */
+    L"From",                        /* WINHTTP_QUERY_FROM                       = 31 */
     L"If-Modified-Since",           /* WINHTTP_QUERY_IF_MODIFIED_SINCE          = 32 */
     L"Location",                    /* WINHTTP_QUERY_LOCATION                   = 33 */
-    NULL,                           /* WINHTTP_QUERY_ORIG_URI                   = 34 */
+    L"Orig-URI",                    /* WINHTTP_QUERY_ORIG_URI                   = 34 */
     L"Referer",                     /* WINHTTP_QUERY_REFERER                    = 35 */
     L"Retry-After",                 /* WINHTTP_QUERY_RETRY_AFTER                = 36 */
     L"Server",                      /* WINHTTP_QUERY_SERVER                     = 37 */
-    NULL,                           /* WINHTTP_TITLE                            = 38 */
+    L"Title",                       /* WINHTTP_TITLE                            = 38 */
     L"User-Agent",                  /* WINHTTP_QUERY_USER_AGENT                 = 39 */
     L"WWW-Authenticate",            /* WINHTTP_QUERY_WWW_AUTHENTICATE           = 40 */
     L"Proxy-Authenticate",          /* WINHTTP_QUERY_PROXY_AUTHENTICATE         = 41 */
@@ -524,8 +524,8 @@ static const WCHAR *attribute_table[] =
     L"Set-Cookie",                  /* WINHTTP_QUERY_SET_COOKIE                 = 43 */
     L"Cookie",                      /* WINHTTP_QUERY_COOKIE                     = 44 */
     NULL,                           /* WINHTTP_QUERY_REQUEST_METHOD             = 45 */
-    NULL,                           /* WINHTTP_QUERY_REFRESH                    = 46 */
-    NULL,                           /* WINHTTP_QUERY_CONTENT_DISPOSITION        = 47 */
+    L"Refresh",                     /* WINHTTP_QUERY_REFRESH                    = 46 */
+    L"Content-Disposition",         /* WINHTTP_QUERY_CONTENT_DISPOSITION        = 47 */
     L"Age",                         /* WINHTTP_QUERY_AGE                        = 48 */
     L"Cache-Control",               /* WINHTTP_QUERY_CACHE_CONTROL              = 49 */
     L"Content-Base",                /* WINHTTP_QUERY_CONTENT_BASE               = 50 */
@@ -1047,11 +1047,29 @@ static WCHAR *build_request_string( struct request *request )
     return ret;
 }
 
-#define QUERY_MODIFIER_MASK (WINHTTP_QUERY_FLAG_REQUEST_HEADERS | WINHTTP_QUERY_FLAG_SYSTEMTIME | WINHTTP_QUERY_FLAG_NUMBER)
+#define QUERY_MODIFIER_MASK (WINHTTP_QUERY_FLAG_REQUEST_HEADERS | WINHTTP_QUERY_FLAG_SYSTEMTIME | WINHTTP_QUERY_FLAG_NUMBER | WINHTTP_QUERY_FLAG_NUMBER64)
+
+/* MyOS: the number at the start of a header's value as Windows reads it: blanks, digits, then anything.
+ * Returns how many digits there were, -1 when the number has more than 64 bits. */
+static int header_number( const WCHAR *p, ULONGLONG *value )
+{
+    ULONGLONG v = 0;
+    int digits = 0;
+
+    while (*p == ' ' || *p == '\t') p++;
+    for (; *p >= '0' && *p <= '9'; p++, digits++)
+    {
+        if (v > (~(ULONGLONG)0 - (*p - '0')) / 10) return -1;
+        v = v * 10 + (*p - '0');
+    }
+    *value = v;
+    return digits;
+}
 
 static DWORD query_headers( struct request *request, DWORD level, const WCHAR *name, void *buffer, DWORD *buflen,
                             DWORD *index )
 {
+    const DWORD number_flags = WINHTTP_QUERY_FLAG_NUMBER | WINHTTP_QUERY_FLAG_NUMBER64;
     struct header *header = NULL;
     BOOL request_only;
     int requested_index, header_index = -1;
@@ -1061,6 +1079,15 @@ static DWORD query_headers( struct request *request, DWORD level, const WCHAR *n
     requested_index = index ? *index : 0;
 
     attr = level & ~QUERY_MODIFIER_MASK;
+    /* MyOS: which headers Windows 11 gives as a number (measured, httpnum.c) */
+    if ((level & number_flags) == number_flags) return ERROR_INVALID_PARAMETER;
+    if (attr != WINHTTP_QUERY_CUSTOM && (level & number_flags) && attr != WINHTTP_QUERY_CONTENT_LENGTH &&
+        !(attr == WINHTTP_QUERY_STATUS_CODE && (level & WINHTTP_QUERY_FLAG_NUMBER)))
+        return ERROR_WINHTTP_INVALID_QUERY_REQUEST;
+    if (attr != WINHTTP_QUERY_CUSTOM && (level & WINHTTP_QUERY_FLAG_SYSTEMTIME) && !(level & number_flags) &&
+        attr != WINHTTP_QUERY_DATE && attr != WINHTTP_QUERY_EXPIRES && attr != WINHTTP_QUERY_LAST_MODIFIED &&
+        attr != WINHTTP_QUERY_IF_MODIFIED_SINCE && attr != WINHTTP_QUERY_RETRY_AFTER && attr != WINHTTP_QUERY_IF_UNMODIFIED_SINCE)
+        return ERROR_WINHTTP_INVALID_QUERY_REQUEST;
     switch (attr)
     {
     case WINHTTP_QUERY_CUSTOM:
@@ -1191,17 +1218,31 @@ static DWORD query_headers( struct request *request, DWORD level, const WCHAR *n
         header = &request->headers[header_index];
     }
     if (!header || (request_only && !header->is_request)) return ERROR_WINHTTP_HEADER_NOT_FOUND;
-    if (level & WINHTTP_QUERY_FLAG_NUMBER)
+    if (level & number_flags)
     {
-        if (!buffer || sizeof(DWORD) > *buflen) ret = ERROR_INSUFFICIENT_BUFFER;
+        DWORD size = (level & WINHTTP_QUERY_FLAG_NUMBER64) ? sizeof(ULONGLONG) : sizeof(DWORD);
+        ULONGLONG value;
+        int digits = header_number( header->value, &value );
+
+        if (digits < 0 || (size == sizeof(DWORD) && value > UINT_MAX)) return ERROR_ARITHMETIC_OVERFLOW;
+        if (!digits) return ERROR_WINHTTP_INVALID_QUERY_REQUEST;
+        if (attr == WINHTTP_QUERY_STATUS_CODE && buffer)            /* fills the whole buffer and leaves its length alone */
+        {
+            if (*buflen < sizeof(DWORD)) return ERROR_INSUFFICIENT_BUFFER;
+            memset( buffer, 0, *buflen );
+            *(DWORD *)buffer = value;
+            if (index) *index += 1;
+            return ERROR_SUCCESS;
+        }
+        if (!buffer || size > *buflen) ret = ERROR_INSUFFICIENT_BUFFER;
         else
         {
-            DWORD *number = buffer;
-            *number = wcstoul( header->value, NULL, 10 );
-            TRACE("returning number: %lu\n", *number);
+            if (size == sizeof(DWORD)) *(DWORD *)buffer = value;
+            else memcpy( buffer, &value, sizeof(value) );
+            TRACE("returning number: %s\n", wine_dbgstr_longlong(value));
             ret = ERROR_SUCCESS;
         }
-        *buflen = sizeof(DWORD);
+        *buflen = size;
     }
     else if (level & WINHTTP_QUERY_FLAG_SYSTEMTIME)
     {
