@@ -36,6 +36,69 @@ TBS_RESULT WINAPI Tbsi_GetDeviceInfo(UINT32 size, void *info)
     return TBS_E_TPM_NOT_FOUND;
 }
 
+/* MyOS (0168): there is no TPM for programs, so nobody can have a context either */
+
+TBS_RESULT WINAPI Tbsip_Context_Close(TBS_HCONTEXT context)
+{
+    TRACE("(%p)\n", context);
+    return TBS_E_INVALID_CONTEXT;
+}
+
+TBS_RESULT WINAPI Tbsip_Cancel_Commands(TBS_HCONTEXT context)
+{
+    TRACE("(%p)\n", context);
+    return TBS_E_INVALID_CONTEXT;
+}
+
+TBS_RESULT WINAPI Tbsip_Submit_Command(TBS_HCONTEXT context, UINT32 locality, UINT32 priority, const BYTE *command,
+        UINT32 command_size, BYTE *result, UINT32 *result_size)
+{
+    TRACE("(%p, %u, %u, %p, %u, %p, %p)\n", context, locality, priority, command, command_size, result, result_size);
+    return TBS_E_INVALID_CONTEXT;
+}
+
+TBS_RESULT WINAPI Tbsi_Physical_Presence_Command(TBS_HCONTEXT context, const BYTE *in, UINT32 in_size, BYTE *out, UINT32 *out_size)
+{
+    TRACE("(%p, %p, %u, %p, %p)\n", context, in, in_size, out, out_size);
+    return TBS_E_INVALID_CONTEXT;
+}
+
+TBS_RESULT WINAPI Tbsi_Get_OwnerAuth(TBS_HCONTEXT context, UINT32 type, BYTE *out, UINT32 *size)
+{
+    TRACE("(%p, %u, %p, %p)\n", context, type, out, size);
+    return TBS_E_INVALID_CONTEXT;
+}
+
+TBS_RESULT WINAPI Tbsi_Get_TCG_Log(TBS_HCONTEXT context, BYTE *out, UINT32 *size)
+{
+    TRACE("(%p, %p, %p)\n", context, out, size);
+    return TBS_E_INVALID_CONTEXT;
+}
+
+TBS_RESULT WINAPI Tbsi_Get_TCG_Log_Ex(UINT32 type, BYTE *out, UINT32 *size)
+{
+    TRACE("(%u, %p, %p)\n", type, out, size);
+    return TBS_E_TPM_NOT_FOUND;
+}
+
+TBS_RESULT WINAPI Tbsi_Create_Windows_Key(UINT32 key)
+{
+    TRACE("(%#x)\n", key);
+    return TBS_E_TPM_NOT_FOUND;
+}
+
+TBS_RESULT WINAPI Tbsi_Revoke_Attestation(void)
+{
+    TRACE("()\n");
+    return TBS_E_TPM_NOT_FOUND;
+}
+
+HRESULT WINAPI GetDeviceID(BYTE *out, UINT32 size, UINT32 *used, BOOL *tpm)
+{
+    FIXME("(%p, %u, %p, %p) stub\n", out, size, used, tpm);
+    return E_NOTIMPL;
+}
+
 HRESULT WINAPI GetDeviceIDString(WCHAR *out, UINT32 size, UINT32 *used, BOOL *tpm)
 {
     FIXME("(%p, %u, %p, %p) stub\n", out, size, used, tpm);
