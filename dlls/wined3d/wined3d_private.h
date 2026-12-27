@@ -2088,6 +2088,7 @@ enum wined3d_pci_vendor
     HW_VENDOR_VMWARE                = 0x15ad,
     HW_VENDOR_REDHAT                = 0x1af4,
     HW_VENDOR_INTEL                 = 0x8086,
+    HW_VENDOR_VIRTUALBOX            = 0x80ee,   /* MyOS (0209) */
 };
 
 enum wined3d_pci_device
@@ -2342,6 +2343,8 @@ enum wined3d_pci_device
 
     CARD_VMWARE_SVGA3D              = 0x0405,
 
+    CARD_VIRTUALBOX_SVGA            = 0xbeef,
+
     CARD_INTEL_830M                 = 0x3577,
     CARD_INTEL_855GM                = 0x3582,
     CARD_INTEL_845G                 = 0x2562,
@@ -2448,6 +2451,7 @@ enum wined3d_display_driver
     DRIVER_NVIDIA_KEPLER,
     DRIVER_REDHAT_VIRGL,
     DRIVER_VMWARE,
+    DRIVER_VIRTUALBOX,
     DRIVER_MICROSOFT_BASIC,
     DRIVER_WINE,
     DRIVER_UNKNOWN,

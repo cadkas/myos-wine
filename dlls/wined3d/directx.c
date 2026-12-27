@@ -326,6 +326,9 @@ static const struct driver_version_information driver_version_table[] =
     /* Red Hat */
     {DRIVER_REDHAT_VIRGL,       DRIVER_MODEL_GENERIC, "virgl.dll",      0,    0},
 
+    /* VirtualBox */
+    {DRIVER_VIRTUALBOX,         DRIVER_MODEL_NT6X,  "VBoxDX.dll",       7,    2},
+
     /* VMware */
     {DRIVER_VMWARE,             DRIVER_MODEL_NT5X,  "vm3dum.dll",       1, 1134},
 
@@ -586,6 +589,9 @@ static const struct wined3d_gpu_description gpu_description_table[] =
 
     /* no graphics driver */
     {HW_VENDOR_MICROSOFT,  CARD_MICROSOFT_BASIC_RENDER,    "Microsoft Basic Render Driver",                             DRIVER_MICROSOFT_BASIC, 1024},
+
+    /* VirtualBox: VMware's adapter as VirtualBox plays it, named as its own driver does */
+    {HW_VENDOR_VIRTUALBOX, CARD_VIRTUALBOX_SVGA,           "VirtualBox Graphics Adapter (WDDM)",                        DRIVER_VIRTUALBOX,    1024},
 
     /* VMware */
     {HW_VENDOR_VMWARE,     CARD_VMWARE_SVGA3D,             "VMware SVGA 3D (Microsoft Corporation - WDDM)",             DRIVER_VMWARE,        1024},

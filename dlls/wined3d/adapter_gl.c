@@ -1239,6 +1239,9 @@ static enum wined3d_pci_vendor wined3d_guess_card_vendor(const char *gl_vendor_s
             || strstr(gl_renderer, "virgl"))
         return HW_VENDOR_REDHAT;
 
+    if (strstr(gl_renderer, "SVGA3D; VirtualBox"))
+        return HW_VENDOR_VIRTUALBOX;
+
     if (strstr(gl_renderer, "SVGA3D"))
         return HW_VENDOR_VMWARE;
 
@@ -1859,6 +1862,10 @@ cards_redhat[] =
 cards_vmware[] =
 {
     {"SVGA3D",                      CARD_VMWARE_SVGA3D},
+},
+cards_virtualbox[] =
+{
+    {"SVGA3D; VirtualBox",          CARD_VIRTUALBOX_SVGA},
 };
 
 static const struct gl_vendor_selection
@@ -1887,6 +1894,10 @@ redhat_gl_vendor_table[] =
 vmware_gl_vendor_table[] =
 {
     {GL_VENDOR_MESA,    "VMware driver",                    cards_vmware,           ARRAY_SIZE(cards_vmware)},
+},
+virtualbox_gl_vendor_table[] =
+{
+    {GL_VENDOR_MESA,    "VirtualBox driver",                cards_virtualbox,       ARRAY_SIZE(cards_virtualbox)},
 },
 intel_gl_vendor_table[] =
 {
@@ -1932,6 +1943,7 @@ card_vendor_table[] =
     {HW_VENDOR_NVIDIA, "NVIDIA", nvidia_gl_vendor_table, ARRAY_SIZE(nvidia_gl_vendor_table)},
     {HW_VENDOR_REDHAT, "Red Hat",redhat_gl_vendor_table, ARRAY_SIZE(redhat_gl_vendor_table)},
     {HW_VENDOR_VMWARE, "VMware", vmware_gl_vendor_table, ARRAY_SIZE(vmware_gl_vendor_table)},
+    {HW_VENDOR_VIRTUALBOX, "VirtualBox", virtualbox_gl_vendor_table, ARRAY_SIZE(virtualbox_gl_vendor_table)},
     {HW_VENDOR_INTEL,  "Intel",  intel_gl_vendor_table,  ARRAY_SIZE(intel_gl_vendor_table)},
 };
 
