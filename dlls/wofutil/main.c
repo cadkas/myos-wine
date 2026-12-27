@@ -32,6 +32,32 @@ HRESULT WINAPI WofIsExternalFile( const WCHAR *path, BOOL *result, ULONG *provid
     return S_OK;
 }
 
+/* MyOS: there are no files whose data lies compressed elsewhere */
+HRESULT WINAPI WofSetFileDataLocation( HANDLE file, ULONG provider, void *info, ULONG length )
+{
+    FIXME( "%p, %lu, %p, %lu\n", file, provider, info, length );
+    return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
+}
+
+HRESULT WINAPI WofGetDriverVersion( HANDLE volume, ULONG provider, ULONG *version )
+{
+    FIXME( "%p, %lu, %p\n", volume, provider, version );
+    if (version) *version = 0;
+    return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
+}
+
+HRESULT WINAPI WofEnumEntries( const WCHAR *volume, ULONG provider, void *callback, void *user )
+{
+    FIXME( "%s, %lu, %p, %p\n", debugstr_w(volume), provider, callback, user );
+    return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
+}
+
+HRESULT WINAPI WofFileEnumFiles( const WCHAR *volume, ULONG algorithm, void *callback, void *user )
+{
+    FIXME( "%s, %lu, %p, %p\n", debugstr_w(volume), algorithm, callback, user );
+    return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
+}
+
 BOOL WINAPI WofShouldCompressBinaries( const WCHAR *volume, ULONG *alg )
 {
     FIXME( "%s, %p\n", debugstr_w(volume), alg );

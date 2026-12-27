@@ -1,8 +1,8 @@
-@ stub WofEnumEntries
-@ stub WofFileEnumFiles
-@ stub WofGetDriverVersion
+@ stdcall WofEnumEntries(wstr long ptr ptr)
+@ stdcall WofFileEnumFiles(wstr long ptr ptr)
+@ stdcall WofGetDriverVersion(ptr long ptr)
 @ stdcall WofIsExternalFile(wstr ptr ptr ptr ptr)
-@ stub WofSetFileDataLocation
+@ stdcall WofSetFileDataLocation(ptr long ptr long)
 @ stdcall WofShouldCompressBinaries(wstr ptr)
 @ stub WofWimAddEntry
 @ stub WofWimEnumFiles
