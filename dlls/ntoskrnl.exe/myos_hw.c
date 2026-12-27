@@ -269,6 +269,7 @@ struct interrupt
     CRITICAL_SECTION cs;          /* the interrupt's spin lock */
     HANDLE           thread;
     LONG             stop;
+    ULONG            fired;       /* MyOS: the messages (bit i = message i) of the interrupts being served */
 };
 
 static DWORD WINAPI interrupt_thread( void *arg )
@@ -284,6 +285,7 @@ static DWORD WINAPI interrupt_thread( void *arg )
         ret = drv_call( DRV_IRQ_WAIT, &r );
         if (ret < 0) break;
         if (ret > 0 || intr->stop) continue;
+        intr->fired = r.off;
         EnterCriticalSection( &intr->cs );
         intr->routine( intr, intr->context );
         LeaveCriticalSection( &intr->cs );
@@ -410,7 +412,8 @@ struct interrupt_ex
     struct interrupt base;          /* must be first: KeSynchronizeExecution, IoDisconnectInterrupt */
     message_routine  msg_routine;
     void            *msg_context;
-    struct                          /* IO_INTERRUPT_MESSAGE_INFO with one entry */
+    ULONG            nmsg;          /* messages with a vector of their own (MSI-X); 1 = one for the whole device */
+    struct                          /* IO_INTERRUPT_MESSAGE_INFO */
     {
         KIRQL  UnifiedIrql;
         ULONG  MessageCount;
@@ -424,28 +427,43 @@ struct interrupt_ex
             KIRQL            Irql;
             ULONG            Mode;
             ULONG            Polarity;
-        } MessageInfo[1];
+        } MessageInfo[8];
     } table;
 };
 
 static BOOLEAN WINAPI message_thunk( void *interrupt, void *context )
 {
     struct interrupt_ex *ex = context;
-    return ex->msg_routine( interrupt, ex->msg_context, 0 );
+    BOOLEAN ours = FALSE;
+    ULONG i, fired = ex->base.fired;
+
+    if (ex->nmsg <= 1) return ex->msg_routine( interrupt, ex->msg_context, 0 );
+    /* several messages: the kernel says which arrived (nothing = they were reported the round before) */
+    for (i = 0; i < ex->nmsg; i++)
+        if ((fired & (1u << i)) && ex->msg_routine( interrupt, ex->msg_context, i )) ours = TRUE;
+    return ours;
 }
 
-static NTSTATUS connect_device_interrupt( DEVICE_OBJECT *pdo, struct interrupt_ex **ret, void *routine, void *context )
+/* want: how many messages of the device the caller can tell apart (MSI-X; the kernel grants up to that) */
+static NTSTATUS connect_device_interrupt_n( DEVICE_OBJECT *pdo, struct interrupt_ex **ret, void *routine, void *context, ULONG want )
 {
     struct interrupt_ex *ex;
     struct drv_req r = { 0 };
 
     if (!pdo_location( IoGetAttachedDevice( pdo ), &r )) return STATUS_INVALID_DEVICE_REQUEST;
+    r.len = want;
     if (drv_call( DRV_IRQ_ATTACH, &r )) return STATUS_DEVICE_CONFIGURATION_ERROR;
     if (!(ex = calloc( 1, sizeof(*ex) ))) { drv_call( DRV_IRQ_DETACH, &r ); return STATUS_NO_MEMORY; }
+    ex->nmsg = (r.len >= 1 && r.len <= 8 && want > 1) ? r.len : 1;
     ex->base.id = r.value; ex->base.routine = routine; ex->base.context = context;
     InitializeCriticalSection( &ex->base.cs );
     *ret = ex;
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS connect_device_interrupt( DEVICE_OBJECT *pdo, struct interrupt_ex **ret, void *routine, void *context )
+{
+    return connect_device_interrupt_n( pdo, ret, routine, context, 1 );
 }
 
 static NTSTATUS start_interrupt( struct interrupt_ex *ex )
@@ -531,14 +549,21 @@ NTSTATUS WINAPI IoConnectInterruptEx( struct connect_params *params )
             *params->MessageBased.ConnectionContext = ex;
             return STATUS_SUCCESS;
         }
-        if ((status = connect_device_interrupt( params->MessageBased.PhysicalDeviceObject, &ex, message_thunk, NULL )))
+        if ((status = connect_device_interrupt_n( params->MessageBased.PhysicalDeviceObject, &ex, message_thunk, NULL, 8 )))
             return status;
         ex->base.context = ex;
         ex->msg_routine = params->MessageBased.MessageServiceRoutine;
         ex->msg_context = params->MessageBased.ServiceContext;
-        ex->table.UnifiedIrql = 5; ex->table.MessageCount = 1;
-        ex->table.MessageInfo[0].TargetProcessorSet = 1; ex->table.MessageInfo[0].InterruptObject = ex;
-        ex->table.MessageInfo[0].Irql = 5; ex->table.MessageInfo[0].Mode = 1 /* Latched */;
+        ex->table.UnifiedIrql = 5; ex->table.MessageCount = ex->nmsg;
+        {
+            ULONG m;
+            for (m = 0; m < ex->nmsg; m++)
+            {
+                ex->table.MessageInfo[m].TargetProcessorSet = 1; ex->table.MessageInfo[m].InterruptObject = ex;
+                ex->table.MessageInfo[m].Irql = 5; ex->table.MessageInfo[m].Mode = 1 /* Latched */;
+                ex->table.MessageInfo[m].MessageData = m; ex->table.MessageInfo[m].Vector = m;
+            }
+        }
         if ((status = start_interrupt( ex ))) return status;
         *params->MessageBased.ConnectionContext = &ex->table;
         return STATUS_SUCCESS;
