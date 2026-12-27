@@ -1250,9 +1250,9 @@ PMDL WINAPI IoAllocateMdl( PVOID va, ULONG length, BOOLEAN secondary, BOOLEAN ch
 
     /* MyOS (0080): 8-byte page frame numbers, as Windows x64 drivers read them */
     mdl_size = sizeof(MDL) + sizeof(ULONG_PTR) * ADDRESS_AND_SIZE_TO_SPAN_PAGES(va, length);
-    mdl = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, mdl_size );
-    if (!mdl)
+    if (!(mdl = ExAllocatePool( NonPagedPool, mdl_size )))      /* MyOS (0157): from the pool, see IoFreeMdl */
         return NULL;
+    memset( mdl, 0, mdl_size );
 
     MmInitializeMdl( mdl, va, length );
 
@@ -1279,7 +1279,8 @@ PMDL WINAPI IoAllocateMdl( PVOID va, ULONG length, BOOLEAN secondary, BOOLEAN ch
 void WINAPI IoFreeMdl(PMDL mdl)
 {
     TRACE("%p\n", mdl);
-    HeapFree(GetProcessHeap(), 0, mdl);
+    /* MyOS (0157): drivers free any MDL here, also one from MmAllocatePagesForMdlEx or ExAllocatePool */
+    if (mdl) ExFreePool( mdl );
 }
 
 
