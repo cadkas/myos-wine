@@ -2544,6 +2544,49 @@ HWND SYSCALL_API NtUserWindowFromPoint( LONG x, LONG y )
     SYSCALL_FUNC( NtUserWindowFromPoint );
 }
 
+/* MyOS (0212): the calls of graphics drivers' own libraries (0094); the headers have no prototypes for them */
+#define SYSCALL_D3DKMT(name) NTSTATUS SYSCALL_API name( void *desc ) { SYSCALL_FUNC( name ); }
+SYSCALL_D3DKMT( NtGdiDdDDICreateContext )
+SYSCALL_D3DKMT( NtGdiDdDDICreateContextVirtual )
+SYSCALL_D3DKMT( NtGdiDdDDICreateHwQueue )
+SYSCALL_D3DKMT( NtGdiDdDDICreatePagingQueue )
+SYSCALL_D3DKMT( NtGdiDdDDIDestroyContext )
+SYSCALL_D3DKMT( NtGdiDdDDIDestroyHwQueue )
+SYSCALL_D3DKMT( NtGdiDdDDIDestroyPagingQueue )
+SYSCALL_D3DKMT( NtGdiDdDDIEvict )
+SYSCALL_D3DKMT( NtGdiDdDDIFreeGpuVirtualAddress )
+SYSCALL_D3DKMT( NtGdiDdDDIGetDeviceState )
+SYSCALL_D3DKMT( NtGdiDdDDIGetDisplayModeList )
+SYSCALL_D3DKMT( NtGdiDdDDIGetScanLine )
+SYSCALL_D3DKMT( NtGdiDdDDIGetSharedPrimaryHandle )
+SYSCALL_D3DKMT( NtGdiDdDDILock )
+SYSCALL_D3DKMT( NtGdiDdDDILock2 )
+SYSCALL_D3DKMT( NtGdiDdDDIMakeResident )
+SYSCALL_D3DKMT( NtGdiDdDDIMapGpuVirtualAddress )
+SYSCALL_D3DKMT( NtGdiDdDDIPresent )
+SYSCALL_D3DKMT( NtGdiDdDDIQueryAllocationResidency )
+SYSCALL_D3DKMT( NtGdiDdDDIRender )
+SYSCALL_D3DKMT( NtGdiDdDDIReserveGpuVirtualAddress )
+SYSCALL_D3DKMT( NtGdiDdDDISetAllocationPriority )
+SYSCALL_D3DKMT( NtGdiDdDDISetContextSchedulingPriority )
+SYSCALL_D3DKMT( NtGdiDdDDISetDisplayMode )
+SYSCALL_D3DKMT( NtGdiDdDDISetGammaRamp )
+SYSCALL_D3DKMT( NtGdiDdDDISignalSynchronizationObject )
+SYSCALL_D3DKMT( NtGdiDdDDISignalSynchronizationObjectFromGpu )
+SYSCALL_D3DKMT( NtGdiDdDDISignalSynchronizationObjectFromGpu2 )
+SYSCALL_D3DKMT( NtGdiDdDDISubmitCommand )
+SYSCALL_D3DKMT( NtGdiDdDDISubmitCommandToHwQueue )
+SYSCALL_D3DKMT( NtGdiDdDDISubmitSignalSyncObjectsToHwQueue )
+SYSCALL_D3DKMT( NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue )
+SYSCALL_D3DKMT( NtGdiDdDDIUnlock )
+SYSCALL_D3DKMT( NtGdiDdDDIUnlock2 )
+SYSCALL_D3DKMT( NtGdiDdDDIUpdateGpuVirtualAddress )
+SYSCALL_D3DKMT( NtGdiDdDDIWaitForIdle )
+SYSCALL_D3DKMT( NtGdiDdDDIWaitForSynchronizationObject )
+SYSCALL_D3DKMT( NtGdiDdDDIWaitForSynchronizationObjectFromGpu )
+SYSCALL_D3DKMT( NtGdiDdDDIWaitForVerticalBlankEvent )
+#undef SYSCALL_D3DKMT
+
 #define SYSCALL_STUB(name) NTSTATUS SYSCALL_API name(void) { SYSCALL_FUNC( name ); }
 ALL_SYSCALL_STUBS
 
