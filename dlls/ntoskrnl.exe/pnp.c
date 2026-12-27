@@ -712,7 +712,9 @@ NTSTATUS WINAPI IoGetDevicePropertyData( DEVICE_OBJECT *device, const DEVPROPKEY
         if (err != ERROR_INSUFFICIENT_BUFFER)
             ERR( "Failed to get device property, error %#lx.\n", err);
         SetupDiDestroyDeviceInfoList( set );
-        return err == ERROR_INSUFFICIENT_BUFFER ? STATUS_BUFFER_TOO_SMALL : err;
+        /* MyOS (0102): an NTSTATUS, not the Win32 code (0x490 counts as success) */
+        if (err == ERROR_INSUFFICIENT_BUFFER) return STATUS_BUFFER_TOO_SMALL;
+        return err == ERROR_NOT_FOUND ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_UNSUCCESSFUL;
     }
 
     SetupDiDestroyDeviceInfoList( set );
@@ -826,6 +828,16 @@ NTSTATUS WINAPI IoGetDeviceProperty( DEVICE_OBJECT *device, DEVICE_REGISTRY_PROP
         case DevicePropertyLegacyBusType:
             sp_property = SPDRP_LEGACYBUSTYPE;
             break;
+        case (DEVICE_REGISTRY_PROPERTY)22:   /* MyOS (0102): DevicePropertyContainerID */
+        {
+            /* a device built into the machine belongs to the system container */
+            static const WCHAR system_container[] = L"{00000000-0000-0000-FFFF-FFFFFFFFFFFF}";
+
+            *needed = sizeof(system_container);
+            if (length < sizeof(system_container)) return STATUS_BUFFER_TOO_SMALL;
+            memcpy( buffer, system_container, sizeof(system_container) );
+            return STATUS_SUCCESS;
+        }
         case DevicePropertyBusNumber:
         case DevicePropertyAddress:
         {

@@ -1769,3 +1769,4 @@
 @ stdcall ObDereferenceObjectDeferDelete(ptr)
 @ stdcall EtwSetInformation(int64 long ptr long) myos_EtwSetInformation
 @ stdcall MmCopyMemory(ptr int64 long long ptr) myos_MmCopyMemory
+@ stdcall MmSecureVirtualMemoryEx(ptr long long long) myos_MmSecureVirtualMemoryEx

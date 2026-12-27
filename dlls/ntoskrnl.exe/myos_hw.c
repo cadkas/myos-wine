@@ -1522,3 +1522,9 @@ HANDLE WINAPI myos_MmSecureVirtualMemory( void *address, SIZE_T size, ULONG prob
 void WINAPI myos_MmUnsecureVirtualMemory( HANDLE handle )
 {
 }
+
+/* MyOS (0102): the variant with flags (Windows 10 2004), found through MmGetSystemRoutineAddress */
+HANDLE WINAPI myos_MmSecureVirtualMemoryEx( void *address, SIZE_T size, ULONG probe_mode, ULONG flags )
+{
+    return address ? (HANDLE)((ULONG_PTR)address | 1) : NULL;
+}
