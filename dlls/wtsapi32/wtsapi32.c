@@ -28,6 +28,50 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(wtsapi);
 
+/* MyOS (0141): two sessions like on every Windows machine with one user - 0 "Services" (no user interface) and the
+ * console's, where the user is signed in.  Everything was one session before, whose number was the caller's. */
+static DWORD console_session(void)
+{
+    return *(volatile DWORD *)(ULONG_PTR)0x7ffe02d8;   /* KUSER_SHARED_DATA.ActiveConsoleId */
+}
+
+static DWORD own_session(void)
+{
+    DWORD id = 0;
+    ProcessIdToSessionId( GetCurrentProcessId(), &id );
+    return id;
+}
+
+/* The name and domain of the user signed in to a session: the caller's own, or those of the session's token */
+static BOOL session_user( DWORD session, WCHAR *user, DWORD user_len, WCHAR *domain, DWORD domain_len )
+{
+    char buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    SID_NAME_USE use;
+    HANDLE token;
+    DWORD len;
+    BOOL ret;
+
+    if (session == own_session())
+    {
+        len = user_len;
+        if (user && !GetUserNameW( user, &len )) return FALSE;
+        len = domain_len;
+        return !domain || GetComputerNameW( domain, &len );
+    }
+    if (session != console_session() || !WTSQueryUserToken( session, &token )) return FALSE;
+    ret = GetTokenInformation( token, TokenUser, buffer, sizeof(buffer), &len );
+    CloseHandle( token );
+    if (ret)
+    {
+        WCHAR name[UNLEN + 1], dom[MAX_COMPUTERNAME_LENGTH + 1];
+        DWORD name_len = ARRAY_SIZE(name), dom_len = ARRAY_SIZE(dom);
+        if (!(ret = LookupAccountSidW( NULL, ((TOKEN_USER *)buffer)->User.Sid, name, &name_len, dom, &dom_len, &use ))) return FALSE;
+        if (user) lstrcpynW( user, name, user_len );
+        if (domain) lstrcpynW( domain, dom, domain_len );
+    }
+    return ret;
+}
+
 
 /************************************************************
  *                WTSCloseServer  (WTSAPI32.@)
@@ -95,9 +139,6 @@ BOOL WINAPI WTSEnumerateProcessesExW(HANDLE server, DWORD *level, DWORD session_
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-
-    if (session_id != WTS_ANY_SESSION)
-        FIXME("ignoring session id %#lx\n", session_id);
 
     if (*level)
     {
@@ -188,7 +229,7 @@ BOOL WINAPI WTSEnumerateProcessesExW(HANDLE server, DWORD *level, DWORD session_
             CloseHandle(process);
         }
 
-        ++count;
+        if (session_id == WTS_ANY_SESSION || info[count].SessionId == session_id) ++count;
         if (!nt_process->NextEntryOffset)
             break;
         nt_process = (SYSTEM_PROCESS_INFORMATION *)((char *)nt_process + nt_process->NextEntryOffset);
@@ -205,9 +246,48 @@ BOOL WINAPI WTSEnumerateProcessesExW(HANDLE server, DWORD *level, DWORD session_
  */
 BOOL WINAPI WTSEnumerateProcessesExA(HANDLE server, DWORD *level, DWORD session_id, char **info, DWORD *count)
 {
-    FIXME("Stub %p %p %ld %p %p\n", server, level, session_id, info, count);
-    if (count) *count = 0;
-    return FALSE;
+    WTS_PROCESS_INFOW *infoW;
+    WTS_PROCESS_INFOA *infoA;
+    DWORD i, n, size = 0;
+    char *p;
+
+    TRACE("%p %p %ld %p %p\n", server, level, session_id, info, count);
+
+    if (!info || !count)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!WTSEnumerateProcessesExW(server, level, session_id, (WCHAR **)&infoW, &n)) return FALSE;
+    for (i = 0; i < n; ++i)
+        size += sizeof(*infoA) + WideCharToMultiByte(CP_ACP, 0, infoW[i].pProcessName, -1, NULL, 0, NULL, NULL) +
+                sizeof(DWORD) + (infoW[i].pUserSid ? GetLengthSid(infoW[i].pUserSid) : 0);
+    if (!(infoA = malloc(size)))
+    {
+        WTSFreeMemory(infoW);
+        SetLastError(ERROR_OUTOFMEMORY);
+        return FALSE;
+    }
+    p = (char *)(infoA + n);
+    for (i = 0; i < n; ++i)                                  /* the SIDs first: they want their alignment */
+    {
+        infoA[i].SessionId = infoW[i].SessionId;
+        infoA[i].ProcessId = infoW[i].ProcessId;
+        infoA[i].pUserSid = NULL;
+        if (!infoW[i].pUserSid) continue;
+        infoA[i].pUserSid = p;
+        CopySid(GetLengthSid(infoW[i].pUserSid), p, infoW[i].pUserSid);
+        p += GetLengthSid(infoW[i].pUserSid);
+    }
+    for (i = 0; i < n; ++i)
+    {
+        infoA[i].pProcessName = p;
+        p += WideCharToMultiByte(CP_ACP, 0, infoW[i].pProcessName, -1, p, (char *)infoA + size - p, NULL, NULL);
+    }
+    WTSFreeMemory(infoW);
+    *info = (char *)infoA;
+    *count = n;
+    return TRUE;
 }
 
 /************************************************************
@@ -216,15 +296,16 @@ BOOL WINAPI WTSEnumerateProcessesExA(HANDLE server, DWORD *level, DWORD session_
 BOOL WINAPI WTSEnumerateProcessesA(HANDLE hServer, DWORD Reserved, DWORD Version,
     PWTS_PROCESS_INFOA* ppProcessInfo, DWORD* pCount)
 {
-    FIXME("Stub %p 0x%08lx 0x%08lx %p %p\n", hServer, Reserved, Version,
-          ppProcessInfo, pCount);
+    DWORD level = 0;
 
-    if (!ppProcessInfo || !pCount) return FALSE;
+    TRACE("%p 0x%08lx 0x%08lx %p %p\n", hServer, Reserved, Version, ppProcessInfo, pCount);
 
-    *pCount = 0;
-    *ppProcessInfo = NULL;
-
-    return TRUE;
+    if (Reserved || Version != 1)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return WTSEnumerateProcessesExA(hServer, &level, WTS_ANY_SESSION, (char **)ppProcessInfo, pCount);
 }
 
 /************************************************************
@@ -347,26 +428,28 @@ BOOL WINAPI WTSEnumerateSessionsA(HANDLE server, DWORD reserved, DWORD version,
 BOOL WINAPI WTSEnumerateSessionsW(HANDLE server, DWORD reserved, DWORD version,
         PWTS_SESSION_INFOW *session_info, DWORD *count)
 {
-    static const WCHAR session_name[] = L"Console";
+    static const WCHAR services_name[] = L"Services", session_name[] = L"Console";
+    WTS_SESSION_INFOW *info;
 
-    FIXME("%p 0x%08lx 0x%08lx %p %p semi-stub.\n", server, reserved, version, session_info, count);
+    TRACE("%p 0x%08lx 0x%08lx %p %p\n", server, reserved, version, session_info, count);
 
     if (!session_info || !count) return FALSE;
 
-    if (!(*session_info = malloc(sizeof(**session_info) + sizeof(session_name))))
+    if (!(info = malloc(2 * sizeof(*info) + sizeof(services_name) + sizeof(session_name))))
     {
         SetLastError(ERROR_OUTOFMEMORY);
         return FALSE;
     }
-    if (!ProcessIdToSessionId( GetCurrentProcessId(), &(*session_info)->SessionId))
-    {
-        WTSFreeMemory(*session_info);
-        return FALSE;
-    }
-    *count = 1;
-    (*session_info)->State = WTSActive;
-    (*session_info)->pWinStationName = (WCHAR *)((char *)*session_info + sizeof(**session_info));
-    memcpy((*session_info)->pWinStationName, session_name, sizeof(session_name));
+    info[0].SessionId = 0;
+    info[0].State = WTSDisconnected;
+    info[0].pWinStationName = (WCHAR *)(info + 2);
+    memcpy(info[0].pWinStationName, services_name, sizeof(services_name));
+    info[1].SessionId = console_session();
+    info[1].State = WTSActive;
+    info[1].pWinStationName = info[0].pWinStationName + ARRAY_SIZE(services_name);
+    memcpy(info[1].pWinStationName, session_name, sizeof(session_name));
+    *session_info = info;
+    *count = 2;
 
     return TRUE;
 }
@@ -553,13 +636,50 @@ BOOL WINAPI WTSQuerySessionInformationW(HANDLE server, DWORD session_id, WTS_INF
         SetLastError(ERROR_INVALID_USER_BUFFER);
         return FALSE;
     }
+    if (session_id == WTS_CURRENT_SESSION) session_id = own_session();
+    if (session_id && session_id != console_session())
+    {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return FALSE;
+    }
+
+    if (class == WTSSessionId)
+    {
+        ULONG *id;
+
+        if (!(id = malloc(sizeof(*id)))) return FALSE;
+        *id = session_id;
+        *buffer = (WCHAR *)id;
+        *count = sizeof(*id);
+        return TRUE;
+    }
+
+    if (class == WTSWinStationName || class == WTSInitialProgram || class == WTSWorkingDirectory ||
+        class == WTSApplicationName || class == WTSOEMId || class == WTSClientName || class == WTSClientDirectory)
+    {
+        const WCHAR *str = class != WTSWinStationName ? L"" : session_id ? L"Console" : L"Services";
+
+        if (!(*buffer = wcsdup(str))) return FALSE;
+        *count = (wcslen(str) + 1) * sizeof(WCHAR);
+        return TRUE;
+    }
+
+    if (class == WTSIsRemoteSession)
+    {
+        BOOLEAN *remote;
+
+        if (!(remote = calloc(1, sizeof(*remote)))) return FALSE;
+        *buffer = (WCHAR *)remote;
+        *count = sizeof(*remote);
+        return TRUE;
+    }
 
     if (class == WTSConnectState)
     {
         WTS_CONNECTSTATE_CLASS *state;
 
         if (!(state = malloc(sizeof(*state)))) return FALSE;
-        *state = WTSActive;
+        *state = session_id ? WTSActive : WTSDisconnected;
         *buffer = (WCHAR *)state;
         *count = sizeof(*state);
         return TRUE;
@@ -582,10 +702,10 @@ BOOL WINAPI WTSQuerySessionInformationW(HANDLE server, DWORD session_id, WTS_INF
         DWORD size = UNLEN + 1;
         WCHAR *username;
 
-        if (!(username = malloc(size * sizeof(WCHAR)))) return FALSE;
-        GetUserNameW(username, &size);
+        if (!(username = calloc(size, sizeof(WCHAR)))) return FALSE;
+        if (session_id) session_user( session_id, username, size, NULL, 0 );      /* nobody is signed in to session 0 */
         *buffer = username;
-        *count = size * sizeof(WCHAR);
+        *count = (wcslen(username) + 1) * sizeof(WCHAR);
         return TRUE;
     }
 
@@ -594,12 +714,10 @@ BOOL WINAPI WTSQuerySessionInformationW(HANDLE server, DWORD session_id, WTS_INF
         DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
         WCHAR *computername;
 
-        if (!(computername = malloc(size * sizeof(WCHAR)))) return FALSE;
-        GetComputerNameW(computername, &size);
+        if (!(computername = calloc(size, sizeof(WCHAR)))) return FALSE;
+        if (session_id) GetComputerNameW(computername, &size);
         *buffer = computername;
-        /* GetComputerNameW() return size doesn't include terminator */
-        size++;
-        *count = size * sizeof(WCHAR);
+        *count = (wcslen(computername) + 1) * sizeof(WCHAR);
         return TRUE;
     }
 
@@ -612,17 +730,15 @@ BOOL WINAPI WTSQuerySessionInformationW(HANDLE server, DWORD session_id, WTS_INF
         if (!(info = malloc(sizeof(*info)))) return FALSE;
         FIXME("returning partial WTSINFO\n");
         memset(info, 0, sizeof(*info));
-        info->State = WTSActive;
-        if (!ProcessIdToSessionId(GetCurrentProcessId(), &info->SessionId))
+        info->State = session_id ? WTSActive : WTSDisconnected;
+        info->SessionId = session_id;
+        wcscpy(info->WinStationName, session_id ? L"Console" : L"Services");
+        if (session_id)
         {
-            free(info);
-            return FALSE;
+            size = sizeof(info->Domain) / sizeof(WCHAR);
+            GetComputerNameW(info->Domain, &size);
+            session_user( session_id, info->UserName, sizeof(info->UserName) / sizeof(WCHAR), NULL, 0 );
         }
-        wcscpy(info->WinStationName, L"Console");
-        size = sizeof(info->Domain) / sizeof(WCHAR);
-        GetComputerNameW(info->Domain, &size);
-        size = sizeof(info->UserName) / sizeof(WCHAR);
-        GetUserNameW(info->UserName, &size);
         GetSystemTimeAsFileTime(&ft);
         info->CurrentTime.LowPart = ft.dwLowDateTime;
         info->CurrentTime.HighPart = ft.dwHighDateTime;
@@ -644,7 +760,10 @@ BOOL WINAPI WTSQuerySessionInformationW(HANDLE server, DWORD session_id, WTS_INF
  */
 BOOL WINAPI WTSQueryUserToken(ULONG session_id, PHANDLE token)
 {
-    FIXME("%lu %p semi-stub!\n", session_id, token);
+    NTSTATUS (WINAPI *query)(ULONG, HANDLE *);
+    NTSTATUS status;
+
+    TRACE("%lu %p\n", session_id, token);
 
     if (!token)
     {
@@ -652,9 +771,24 @@ BOOL WINAPI WTSQueryUserToken(ULONG session_id, PHANDLE token)
         return FALSE;
     }
 
-    return DuplicateHandle(GetCurrentProcess(), GetCurrentProcessToken(),
-                           GetCurrentProcess(), token,
-                           0, FALSE, DUPLICATE_SAME_ACCESS);
+    /* the token of the user at the machine; only for the system's own processes, as on Windows */
+    query = (void *)GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "__myos_session_user_token" );
+    if (!query)
+    {
+        if (session_id != own_session())
+        {
+            SetLastError(ERROR_PRIVILEGE_NOT_HELD);
+            return FALSE;
+        }
+        return DuplicateHandle(GetCurrentProcess(), GetCurrentProcessToken(), GetCurrentProcess(), token,
+                               0, FALSE, DUPLICATE_SAME_ACCESS);
+    }
+    if ((status = query( session_id, token )))
+    {
+        SetLastError( RtlNtStatusToDosError( status ));
+        return FALSE;
+    }
+    return TRUE;
 }
 
 /************************************************************

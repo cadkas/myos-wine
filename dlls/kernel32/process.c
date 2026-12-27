@@ -538,10 +538,9 @@ HRESULT WINAPI RegisterApplicationRestart(PCWSTR pwzCommandLine, DWORD dwFlags)
  */
 DWORD WINAPI WTSGetActiveConsoleSessionId(void)
 {
-    static int once;
-    if (!once++) FIXME("stub\n");
-    /* Return current session id. */
-    return NtCurrentTeb()->Peb->SessionId;
+    /* MyOS (0141): the session of the user at the machine (KUSER_SHARED_DATA.ActiveConsoleId), whoever asks -
+     * a service is in session 0 itself and wants to know where the user is. */
+    return *(volatile DWORD *)(ULONG_PTR)0x7ffe02d8;
 }
 
 /**********************************************************************
