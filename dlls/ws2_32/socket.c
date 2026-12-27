@@ -1730,10 +1730,8 @@ static int server_getsockopt( SOCKET s, ULONG code, char *optval, int *optlen )
 }
 
 
-/***********************************************************************
- *		getsockopt		(WS2_32.7)
- */
-int WINAPI getsockopt( SOCKET s, int level, int optname, char *optval, int *optlen )
+/* the value of an option; getsockopt puts it into the form a program expects */
+static int get_socket_option( SOCKET s, int level, int optname, char *optval, int *optlen )
 {
     INT ret = 0;
 
@@ -2002,6 +2000,7 @@ int WINAPI getsockopt( SOCKET s, int level, int optname, char *optval, int *optl
                 return -1;
 
             *(int *)optval = info.iSocketType;
+            *optlen = sizeof(int);
             return 0;
         }
 
@@ -2293,6 +2292,95 @@ int WINAPI getsockopt( SOCKET s, int level, int optname, char *optval, int *optl
         SetLastError(WSAEINVAL);
         return SOCKET_ERROR;
     } /* end switch(level) */
+}
+
+
+/* MyOS: how Windows 11 answers (measured) */
+#define OPT_TCP     1   /* TCP sockets have it */
+#define OPT_UDP     2
+#define OPT_BYTE    4   /* always one byte */
+#define OPT_DWORD   8   /* less than four bytes is an error; without OPT_BYTE and OPT_DWORD a small buffer gets one byte */
+#define OPT_CLEAR   16  /* the rest of the buffer becomes 0 */
+#define OPT_INVALID 32  /* the other kind of socket answers WSAEINVAL, not WSAENOPROTOOPT */
+
+static const struct { int level, name, form; } sockopt_forms[] =
+{
+    { SOL_SOCKET,   SO_REUSEADDR,        OPT_TCP | OPT_UDP | OPT_CLEAR },
+    { SOL_SOCKET,   SO_EXCLUSIVEADDRUSE, OPT_TCP | OPT_UDP | OPT_CLEAR },
+    { SOL_SOCKET,   SO_KEEPALIVE,        OPT_TCP | OPT_BYTE },
+    { SOL_SOCKET,   SO_BROADCAST,        OPT_UDP | OPT_CLEAR },
+    { SOL_SOCKET,   SO_DONTLINGER,       OPT_TCP | OPT_CLEAR },
+    { SOL_SOCKET,   SO_LINGER,           OPT_TCP | OPT_DWORD | OPT_CLEAR },
+    { SOL_SOCKET,   SO_ERROR,            OPT_TCP | OPT_UDP | OPT_DWORD | OPT_CLEAR },
+    { SOL_SOCKET,   SO_TYPE,             OPT_TCP | OPT_UDP | OPT_DWORD | OPT_CLEAR },
+    { SOL_SOCKET,   SO_ACCEPTCONN,       OPT_TCP | OPT_CLEAR },
+    { SOL_SOCKET,   SO_RCVTIMEO,         OPT_TCP | OPT_UDP | OPT_DWORD },
+    { SOL_SOCKET,   SO_SNDTIMEO,         OPT_TCP | OPT_UDP | OPT_DWORD },
+    { SOL_SOCKET,   SO_OOBINLINE,        OPT_TCP | OPT_CLEAR },
+    { IPPROTO_IP,   IP_TTL,              OPT_TCP | OPT_UDP },
+    { IPPROTO_IP,   IP_TOS,              OPT_TCP | OPT_UDP },
+    { IPPROTO_IP,   IP_DONTFRAGMENT,     OPT_TCP | OPT_UDP },
+    { IPPROTO_IP,   IP_MULTICAST_TTL,    OPT_UDP | OPT_INVALID },
+    { IPPROTO_IP,   IP_MULTICAST_LOOP,   OPT_UDP | OPT_INVALID },
+    { IPPROTO_IP,   IP_PKTINFO,          OPT_UDP | OPT_INVALID | OPT_DWORD },
+    { IPPROTO_IPV6, IPV6_V6ONLY,         OPT_TCP | OPT_DWORD },
+    { IPPROTO_IPV6, IPV6_V6ONLY,         OPT_UDP | OPT_BYTE },
+    { IPPROTO_IPV6, IPV6_UNICAST_HOPS,   OPT_TCP | OPT_UDP },
+    { IPPROTO_IPV6, IPV6_DONTFRAG,       OPT_TCP | OPT_UDP },
+    { IPPROTO_IPV6, IPV6_MULTICAST_HOPS, OPT_UDP | OPT_INVALID },
+    { IPPROTO_IPV6, IPV6_MULTICAST_LOOP, OPT_UDP | OPT_INVALID },
+    { IPPROTO_IPV6, IPV6_PKTINFO,        OPT_UDP | OPT_INVALID | OPT_DWORD },
+};
+
+static int get_socket_type( SOCKET s )
+{
+    int type = 0, len = sizeof(type);
+    return get_socket_option( s, SOL_SOCKET, SO_TYPE, (char *)&type, &len ) ? 0 : type;
+}
+
+/***********************************************************************
+ *		getsockopt		(WS2_32.7)
+ */
+int WINAPI getsockopt( SOCKET s, int level, int optname, char *optval, int *optlen )
+{
+    int i, known = -1, kind;
+
+    for (i = 0; i < ARRAY_SIZE(sockopt_forms); i++)
+        if (sockopt_forms[i].level == level && sockopt_forms[i].name == optname) break;
+    if (i == ARRAY_SIZE(sockopt_forms) || !optval || !optlen || *optlen <= 0)
+        return get_socket_option( s, level, optname, optval, optlen );
+
+    kind = get_socket_type( s );
+    if (!kind) return SOCKET_ERROR;
+    kind = kind == SOCK_STREAM ? OPT_TCP : OPT_UDP;
+    for (; i < ARRAY_SIZE(sockopt_forms); i++)
+    {
+        if (sockopt_forms[i].level != level || sockopt_forms[i].name != optname) continue;
+        known = i;
+        if (sockopt_forms[i].form & kind) break;
+    }
+    if (i == ARRAY_SIZE(sockopt_forms))
+    {
+        SetLastError( sockopt_forms[known].form & OPT_INVALID ? WSAEINVAL : WSAENOPROTOOPT );
+        return SOCKET_ERROR;
+    }
+    else
+    {
+        const int form = sockopt_forms[i].form;
+        DWORD value = 0;
+        int len = sizeof(value), n = (form & OPT_BYTE) || *optlen < sizeof(value) ? 1 : sizeof(value);
+
+        if ((form & OPT_DWORD) && *optlen < sizeof(value))
+        {
+            SetLastError( WSAEFAULT );
+            return SOCKET_ERROR;
+        }
+        if (get_socket_option( s, level, optname, (char *)&value, &len )) return SOCKET_ERROR;
+        if (form & OPT_CLEAR) memset( optval, 0, *optlen );
+        memcpy( optval, &value, n );
+        *optlen = n;
+        return 0;
+    }
 }
 
 
@@ -3762,6 +3850,15 @@ int WINAPI setsockopt( SOCKET s, int level, int optname, const char *optval, int
                 return SOCKET_ERROR;
             }
             value = *optval;
+            if (get_socket_type( s ) == SOCK_STREAM)
+            {
+                if (optlen < (int)sizeof(value))
+                {
+                    SetLastError( WSAEFAULT );
+                    return SOCKET_ERROR;
+                }
+                memcpy( &value, optval, sizeof(value) );
+            }
             return server_setsockopt( s, IOCTL_AFD_WINE_SET_IPV6_V6ONLY, (char *)&value, sizeof(value) );
 
         default:
