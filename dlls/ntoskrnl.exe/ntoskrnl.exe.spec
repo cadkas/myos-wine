@@ -744,6 +744,7 @@
 @ stdcall MmLockPagableSectionByHandle(ptr)
 @ stdcall MmMapIoSpace(int64 long long)
 @ stdcall MyosHwInterruptVector(long long)
+@ stdcall MyosHwPciBar(long long long ptr ptr ptr)
 @ stdcall MyosHwPciConfig(long long ptr long long long)
 @ stdcall MmMapLockedPages(ptr long)
 @ stdcall MmMapLockedPagesSpecifyCache(ptr long long ptr long long)

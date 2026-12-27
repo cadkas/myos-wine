@@ -37,6 +37,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(ntoskrnl);
 #define DRV_IRQ_ATTACH  6
 #define DRV_IRQ_WAIT    7
 #define DRV_IRQ_DETACH  8
+#define DRV_PCI_BAR    11
 
 struct drv_req
 {
@@ -117,6 +118,18 @@ ULONG WINAPI MyosHwPciConfig( ULONG bus, ULONG slot, void *buffer, ULONG offset,
     }
     if (!write) note_device( bus, dev, fn );
     return done;
+}
+
+/* base and size of BAR `index` of a PCI function, as the kernel assigned it; flags: bit 0 = I/O
+ * ports, bit 1 = 64-bit (the next index is its upper half).  FALSE = no such BAR. */
+BOOL WINAPI MyosHwPciBar( ULONG bus, ULONG slot, ULONG index, ULONGLONG *base, ULONGLONG *size, ULONG *flags )
+{
+    struct drv_req r = { bus, slot & 0x1f, (slot >> 5) & 7 };
+
+    r.off = index;
+    if (drv_call( DRV_PCI_BAR, &r ) || !r.size) return FALSE;
+    *base = r.phys; *size = r.size; *flags = r.value;
+    return TRUE;
 }
 
 /* the vector IoConnectInterrupt is to be called with for a device's interrupt line */

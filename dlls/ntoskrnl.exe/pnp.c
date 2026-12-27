@@ -121,12 +121,89 @@ static NTSTATUS get_device_text( DEVICE_OBJECT *device, DEVICE_TEXT_TYPE type, W
     return irp_status.Status;
 }
 
-static NTSTATUS send_pnp_irp( DEVICE_OBJECT *device, UCHAR minor )
+/* MyOS: the resources a bus driver reports for a device (IRP_MN_QUERY_RESOURCES), and the form a
+ * function driver gets them in at IRP_MN_START_DEVICE.  The translated list differs from the raw one
+ * in the interrupt entries: their vector is the value IoConnectInterrupt takes (myos_hw.c). */
+static CM_RESOURCE_LIST *query_device_resources( DEVICE_OBJECT *device )
 {
     IO_STACK_LOCATION *irpsp;
     IO_STATUS_BLOCK irp_status;
     KEVENT event;
     IRP *irp;
+
+    device = IoGetAttachedDevice( device );
+    KeInitializeEvent( &event, NotificationEvent, FALSE );
+    if (!(irp = IoBuildSynchronousFsdRequest( IRP_MJ_PNP, device, NULL, 0, NULL, &event, &irp_status ))) return NULL;
+    irpsp = IoGetNextIrpStackLocation( irp );
+    irpsp->MinorFunction = IRP_MN_QUERY_RESOURCES;
+    irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    irp->IoStatus.Information = 0;
+    if (IoCallDriver( device, irp ) == STATUS_PENDING)
+        KeWaitForSingleObject( &event, Executive, KernelMode, FALSE, NULL );
+    if (irp_status.Status) return NULL;
+    return (CM_RESOURCE_LIST *)irp_status.Information;
+}
+
+/* The resource structures are packed to 4 bytes on Windows (pshpack4.h); wdm.h here declares
+ * them unpacked, so the lists drivers build and read are laid out by these mirrors. */
+#include <pshpack4.h>
+struct myos_partial_descriptor
+{
+    UCHAR  Type;
+    UCHAR  ShareDisposition;
+    USHORT Flags;
+    union
+    {
+        struct { PHYSICAL_ADDRESS Start; ULONG Length; } Generic;
+        struct { ULONG Level; ULONG Vector; KAFFINITY Affinity; } Interrupt;
+        struct { ULONG Data[3]; } DeviceSpecificData;
+    } u;
+};
+struct myos_resource_list
+{
+    ULONG Count;                         /* full descriptors: 1 */
+    ULONG InterfaceType;
+    ULONG BusNumber;
+    USHORT Version;
+    USHORT Revision;
+    ULONG PartialCount;
+    struct myos_partial_descriptor Partial[1];
+};
+#include <poppack.h>
+
+static CM_RESOURCE_LIST *translate_resources( const CM_RESOURCE_LIST *raw_list )
+{
+    extern ULONG WINAPI MyosHwInterruptVector( ULONG bus, ULONG line );
+    const struct myos_resource_list *raw = (const struct myos_resource_list *)raw_list;
+    struct myos_resource_list *list;
+    SIZE_T size;
+    ULONG i;
+
+    if (raw->Count != 1) return NULL;    /* one bus, one descriptor: what the MyOS PCI bus driver reports */
+    size = FIELD_OFFSET( struct myos_resource_list, Partial[raw->PartialCount] );
+    if (!(list = ExAllocatePool( PagedPool, size ))) return NULL;
+    memcpy( list, raw, size );
+    for (i = 0; i < list->PartialCount; i++)
+    {
+        struct myos_partial_descriptor *desc = &list->Partial[i];
+
+        if (desc->Type != 2 /* CmResourceTypeInterrupt */) continue;
+        desc->u.Interrupt.Vector = MyosHwInterruptVector( list->BusNumber, desc->u.Interrupt.Level );
+        desc->u.Interrupt.Level = 5;     /* the IRQL */
+    }
+    return (CM_RESOURCE_LIST *)list;
+}
+
+static NTSTATUS send_pnp_irp( DEVICE_OBJECT *device, UCHAR minor )
+{
+    IO_STACK_LOCATION *irpsp;
+    IO_STATUS_BLOCK irp_status;
+    CM_RESOURCE_LIST *raw = NULL, *translated = NULL;
+    KEVENT event;
+    IRP *irp;
+
+    if (minor == IRP_MN_START_DEVICE && (raw = query_device_resources( device )))
+        translated = translate_resources( raw );
 
     device = IoGetAttachedDevice( device );
 
@@ -137,13 +214,15 @@ static NTSTATUS send_pnp_irp( DEVICE_OBJECT *device, UCHAR minor )
     irpsp = IoGetNextIrpStackLocation( irp );
     irpsp->MinorFunction = minor;
 
-    irpsp->Parameters.StartDevice.AllocatedResources = NULL;
-    irpsp->Parameters.StartDevice.AllocatedResourcesTranslated = NULL;
+    irpsp->Parameters.StartDevice.AllocatedResources = translated ? raw : NULL;
+    irpsp->Parameters.StartDevice.AllocatedResourcesTranslated = translated;
 
     irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
     if (IoCallDriver( device, irp ) == STATUS_PENDING)
         KeWaitForSingleObject( &event, Executive, KernelMode, FALSE, NULL );
 
+    if (raw) ExFreePool( raw );
+    if (translated) ExFreePool( translated );
     return irp_status.Status;
 }
 
