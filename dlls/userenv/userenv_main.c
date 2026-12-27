@@ -30,6 +30,7 @@
 #include "sddl.h"
 #include "objbase.h"
 #include "userenv.h"
+#include "aclapi.h"
 
 #include "wine/debug.h"
 
@@ -716,8 +717,102 @@ HRESULT WINAPI CreateAppContainerProfile(PCWSTR container_name, PCWSTR display_n
                                          SID_AND_ATTRIBUTES *capabilities, DWORD capability_count,
                                          SID **container_sid)
 {
-    FIXME("(%s, %s, %s, %p, %ld, %p): stub\n", debugstr_w(container_name), debugstr_w(display_name),
+    /* MyOS: the profile of an AppContainer - its folder %LOCALAPPDATA%\\Packages\\<name>\\AC, which
+     * the container's SID may use in full (inherited by what is created below), and its entry
+     * under HKCU\\...\\AppContainer\\Mappings\\<SID>.  A profile that exists already is reported
+     * as ERROR_ALREADY_EXISTS, like on Windows (callers then derive the SID from the name).
+     * Sandbox brokers call this before they start a child in the container. */
+    static const WCHAR mappings[] = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings\\";
+    WCHAR path[MAX_PATH], key_name[ARRAY_SIZE(mappings) + 200], *sid_str = NULL;
+    EXPLICIT_ACCESS_W ea;
+    ACL *old_dacl = NULL, *new_dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD len, disp = 0;
+    HKEY key;
+    HRESULT hr;
+    PSID sid;
+
+    TRACE("(%s, %s, %s, %p, %ld, %p)\n", debugstr_w(container_name), debugstr_w(display_name),
           debugstr_w(description), capabilities, capability_count, container_sid);
 
-    return E_NOTIMPL;
+    if (!container_name || !display_name || !description || !container_sid) return E_INVALIDARG;
+    *container_sid = NULL;
+    if (FAILED(hr = DeriveAppContainerSidFromAppContainerName( container_name, &sid ))) return hr;
+
+    len = GetEnvironmentVariableW( L"LOCALAPPDATA", path, ARRAY_SIZE(path) );
+    if (!len || len + wcslen( container_name ) + 16 > ARRAY_SIZE(path) || !ConvertSidToStringSidW( sid, &sid_str ))
+    {
+        FreeSid( sid );
+        return E_FAIL;
+    }
+    wcscat( path, L"\\Packages" );
+    CreateDirectoryW( path, NULL );
+    wcscat( path, L"\\" );
+    wcscat( path, container_name );
+    CreateDirectoryW( path, NULL );
+    wcscat( path, L"\\AC" );
+    CreateDirectoryW( path, NULL );
+
+    /* full access for the container on its folder and everything created in it */
+    if (!GetNamedSecurityInfoW( path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old_dacl, NULL, &sd ))
+    {
+        memset( &ea, 0, sizeof(ea) );
+        ea.grfAccessPermissions = GENERIC_ALL;
+        ea.grfAccessMode = GRANT_ACCESS;
+        ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+        ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+        ea.Trustee.ptstrName = (WCHAR *)sid;
+        if (!SetEntriesInAclW( 1, &ea, old_dacl, &new_dacl ))
+        {
+            SetNamedSecurityInfoW( path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, new_dacl, NULL );
+            LocalFree( new_dacl );
+        }
+        LocalFree( sd );
+    }
+
+    wcscpy( key_name, mappings );
+    wcscat( key_name, sid_str );
+    LocalFree( sid_str );
+    if (RegCreateKeyExW( HKEY_CURRENT_USER, key_name, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disp ))
+    {
+        FreeSid( sid );
+        return E_FAIL;
+    }
+    if (disp == REG_OPENED_EXISTING_KEY)
+    {
+        RegCloseKey( key );
+        FreeSid( sid );
+        return HRESULT_FROM_WIN32( ERROR_ALREADY_EXISTS );
+    }
+    RegSetValueExW( key, L"Moniker", 0, REG_SZ, (const BYTE *)container_name, (wcslen( container_name ) + 1) * sizeof(WCHAR) );
+    RegSetValueExW( key, L"DisplayName", 0, REG_SZ, (const BYTE *)display_name, (wcslen( display_name ) + 1) * sizeof(WCHAR) );
+    RegSetValueExW( key, L"Description", 0, REG_SZ, (const BYTE *)description, (wcslen( description ) + 1) * sizeof(WCHAR) );
+    RegCloseKey( key );
+    *container_sid = sid;
+    return S_OK;
+}
+
+/* MyOS: forgets a container's profile entry; its folder stays (a program's data). */
+HRESULT WINAPI DeleteAppContainerProfile( const WCHAR *container_name )
+{
+    static const WCHAR mappings[] = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings\\";
+    WCHAR key_name[ARRAY_SIZE(mappings) + 200], *sid_str = NULL;
+    HRESULT hr;
+    PSID sid;
+
+    TRACE("(%s)\n", debugstr_w(container_name));
+
+    if (FAILED(hr = DeriveAppContainerSidFromAppContainerName( container_name, &sid ))) return hr;
+    if (!ConvertSidToStringSidW( sid, &sid_str ))
+    {
+        FreeSid( sid );
+        return E_FAIL;
+    }
+    wcscpy( key_name, mappings );
+    wcscat( key_name, sid_str );
+    LocalFree( sid_str );
+    FreeSid( sid );
+    RegDeleteTreeW( HKEY_CURRENT_USER, key_name );
+    return S_OK;
 }

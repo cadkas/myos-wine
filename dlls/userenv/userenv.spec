@@ -2,6 +2,7 @@
 
 @ stdcall CreateAppContainerProfile(wstr wstr wstr ptr long ptr)
 @ stdcall CreateEnvironmentBlock(ptr ptr long)
+@ stdcall DeleteAppContainerProfile(wstr)
 @ stdcall DeriveAppContainerSidFromAppContainerName(wstr ptr)
 @ stdcall DestroyEnvironmentBlock(ptr)
 @ stdcall EnterCriticalPolicySection(long)
