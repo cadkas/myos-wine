@@ -1313,6 +1313,15 @@ static const struct wined3d_swapchain_ops swapchain_vk_ops =
     swapchain_frontbuffer_updated,
 };
 
+/* MyOS: the front buffer of a swap chain that is presented (Direct3D 8 - 11, DXGI) is the client
+ * area of its window: frame pixel (0,0) is client pixel (0,0).  Only a DirectDraw primary surface
+ * is the screen, and only its updates (the frontbuffer_updated operation) take the window's place
+ * on the screen off.  The subtraction was applied to presents too: the frame of a window that
+ * does not sit at the screen's origin was drawn up and left of it by the window's position - a
+ * maximized window looked right, anything else showed a corner of its frame or nothing (a
+ * composition swap chain in a child window: WebView2). */
+static BOOL swapchain_gdi_presenting;
+
 static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchain)
 {
     struct wined3d_dc_info *front;
@@ -1337,7 +1346,7 @@ static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchai
 
     /* Front buffer coordinates are screen coordinates. Map them to the
      * destination window if not fullscreened. */
-    if (swapchain->state.desc.windowed)
+    if (swapchain->state.desc.windowed && !swapchain_gdi_presenting)
         ClientToScreen(window, &offset);
 
     TRACE("offset %s.\n", wine_dbgstr_point(&offset));
@@ -1346,6 +1355,23 @@ static void swapchain_gdi_frontbuffer_updated(struct wined3d_swapchain *swapchai
             swapchain->front_buffer->resource.height);
     IntersectRect(&draw_rect, &draw_rect, &swapchain->front_buffer_update);
 
+    if (swapchain_gdi_presenting)
+    {
+        /* MyOS: a present draws through a device context taken for this frame.  The one the swap
+         * chain keeps got its visible region when it was taken and learns of later changes only
+         * from this process; a window inside another process's window (a browser's surface in its
+         * host: the host shows, moves or adopts it afterwards) kept the region of that moment -
+         * often empty - and every later frame was clipped away. */
+        HDC dc = GetDCEx(window, 0, DCX_USESTYLE | DCX_CACHE);
+
+        if (dc)
+        {
+            BitBlt(dc, draw_rect.left, draw_rect.top, draw_rect.right - draw_rect.left,
+                    draw_rect.bottom - draw_rect.top, src_dc, draw_rect.left, draw_rect.top, SRCCOPY);
+            ReleaseDC(window, dc);
+        }
+    }
+    else
     BitBlt(swapchain->dc, draw_rect.left - offset.x, draw_rect.top - offset.y,
             draw_rect.right - draw_rect.left, draw_rect.bottom - draw_rect.top,
             src_dc, draw_rect.left, draw_rect.top, SRCCOPY);
@@ -1392,7 +1418,9 @@ static void swapchain_gdi_present(struct wined3d_swapchain *swapchain,
     SetRect(&swapchain->front_buffer_update, 0, 0,
             swapchain->front_buffer->resource.width,
             swapchain->front_buffer->resource.height);
+    swapchain_gdi_presenting = TRUE;        /* the command stream thread is the only caller */
     swapchain_gdi_frontbuffer_updated(swapchain);
+    swapchain_gdi_presenting = FALSE;
 }
 
 static const struct wined3d_swapchain_ops swapchain_no3d_ops =
