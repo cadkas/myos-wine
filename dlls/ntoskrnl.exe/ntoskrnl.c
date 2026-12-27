@@ -2298,10 +2298,53 @@ __ASM_FASTCALL_FUNC(RtlUlonglongByteSwap, 8,
 /***********************************************************************
  *           ExAllocatePool2   (NTOSKRNL.EXE.@)
  */
+/* MyOS (0081): pool blocks of a page or more are page-aligned, as on Windows (drivers give them to their device
+ * page by page); they come from NtAllocateVirtualMemory and are remembered here for ExFreePool */
+struct big_pool { struct big_pool *next; void *ptr; };
+static struct big_pool *big_pool_tab[256];
+static CRITICAL_SECTION big_pool_cs = { NULL, -1, 0, 0, 0, 0 };
+#define BIG_POOL_HASH(p) ((unsigned int)(((ULONG_PTR)(p) >> 12) & 255))
+
+static void *big_pool_alloc( SIZE_T size )
+{
+    void *ptr = NULL;
+    SIZE_T len = size;
+    struct big_pool *e;
+
+    if (NtAllocateVirtualMemory( GetCurrentProcess(), &ptr, 0, &len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE )) return NULL;
+    if (!(e = HeapAlloc( ntoskrnl_heap, 0, sizeof(*e) )))
+    {
+        len = 0;
+        NtFreeVirtualMemory( GetCurrentProcess(), &ptr, &len, MEM_RELEASE );
+        return NULL;
+    }
+    e->ptr = ptr;
+    EnterCriticalSection( &big_pool_cs );
+    e->next = big_pool_tab[BIG_POOL_HASH(ptr)];
+    big_pool_tab[BIG_POOL_HASH(ptr)] = e;
+    LeaveCriticalSection( &big_pool_cs );
+    return ptr;
+}
+
+static BOOL big_pool_free( void *ptr )
+{
+    struct big_pool **pe, *e = NULL;
+    SIZE_T len = 0;
+
+    if (!ptr || ((ULONG_PTR)ptr & 0xfff)) return FALSE;
+    EnterCriticalSection( &big_pool_cs );
+    for (pe = &big_pool_tab[BIG_POOL_HASH(ptr)]; *pe; pe = &(*pe)->next)
+        if ((*pe)->ptr == ptr) { e = *pe; *pe = e->next; break; }
+    LeaveCriticalSection( &big_pool_cs );
+    if (!e) return FALSE;
+    HeapFree( ntoskrnl_heap, 0, e );
+    NtFreeVirtualMemory( GetCurrentProcess(), &ptr, &len, MEM_RELEASE );
+    return TRUE;
+}
+
 void * WINAPI ExAllocatePool2( POOL_FLAGS flags, SIZE_T size, ULONG tag )
 {
-    /* FIXME: handle page alignment constraints */
-    void *ret = HeapAlloc( ntoskrnl_heap, 0, size );
+    void *ret = size >= 0x1000 ? big_pool_alloc( size ) : HeapAlloc( ntoskrnl_heap, 0, size );
     TRACE( "(0x%I64x, %Iu, %s) -> %p\n", flags, size, debugstr_fourcc(tag), ret );
     return ret;
 }
@@ -2421,6 +2464,7 @@ void WINAPI ExFreePool( void *ptr )
 void WINAPI ExFreePoolWithTag( void *ptr, ULONG tag )
 {
     TRACE( "%p\n", ptr );
+    if (big_pool_free( ptr )) return;                  /* MyOS (0081) */
     HeapFree( ntoskrnl_heap, 0, ptr );
 }
 
