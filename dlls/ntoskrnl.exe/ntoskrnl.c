@@ -4327,6 +4327,57 @@ static HMODULE load_driver( const WCHAR *driver_name, const UNICODE_STRING *keyn
 }
 
 /* call the driver init entry point */
+/* MyOS (0114): per-driver MmUserProbeAddress (see wine/patches/README.md) */
+static ULONG_PTR myos_low_user_probe_address = 0x10000;
+
+static void myos_driver_import_overrides( HMODULE module, UNICODE_STRING *keyname )
+{
+    static const WCHAR valueW[] = L"MyosKernelHostPointers";
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING name;
+    HANDLE key;
+    char buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 8];
+    KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buf;
+    ULONG len, size, i, j;
+    const IMAGE_IMPORT_DESCRIPTOR *imp;
+    BOOL wanted = FALSE;
+
+    InitializeObjectAttributes( &attr, keyname, OBJ_CASE_INSENSITIVE, NULL, NULL );
+    if (!NtOpenKey( &key, KEY_QUERY_VALUE, &attr ))
+    {
+        RtlInitUnicodeString( &name, valueW );
+        if (!NtQueryValueKey( key, &name, KeyValuePartialInformation, buf, sizeof(buf), &len ) &&
+            info->Type == REG_DWORD && *(DWORD *)info->Data)
+            wanted = TRUE;
+        NtClose( key );
+    }
+    if (!wanted) return;
+
+    imp = RtlImageDirectoryEntryToData( module, TRUE, IMAGE_DIRECTORY_ENTRY_IMPORT, &size );
+    for (i = 0; imp && imp[i].Name; i++)
+    {
+        const char *dll = (const char *)module + imp[i].Name;
+        const IMAGE_THUNK_DATA *names, *iat;
+        if (_stricmp( dll, "ntoskrnl.exe" ) || !imp[i].OriginalFirstThunk) continue;
+        names = (const IMAGE_THUNK_DATA *)((char *)module + imp[i].OriginalFirstThunk);
+        iat = (const IMAGE_THUNK_DATA *)((char *)module + imp[i].FirstThunk);
+        for (j = 0; names[j].u1.AddressOfData; j++)
+        {
+            const IMAGE_IMPORT_BY_NAME *by;
+            ULONG_PTR *slot = (ULONG_PTR *)&iat[j].u1.Function;
+            DWORD old;
+            if (IMAGE_SNAP_BY_ORDINAL( names[j].u1.Ordinal )) continue;
+            by = (const IMAGE_IMPORT_BY_NAME *)((char *)module + names[j].u1.AddressOfData);
+            if (strcmp( (const char *)by->Name, "MmUserProbeAddress" )) continue;
+            if (!VirtualProtect( slot, sizeof(*slot), PAGE_READWRITE, &old )) continue;
+            *slot = (ULONG_PTR)&myos_low_user_probe_address;
+            VirtualProtect( slot, sizeof(*slot), old, &old );
+            ERR( "%s: MmUserProbeAddress is %#Ix for this driver (MyosKernelHostPointers)\n",
+                 debugstr_us( keyname ), myos_low_user_probe_address );
+        }
+    }
+}
+
 static NTSTATUS WINAPI init_driver( DRIVER_OBJECT *driver_object, UNICODE_STRING *keyname )
 {
     unsigned int i;
@@ -4351,6 +4402,7 @@ static NTSTATUS WINAPI init_driver( DRIVER_OBJECT *driver_object, UNICODE_STRING
     if (!nt->OptionalHeader.AddressOfEntryPoint) return STATUS_SUCCESS;
     driver_object->DriverInit = (PDRIVER_INITIALIZE)((char *)module + nt->OptionalHeader.AddressOfEntryPoint);
 
+    myos_driver_import_overrides( module, keyname );   /* MyOS (0114) */
     TRACE_(relay)( "\1Call driver init %p (obj=%p,str=%s)\n",
                    driver_object->DriverInit, driver_object, wine_dbgstr_w(keyname->Buffer) );
 
