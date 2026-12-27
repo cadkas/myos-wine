@@ -339,6 +339,17 @@ NTSTATUS WINAPI HidP_GetUsageValueArray( HIDP_REPORT_TYPE report_type, USAGE usa
 }
 
 
+/* MyOS: the first index of an array field.  An array item's value counts from the field's logical
+ * minimum (HID 1.11, 6.2.2.5): a keyboard's key array has logical minimum 0 and usage minimum 0, so the
+ * byte 5 is usage 5.  Counting from 1 in every case made each key of such a keyboard the one before it
+ * (virtio-win's vioinput, every boot-protocol keyboard).  Fields with several usage ranges and fields
+ * with logical minimum 1 keep the old rule. */
+static ULONG array_index_min( const struct hid_value_caps *caps, const struct hid_value_caps *end )
+{
+    if (end == caps && !caps->null_value) return 0;
+    return end - caps + 1;
+}
+
 struct get_usage_params
 {
     USAGE *usages;
@@ -359,7 +370,7 @@ static NTSTATUS get_usage( const struct hid_value_caps *caps, void *user )
     if (HID_VALUE_CAPS_IS_ARRAY( caps ))
     {
         while (end->flags & HID_VALUE_CAPS_ARRAY_HAS_MORE) end++;
-        index_min = end - caps + 1;
+        index_min = array_index_min( caps, end );
         index_max = index_min + caps->usage_max - caps->usage_min;
 
         for (bit = caps->start_bit, last = bit + caps->report_count * caps->bit_size - 1; bit <= last; bit += 8)
@@ -569,7 +580,7 @@ static NTSTATUS set_usage( const struct hid_value_caps *caps, void *user )
     if (HID_VALUE_CAPS_IS_ARRAY( caps ))
     {
         while (end->flags & HID_VALUE_CAPS_ARRAY_HAS_MORE) end++;
-        index_min = end - caps + 1;
+        index_min = array_index_min( caps, end );
 
         for (bit = caps->start_bit, last = bit + caps->report_count * caps->bit_size - 1; bit <= last; bit += 8)
         {
@@ -633,7 +644,7 @@ static NTSTATUS unset_usage( const struct hid_value_caps *caps, void *user )
     if (HID_VALUE_CAPS_IS_ARRAY( caps ))
     {
         while (end->flags & HID_VALUE_CAPS_ARRAY_HAS_MORE) end++;
-        index_min = end - caps + 1;
+        index_min = array_index_min( caps, end );
         index_max = index_min + caps->usage_max - caps->usage_min;
 
         for (bit = caps->start_bit, last = bit + caps->report_count * caps->bit_size - 1; bit <= last; bit += 8)
@@ -836,7 +847,7 @@ static NTSTATUS get_usage_and_page( const struct hid_value_caps *caps, void *use
     if (HID_VALUE_CAPS_IS_ARRAY( caps ))
     {
         while (end->flags & HID_VALUE_CAPS_ARRAY_HAS_MORE) end++;
-        index_min = end - caps + 1;
+        index_min = array_index_min( caps, end );
         index_max = index_min + caps->usage_max - caps->usage_min;
 
         for (bit = caps->start_bit, last = bit + caps->report_count * caps->bit_size - 1; bit <= last; bit += 8)
@@ -934,7 +945,7 @@ static NTSTATUS find_all_data( const struct hid_value_caps *caps, void *user )
     if (HID_VALUE_CAPS_IS_ARRAY( caps ))
     {
         while (end->flags & HID_VALUE_CAPS_ARRAY_HAS_MORE) end++;
-        index_min = end - caps + 1;
+        index_min = array_index_min( caps, end );
         index_max = index_min + caps->usage_max - caps->usage_min;
 
         for (bit = caps->start_bit, last = bit + caps->report_count * caps->bit_size - 1; bit <= last; bit += 8)
@@ -1056,7 +1067,7 @@ static NTSTATUS set_data( const struct hid_value_caps *caps, void *user )
         if (!(caps->flags & HID_VALUE_CAPS_IS_RANGE)) return HIDP_STATUS_IS_VALUE_ARRAY;
 
         while (end->flags & HID_VALUE_CAPS_ARRAY_HAS_MORE) end++;
-        index_min = end - caps + 1;
+        index_min = array_index_min( caps, end );
         index_max = index_min + caps->usage_max - caps->usage_min;
         lookup = index_min + data->DataIndex - caps->data_index_min;
 
