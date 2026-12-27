@@ -305,10 +305,18 @@ HRESULT WINAPI DwmFlush(void)
         TRACE("stub.\n");
 
     display_frequency = get_display_frequency();
+    if (display_frequency <= 0)
+        display_frequency = 60;
     NtQueryPerformanceCounter(&qpc, &qpf);
     qpc_refresh_period = qpf.QuadPart / display_frequency;
+    if (qpc_refresh_period <= 0)
+        qpc_refresh_period = 1;
     delay.QuadPart = (qpc.QuadPart - ((qpc.QuadPart + qpc_refresh_period - 1) / qpc_refresh_period) * qpc_refresh_period)
             * 10000000 / qpf.QuadPart;
+    /* MyOS (0093): NtDelayExecution truncates sub-1ms sleeps to yield, which causes a
+     * tight yield storm in Intel ig11icd64.dll's DwmFlush() vblank thread. */
+    if (delay.QuadPart > -10000)
+        delay.QuadPart = -10000;
     NtDelayExecution(FALSE, &delay);
 
     return S_OK;

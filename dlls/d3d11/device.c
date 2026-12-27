@@ -3056,7 +3056,16 @@ static void STDMETHODCALLTYPE d3d11_device_context_EndEvent(ID3D11DeviceContext4
 static void STDMETHODCALLTYPE d3d11_device_context_Flush1(ID3D11DeviceContext4 *iface,
         D3D11_CONTEXT_TYPE type, HANDLE event)
 {
-    FIXME("iface %p, type %d, event %p stub!\n", iface, type, event);
+    struct d3d11_device_context *context = impl_from_ID3D11DeviceContext4(iface);
+
+    TRACE("iface %p, type %d, event %p.\n", iface, type, event);
+
+    /* MyOS (0093): Chrome/Dawn's D3D11 SystemEventQueue calls Flush1(ALL, hEvent) and
+     * waits indefinitely on hEvent; an empty stub deadlocks the GPU process permanently. */
+    if (context->type == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+        wined3d_device_context_flush(context->wined3d_context);
+    if (event)
+        SetEvent(event);
 }
 
 static void STDMETHODCALLTYPE d3d11_device_context_SetHardwareProtectionState(ID3D11DeviceContext4 *iface,
