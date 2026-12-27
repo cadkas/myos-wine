@@ -775,7 +775,7 @@
 @ stub MmRemovePhysicalMemory
 @ stdcall MmResetDriverPaging(ptr)
 @ stub MmSectionObjectType
-@ stub MmSecureVirtualMemory
+@ stdcall MmSecureVirtualMemory(ptr long long) myos_MmSecureVirtualMemory
 @ stub MmSetAddressRangeModified
 @ stub MmSetBankedSection
 @ stub MmSizeOfMdl
@@ -790,7 +790,7 @@
 @ stub MmUnmapViewInSessionSpace
 @ stub MmUnmapViewInSystemSpace
 @ stub MmUnmapViewOfSection
-@ stub MmUnsecureVirtualMemory
+@ stdcall MmUnsecureVirtualMemory(ptr) myos_MmUnsecureVirtualMemory
 @ extern MmUserProbeAddress myos_MmUserProbeAddress
 @ extern NlsAnsiCodePage ntdll.NlsAnsiCodePage
 @ stub NlsLeadByteInfo
@@ -1767,3 +1767,5 @@
 @ stdcall KeTryToAcquireSpinLockAtDpcLevel(ptr)
 @ stdcall MmAllocateMdlForIoSpace(ptr long ptr)
 @ stdcall ObDereferenceObjectDeferDelete(ptr)
+@ stdcall EtwSetInformation(int64 long ptr long) myos_EtwSetInformation
+@ stdcall MmCopyMemory(ptr int64 long long ptr) myos_MmCopyMemory

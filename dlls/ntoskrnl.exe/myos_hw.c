@@ -1469,3 +1469,56 @@ BOOL myos_mdl_lock_pages( MDL *mdl )
     r.phys = (ULONG_PTR)(mdl + 1); r.len = (unsigned int)pages;
     return !drv_call( DRV_PAGES, &r );
 }
+
+/* MyOS (0101): three imports of Intel's current display driver (igdkmdn64.sys 32.0.101.7088). */
+
+/* settings of a tracing provider nobody listens to */
+NTSTATUS WINAPI myos_EtwSetInformation( ULONGLONG handle, ULONG info_class, void *info, ULONG len )
+{
+    return STATUS_SUCCESS;
+}
+
+/* A copy that fails instead of faulting.  flags: 1 = the source is a physical address, 2 = a virtual one.
+ * Physical addresses are reached through MmMapIoSpace, which gives device and firmware memory only. */
+NTSTATUS WINAPI myos_MmCopyMemory( void *target, ULONGLONG source, SIZE_T len, ULONG flags, SIZE_T *done )
+{
+    SIZE_T got = 0;
+
+    if (done) *done = 0;
+    if (!target || !len) return STATUS_INVALID_PARAMETER;
+    if (flags & 2)
+    {
+        if (!ReadProcessMemory( GetCurrentProcess(), (const void *)(ULONG_PTR)source, target, len, &got ) && !got)
+            return STATUS_ACCESS_VIOLATION;
+        if (done) *done = got;
+        return got == len ? STATUS_SUCCESS : STATUS_PARTIAL_COPY;
+    }
+    if (flags & 1)
+    {
+        PHYSICAL_ADDRESS addr;
+        ULONG off = (ULONG)(source & 0xfff);
+        void *va;
+
+        addr.QuadPart = source & ~(ULONGLONG)0xfff;
+        if (!(va = MmMapIoSpace( addr, (DWORD)(off + len), 0 )))
+        {
+            ERR( "MmCopyMemory: physical %s + %lu is not device or firmware memory - not copied\n",
+                 wine_dbgstr_longlong(source), (unsigned long)len );
+            return STATUS_INVALID_ADDRESS;
+        }
+        memcpy( target, (char *)va + off, len );
+        MmUnmapIoSpace( va, off + len );
+        if (done) *done = len;
+        return STATUS_SUCCESS;
+    }
+    return STATUS_INVALID_PARAMETER;
+}
+
+/* a range whose protection must not change while a driver uses it: nothing is enforced here */
+HANDLE WINAPI myos_MmSecureVirtualMemory( void *address, SIZE_T size, ULONG probe_mode )
+{
+    return address ? (HANDLE)((ULONG_PTR)address | 1) : NULL;
+}
+void WINAPI myos_MmUnsecureVirtualMemory( HANDLE handle )
+{
+}
