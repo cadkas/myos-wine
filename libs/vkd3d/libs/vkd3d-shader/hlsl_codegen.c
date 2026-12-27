@@ -3061,6 +3061,13 @@ static bool is_same_vectorizable_expr(struct hlsl_ir_expr *a, struct hlsl_ir_exp
 {
     if (a->op != b->op)
         return false;
+    /* MyOS (wine/patches/0007): the combined expression takes the type of the first one (vectorize_exprs),
+     * so only expressions with the same result type may be combined.  Two casts of one int, to float and to
+     * uint (a bit-for-bit reinterpretation), became a single int->float conversion, and the uint operand of
+     * the address arithmetic got the float's bits: WebRender's text vertex shader (ANGLE: float_ctor_int,
+     * uint_ctor_int) fetched glyph data from garbage addresses and Firefox drew no text on the GPU. */
+    if (a->node.data_type->e.numeric.type != b->node.data_type->e.numeric.type)
+        return false;
 
     for (size_t j = 0; j < HLSL_MAX_OPERANDS; ++j)
     {
