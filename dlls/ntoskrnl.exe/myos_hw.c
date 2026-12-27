@@ -995,16 +995,65 @@ KIRQL WINAPI myos_KeGetCurrentIrql(void)
     return *myos_irql_slot();
 }
 
-KIRQL WINAPI MyosHwRaiseIrql( KIRQL irql )
+/* MyOS (0117): one raised thread per processor number.  A thread going from below DISPATCH_LEVEL to
+ * DISPATCH_LEVEL or above first becomes the owner of its (0115) processor number, waiting while another thread
+ * with that number is raised; going back below DISPATCH_LEVEL gives it up.  Every IRQL change of the host goes
+ * through myos_irql_set (KfRaiseIrql, KeLowerIrql, spin locks, MyosHwRaiseIrql / MyosHwLowerIrql). */
+extern ULONG myos_thread_processor_id(void);
+static volatile LONG_PTR cpu_owner[64];
+
+static void cpu_claim(void)
+{
+    LONG_PTR tid = (LONG_PTR)NtCurrentTeb()->ClientId.UniqueThread, cur;
+    ULONG n = myos_thread_processor_id() % ARRAY_SIZE(cpu_owner);
+    LARGE_INTEGER t0, t, f;
+    ULONG spins = 0;
+
+    t0.QuadPart = 0;
+    for (;;)
+    {
+        cur = cpu_owner[n];
+        if (cur == tid) return;
+        if (!cur && !InterlockedCompareExchangePointer( (void **)&cpu_owner[n], (void *)tid, NULL )) return;
+        if (++spins < 200) { YieldProcessor(); continue; }
+        NtYieldExecution();
+        NtQueryPerformanceCounter( &t, &f );
+        if (!t0.QuadPart) t0 = t;
+        else if (f.QuadPart && t.QuadPart - t0.QuadPart > 5 * f.QuadPart)
+        {   /* the owner has been raised for 5 s - it died raised, or it is not coming back: take over */
+            ERR( "processor %lu: thread %04lx raised for 5 s - thread %04lx goes on\n", n, (ULONG)cur, (ULONG)tid );
+            if (InterlockedCompareExchangePointer( (void **)&cpu_owner[n], (void *)tid, (void *)cur ) == (void *)cur) return;
+            t0.QuadPart = 0;
+        }
+    }
+}
+
+static void cpu_release(void)
+{
+    LONG_PTR tid = (LONG_PTR)NtCurrentTeb()->ClientId.UniqueThread;
+    ULONG n = myos_thread_processor_id() % ARRAY_SIZE(cpu_owner);
+    InterlockedCompareExchangePointer( (void **)&cpu_owner[n], NULL, (void *)tid );
+}
+
+KIRQL myos_irql_set( KIRQL irql )
 {
     KIRQL *s = myos_irql_slot(), old = *s;
-    if (irql > old) *s = irql;
+    if (old < 2 && irql >= 2) cpu_claim();
+    *s = irql;
+    if (old >= 2 && irql < 2) cpu_release();
+    return old;
+}
+
+KIRQL WINAPI MyosHwRaiseIrql( KIRQL irql )
+{
+    KIRQL old = *myos_irql_slot();
+    if (irql > old) myos_irql_set( irql );
     return old;
 }
 
 void WINAPI MyosHwLowerIrql( KIRQL irql )
 {
-    *myos_irql_slot() = irql;
+    myos_irql_set( irql );
 }
 #endif
 

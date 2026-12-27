@@ -706,8 +706,9 @@ void FASTCALL KeReleaseInStackQueuedSpinLockFromDpcLevel( KLOCK_QUEUE_HANDLE *qu
 #ifdef __x86_64__
 /* MyOS (0079): spin locks raise the thread's IRQL to DISPATCH_LEVEL and restore it (myos_hw.c) */
 extern KIRQL *myos_irql_slot(void);
-static KIRQL irql_raise_dpc(void) { KIRQL *s = myos_irql_slot(), old = *s; if (old < 2) *s = 2; return old; }   /* DISPATCH_LEVEL */
-static void irql_restore(KIRQL irql) { *myos_irql_slot() = irql; }
+extern KIRQL myos_irql_set( KIRQL irql );   /* MyOS (0117): one raised thread per processor number */
+static KIRQL irql_raise_dpc(void) { KIRQL old = *myos_irql_slot(); if (old < 2) myos_irql_set( 2 ); return old; }   /* DISPATCH_LEVEL */
+static void irql_restore(KIRQL irql) { myos_irql_set( irql ); }
 #else
 static KIRQL irql_raise_dpc(void) { return 0; }
 static void irql_restore(KIRQL irql) { }

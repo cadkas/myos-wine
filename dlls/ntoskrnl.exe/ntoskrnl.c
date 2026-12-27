@@ -3748,6 +3748,11 @@ static ULONG myos_thread_processor(void)
     return (ULONG)(v - 1);
 }
 
+ULONG myos_thread_processor_id(void)   /* MyOS (0117): for myos_hw.c */
+{
+    return myos_thread_processor();
+}
+
 ULONG WINAPI myos_KeGetCurrentProcessorNumber(void)
 {
     return myos_thread_processor();
@@ -5029,16 +5034,16 @@ extern KIRQL *myos_irql_slot(void);
 
 /* x64 Windows: KIRQL KfRaiseIrql(KIRQL) - Wine declared a second (pointer) argument, which drivers never pass;
  * writing the old level through it hit whatever rdx held (netkvm's lists) */
+extern KIRQL myos_irql_set( KIRQL irql );   /* MyOS (0117): one raised thread per processor number */
+
 KIRQL WINAPI KfRaiseIrql(KIRQL new)
 {
-    KIRQL *s = myos_irql_slot(), old = *s;
-    *s = new;
-    return old;
+    return myos_irql_set( new );
 }
 
 void WINAPI KeLowerIrql(KIRQL new)
 {
-    *myos_irql_slot() = new;
+    myos_irql_set( new );
 }
 
 #endif
