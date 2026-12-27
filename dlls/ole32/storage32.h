@@ -416,6 +416,10 @@ struct StorageImpl
   ILockBytes* lockBytes;
 
   ULONG locked_bytes[8];
+
+  /* MyOS: set when the storage could not be opened - its byte array is never flushed (see
+   * StorageImpl_Flush) */
+  BOOL open_failed;
 };
 
 /****************************************************************************

@@ -5131,7 +5131,14 @@ static HRESULT StorageImpl_Flush(StorageBaseImpl *storage)
     if (This->blockChainCache[i])
       hr = BlockChainStream_Flush(This->blockChainCache[i]);
 
-  if (SUCCEEDED(hr))
+  /* MyOS: the caller's byte array is flushed only by a storage that can have written to it.  A
+   * storage that failed to open (the bytes are no compound file) or that was opened for reading
+   * has written nothing, and Windows does not call ILockBytes::Flush then.  The flush came from
+   * the destructor of every failed open: Word probes each document with
+   * StgOpenStorageOnILockBytes, its ILockBytes over a cloud document takes Flush as the end of
+   * the session and closes its stream - the next read of the document ended Word. */
+  if (SUCCEEDED(hr) && This->lockBytes && !This->open_failed &&
+      STGM_ACCESS_MODE(This->base.openFlags) != STGM_READ)
     hr = ILockBytes_Flush(This->lockBytes);
 
   return hr;
@@ -5303,6 +5310,7 @@ static HRESULT StorageImpl_Construct(
 
   if (FAILED(hr))
   {
+    This->open_failed = TRUE;
     IStorage_Release(&This->base.IStorage_iface);
     *result = NULL;
   }
