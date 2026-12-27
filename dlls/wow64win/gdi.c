@@ -521,7 +521,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDICreateAllocation( UINT *args )
         UINT NumAllocations;
         ULONG pAllocationInfo;
         D3DKMT_CREATEALLOCATIONFLAGS Flags;
-        HANDLE hPrivateRuntimeResourceHandle;
+        ULONG hPrivateRuntimeResourceHandle;
     } *desc32 = get_ptr( &args );
     D3DKMT_CREATESTANDARDALLOCATION standard;
     D3DKMT_CREATEALLOCATION desc;
@@ -553,27 +553,27 @@ NTSTATUS WINAPI wow64_NtGdiDdDDICreateAllocation( UINT *args )
     desc.pAllocationInfo = NULL;
     if (desc32->pAllocationInfo && desc32->NumAllocations)
     {
-        if (!(desc.pAllocationInfo = Wow64AllocateTemp( desc32->NumAllocations + sizeof(*desc.pAllocationInfo) )))
+        if (!(desc.pAllocationInfo = Wow64AllocateTemp( desc32->NumAllocations * sizeof(*desc.pAllocationInfo) )))
             return STATUS_NO_MEMORY;
 
         for (i = 0; i < desc32->NumAllocations; i++)
         {
-            desc.pAllocationInfo[i].hAllocation = allocs32->hAllocation;
-            desc.pAllocationInfo[i].pSystemMem = UlongToPtr( allocs32->pSystemMem );
-            desc.pAllocationInfo[i].pPrivateDriverData = UlongToPtr( allocs32->pPrivateDriverData );
-            desc.pAllocationInfo[i].PrivateDriverDataSize = allocs32->PrivateDriverDataSize;
-            desc.pAllocationInfo[i].VidPnSourceId = allocs32->VidPnSourceId;
-            desc.pAllocationInfo[i].Flags.Value = allocs32->Flags.Value;
+            desc.pAllocationInfo[i].hAllocation = allocs32[i].hAllocation;
+            desc.pAllocationInfo[i].pSystemMem = UlongToPtr( allocs32[i].pSystemMem );
+            desc.pAllocationInfo[i].pPrivateDriverData = UlongToPtr( allocs32[i].pPrivateDriverData );
+            desc.pAllocationInfo[i].PrivateDriverDataSize = allocs32[i].PrivateDriverDataSize;
+            desc.pAllocationInfo[i].VidPnSourceId = allocs32[i].VidPnSourceId;
+            desc.pAllocationInfo[i].Flags.Value = allocs32[i].Flags.Value;
         }
     }
     desc.Flags = desc32->Flags;
-    desc.hPrivateRuntimeResourceHandle = desc32->hPrivateRuntimeResourceHandle;
+    desc.hPrivateRuntimeResourceHandle = UlongToHandle( desc32->hPrivateRuntimeResourceHandle );
 
     status = NtGdiDdDDICreateAllocation( &desc );
     desc32->hResource = desc.hResource;
     desc32->hGlobalShare = desc.hGlobalShare;
     for (i = 0; desc32->pAllocationInfo && i < desc32->NumAllocations; i++)
-        allocs32->hAllocation = desc.pAllocationInfo[i].hAllocation;
+        allocs32[i].hAllocation = desc.pAllocationInfo[i].hAllocation;
     return status;
 }
 
@@ -630,7 +630,7 @@ NTSTATUS WINAPI wow64_NtGdiDdDDICreateAllocation2( UINT *args )
         UINT NumAllocations;
         ULONG pAllocationInfo2;
         D3DKMT_CREATEALLOCATIONFLAGS Flags;
-        HANDLE hPrivateRuntimeResourceHandle;
+        ULONG hPrivateRuntimeResourceHandle;
     } *desc32 = get_ptr( &args );
     D3DKMT_CREATESTANDARDALLOCATION standard;
     D3DKMT_CREATEALLOCATION desc;
@@ -662,30 +662,30 @@ NTSTATUS WINAPI wow64_NtGdiDdDDICreateAllocation2( UINT *args )
     desc.pAllocationInfo2 = NULL;
     if (desc32->pAllocationInfo2 && desc32->NumAllocations)
     {
-        if (!(desc.pAllocationInfo2 = Wow64AllocateTemp( desc32->NumAllocations + sizeof(*desc.pAllocationInfo2) )))
+        if (!(desc.pAllocationInfo2 = Wow64AllocateTemp( desc32->NumAllocations * sizeof(*desc.pAllocationInfo2) )))
             return STATUS_NO_MEMORY;
 
         for (i = 0; i < desc32->NumAllocations; i++)
         {
-            desc.pAllocationInfo2[i].hAllocation = allocs32->hAllocation;
-            desc.pAllocationInfo2[i].pSystemMem = UlongToPtr( allocs32->pSystemMem );
-            desc.pAllocationInfo2[i].pPrivateDriverData = UlongToPtr( allocs32->pPrivateDriverData );
-            desc.pAllocationInfo2[i].PrivateDriverDataSize = allocs32->PrivateDriverDataSize;
-            desc.pAllocationInfo2[i].VidPnSourceId = allocs32->VidPnSourceId;
-            desc.pAllocationInfo2[i].Flags.Value = allocs32->Flags.Value;
-            desc.pAllocationInfo2[i].Priority = allocs32->Priority;
+            desc.pAllocationInfo2[i].hAllocation = allocs32[i].hAllocation;
+            desc.pAllocationInfo2[i].pSystemMem = UlongToPtr( allocs32[i].pSystemMem );
+            desc.pAllocationInfo2[i].pPrivateDriverData = UlongToPtr( allocs32[i].pPrivateDriverData );
+            desc.pAllocationInfo2[i].PrivateDriverDataSize = allocs32[i].PrivateDriverDataSize;
+            desc.pAllocationInfo2[i].VidPnSourceId = allocs32[i].VidPnSourceId;
+            desc.pAllocationInfo2[i].Flags.Value = allocs32[i].Flags.Value;
+            desc.pAllocationInfo2[i].Priority = allocs32[i].Priority;
         }
     }
     desc.Flags = desc32->Flags;
-    desc.hPrivateRuntimeResourceHandle = desc32->hPrivateRuntimeResourceHandle;
+    desc.hPrivateRuntimeResourceHandle = UlongToHandle( desc32->hPrivateRuntimeResourceHandle );
 
     status = NtGdiDdDDICreateAllocation( &desc );
     desc32->hResource = desc.hResource;
     desc32->hGlobalShare = desc.hGlobalShare;
     for (i = 0; desc32->pAllocationInfo2 && i < desc32->NumAllocations; i++)
     {
-        allocs32->hAllocation = desc.pAllocationInfo2[i].hAllocation;
-        allocs32->GpuVirtualAddress = desc.pAllocationInfo2[i].GpuVirtualAddress;
+        allocs32[i].hAllocation = desc.pAllocationInfo2[i].hAllocation;
+        allocs32[i].GpuVirtualAddress = desc.pAllocationInfo2[i].GpuVirtualAddress;
     }
     return status;
 }

@@ -1233,11 +1233,16 @@ NTSTATUS WINAPI D3DKMTWaitForSynchronizationObject2( const void *desc )
         UINT hContext;
         UINT ObjectCount;
         const UINT *ObjectHandleArray;
-        const UINT64 *MonitoredFenceValueArray;
+        union {
+            const UINT64 *MonitoredFenceValueArray;
+            UINT64 FenceValue;
+            UINT64 Reserved[8];
+        };
     } w;
     UINT cnt, i;
     UINT64 vals[32];
     if (!d) return STATUS_INVALID_PARAMETER;
+    memset( &w, 0, sizeof(w) );
     cnt = d->ObjectCount <= 32 ? d->ObjectCount : 32;
     for (i = 0; i < cnt; i++) vals[i] = d->FenceValue;
     w.hContext = d->hContext;
