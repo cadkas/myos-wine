@@ -1707,7 +1707,188 @@ typedef struct
     BOOL hidden;
     BOOL run_only_if_idle;
     BOOL wake_to_run;
+    IIdleSettings *idle;      /* MyOS: created at the first get_IdleSettings */
 } TaskSettings;
+
+/* MyOS: ITaskSettings::IdleSettings.  The object holds the four values with Windows' defaults
+ * (10 minutes idle, wait an hour, stop when the idle time ends, no restart); a task's settings
+ * keep one and hand it out.  The values are not written into the task's XML and nothing acts on
+ * them - Wine's scheduler has no idle condition.  The E_NOTIMPL made programs that read every
+ * settings object while they build a task give up on the whole registration (the Chromium
+ * updater inside Dropbox's installer: "Can't get 'IdleSettings'", install rolled back). */
+typedef struct
+{
+    IIdleSettings IIdleSettings_iface;
+    LONG ref;
+    WCHAR *duration;
+    WCHAR *wait_timeout;
+    BOOL stop_on_idle_end;
+    BOOL restart_on_idle;
+} IdleSettings;
+
+static inline IdleSettings *impl_from_IIdleSettings(IIdleSettings *iface)
+{
+    return CONTAINING_RECORD(iface, IdleSettings, IIdleSettings_iface);
+}
+
+static ULONG WINAPI IdleSettings_AddRef(IIdleSettings *iface)
+{
+    return InterlockedIncrement(&impl_from_IIdleSettings(iface)->ref);
+}
+
+static ULONG WINAPI IdleSettings_Release(IIdleSettings *iface)
+{
+    IdleSettings *idle = impl_from_IIdleSettings(iface);
+    LONG ref = InterlockedDecrement(&idle->ref);
+
+    if (!ref)
+    {
+        free(idle->duration);
+        free(idle->wait_timeout);
+        free(idle);
+    }
+    return ref;
+}
+
+static HRESULT WINAPI IdleSettings_QueryInterface(IIdleSettings *iface, REFIID riid, void **obj)
+{
+    if (!riid || !obj) return E_INVALIDARG;
+
+    if (IsEqualGUID(riid, &IID_IIdleSettings) ||
+        IsEqualGUID(riid, &IID_IDispatch) ||
+        IsEqualGUID(riid, &IID_IUnknown))
+    {
+        IIdleSettings_AddRef(iface);
+        *obj = iface;
+        return S_OK;
+    }
+    *obj = NULL;
+    return E_NOINTERFACE;
+}
+
+static HRESULT WINAPI IdleSettings_GetTypeInfoCount(IIdleSettings *iface, UINT *count)
+{
+    FIXME("%p,%p: stub\n", iface, count);
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI IdleSettings_GetTypeInfo(IIdleSettings *iface, UINT index, LCID lcid, ITypeInfo **info)
+{
+    FIXME("%p,%u,%lu,%p: stub\n", iface, index, lcid, info);
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI IdleSettings_GetIDsOfNames(IIdleSettings *iface, REFIID riid, LPOLESTR *names,
+                                                 UINT count, LCID lcid, DISPID *dispid)
+{
+    FIXME("%p,%s,%p,%u,%lu,%p: stub\n", iface, debugstr_guid(riid), names, count, lcid, dispid);
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI IdleSettings_Invoke(IIdleSettings *iface, DISPID dispid, REFIID riid, LCID lcid, WORD flags,
+                                          DISPPARAMS *params, VARIANT *result, EXCEPINFO *excepinfo, UINT *argerr)
+{
+    FIXME("%p,%ld,%s,%04lx,%04x,%p,%p,%p,%p: stub\n", iface, dispid, debugstr_guid(riid), lcid, flags,
+          params, result, excepinfo, argerr);
+    return E_NOTIMPL;
+}
+
+static HRESULT idle_get_string(const WCHAR *value, BSTR *out)
+{
+    if (!out) return E_POINTER;
+    if (!value) { *out = NULL; return S_OK; }
+    return (*out = SysAllocString(value)) ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT idle_put_string(WCHAR **value, const WCHAR *in)
+{
+    WCHAR *str = NULL;
+
+    if (in && !(str = wcsdup(in))) return E_OUTOFMEMORY;
+    free(*value);
+    *value = str;
+    return S_OK;
+}
+
+static HRESULT WINAPI IdleSettings_get_IdleDuration(IIdleSettings *iface, BSTR *delay)
+{
+    return idle_get_string(impl_from_IIdleSettings(iface)->duration, delay);
+}
+
+static HRESULT WINAPI IdleSettings_put_IdleDuration(IIdleSettings *iface, BSTR delay)
+{
+    return idle_put_string(&impl_from_IIdleSettings(iface)->duration, delay);
+}
+
+static HRESULT WINAPI IdleSettings_get_WaitTimeout(IIdleSettings *iface, BSTR *timeout)
+{
+    return idle_get_string(impl_from_IIdleSettings(iface)->wait_timeout, timeout);
+}
+
+static HRESULT WINAPI IdleSettings_put_WaitTimeout(IIdleSettings *iface, BSTR timeout)
+{
+    return idle_put_string(&impl_from_IIdleSettings(iface)->wait_timeout, timeout);
+}
+
+static HRESULT WINAPI IdleSettings_get_StopOnIdleEnd(IIdleSettings *iface, VARIANT_BOOL *stop)
+{
+    if (!stop) return E_POINTER;
+    *stop = impl_from_IIdleSettings(iface)->stop_on_idle_end ? VARIANT_TRUE : VARIANT_FALSE;
+    return S_OK;
+}
+
+static HRESULT WINAPI IdleSettings_put_StopOnIdleEnd(IIdleSettings *iface, VARIANT_BOOL stop)
+{
+    impl_from_IIdleSettings(iface)->stop_on_idle_end = stop != VARIANT_FALSE;
+    return S_OK;
+}
+
+static HRESULT WINAPI IdleSettings_get_RestartOnIdle(IIdleSettings *iface, VARIANT_BOOL *restart)
+{
+    if (!restart) return E_POINTER;
+    *restart = impl_from_IIdleSettings(iface)->restart_on_idle ? VARIANT_TRUE : VARIANT_FALSE;
+    return S_OK;
+}
+
+static HRESULT WINAPI IdleSettings_put_RestartOnIdle(IIdleSettings *iface, VARIANT_BOOL restart)
+{
+    impl_from_IIdleSettings(iface)->restart_on_idle = restart != VARIANT_FALSE;
+    return S_OK;
+}
+
+static const IIdleSettingsVtbl IdleSettings_vtbl =
+{
+    IdleSettings_QueryInterface,
+    IdleSettings_AddRef,
+    IdleSettings_Release,
+    IdleSettings_GetTypeInfoCount,
+    IdleSettings_GetTypeInfo,
+    IdleSettings_GetIDsOfNames,
+    IdleSettings_Invoke,
+    IdleSettings_get_IdleDuration,
+    IdleSettings_put_IdleDuration,
+    IdleSettings_get_WaitTimeout,
+    IdleSettings_put_WaitTimeout,
+    IdleSettings_get_StopOnIdleEnd,
+    IdleSettings_put_StopOnIdleEnd,
+    IdleSettings_get_RestartOnIdle,
+    IdleSettings_put_RestartOnIdle
+};
+
+static IIdleSettings *IdleSettings_create(void)
+{
+    IdleSettings *idle = calloc(1, sizeof(*idle));
+
+    if (!idle) return NULL;
+    idle->IIdleSettings_iface.lpVtbl = &IdleSettings_vtbl;
+    idle->ref = 1;
+    idle->duration = wcsdup(L"PT10M");
+    idle->wait_timeout = wcsdup(L"PT1H");
+    idle->stop_on_idle_end = TRUE;
+    idle->restart_on_idle = FALSE;
+    return &idle->IIdleSettings_iface;
+}
+
 
 static inline TaskSettings *impl_from_ITaskSettings(ITaskSettings *iface)
 {
@@ -1731,6 +1912,7 @@ static ULONG WINAPI TaskSettings_Release(ITaskSettings *iface)
         free(taskset->restart_interval);
         free(taskset->execution_time_limit);
         free(taskset->delete_expired_task_after);
+        if (taskset->idle) IIdleSettings_Release(taskset->idle);
         free(taskset);
     }
 
@@ -2182,14 +2364,27 @@ static HRESULT WINAPI TaskSettings_put_Hidden(ITaskSettings *iface, VARIANT_BOOL
 
 static HRESULT WINAPI TaskSettings_get_IdleSettings(ITaskSettings *iface, IIdleSettings **settings)
 {
-    FIXME("%p,%p: stub\n", iface, settings);
-    return E_NOTIMPL;
+    TaskSettings *taskset = impl_from_ITaskSettings(iface);
+
+    TRACE("%p,%p\n", iface, settings);
+
+    if (!settings) return E_POINTER;
+    if (!taskset->idle && !(taskset->idle = IdleSettings_create())) return E_OUTOFMEMORY;
+    IIdleSettings_AddRef(taskset->idle);
+    *settings = taskset->idle;
+    return S_OK;
 }
 
 static HRESULT WINAPI TaskSettings_put_IdleSettings(ITaskSettings *iface, IIdleSettings *settings)
 {
-    FIXME("%p,%p: stub\n", iface, settings);
-    return E_NOTIMPL;
+    TaskSettings *taskset = impl_from_ITaskSettings(iface);
+
+    TRACE("%p,%p\n", iface, settings);
+
+    if (settings) IIdleSettings_AddRef(settings);
+    if (taskset->idle) IIdleSettings_Release(taskset->idle);
+    taskset->idle = settings;
+    return S_OK;
 }
 
 static HRESULT WINAPI TaskSettings_get_RunOnlyIfIdle(ITaskSettings *iface, VARIANT_BOOL *run)
@@ -2330,6 +2525,7 @@ static HRESULT TaskSettings_create(ITaskSettings **obj)
     taskset->hidden = FALSE;
     taskset->run_only_if_idle = FALSE;
     taskset->wake_to_run = FALSE;
+    taskset->idle = NULL;
 
     *obj = &taskset->ITaskSettings_iface;
 
@@ -3664,7 +3860,7 @@ static HRESULT write_settings(IStream *stream, ITaskSettings *settings)
     }
     if (SUCCEEDED(hr = TaskSettings_get_IdleSettings(settings, &idle_settings)))
     {
-        FIXME("IdleSettings not handled.\n");
+        /* MyOS: not written into the XML (see IdleSettings above) */
         IIdleSettings_Release(idle_settings);
     }
     if (SUCCEEDED(hr = TaskSettings_get_NetworkSettings(settings, &network_settings)))
