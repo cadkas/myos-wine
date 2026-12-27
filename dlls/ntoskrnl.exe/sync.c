@@ -613,7 +613,32 @@ BOOLEAN WINAPI KeCancelTimer( KTIMER *timer )
  */
 NTSTATUS WINAPI KeDelayExecutionThread( KPROCESSOR_MODE mode, BOOLEAN alertable, LARGE_INTEGER *timeout )
 {
+    /* MyOS (0185): short waits one after the other */
+    static struct { DWORD tid; ULONG count; ULONGLONG last; } waits[64];
+
     TRACE("mode %d, alertable %u, timeout %p.\n", mode, alertable, timeout);
+    if (timeout && timeout->QuadPart < 0 && timeout->QuadPart > -156250)
+    {
+        DWORD tid = GetCurrentThreadId();
+        ULONGLONG now = GetTickCount64();
+        LARGE_INTEGER tick;
+        NTSTATUS status;
+        unsigned int i = tid % ARRAY_SIZE(waits);
+
+        if (waits[i].tid != tid || now - waits[i].last > 100)
+        {
+            waits[i].tid = tid;
+            waits[i].count = 0;
+        }
+        waits[i].last = now;
+        if (++waits[i].count > 1000)
+        {
+            tick.QuadPart = -156250;
+            status = NtDelayExecution( alertable, &tick );
+            waits[i].last = GetTickCount64();
+            return status;
+        }
+    }
     return NtDelayExecution( alertable, timeout );
 }
 
