@@ -1764,8 +1764,18 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetCompressedFileSizeW( LPCWSTR name, LPDWORD siz
     RtlFreeUnicodeString( &nt_name );
     if (!set_ntstatus( status )) return INVALID_FILE_SIZE;
 
-    /* we don't support compressed files, simply return the file size */
-    ret = GetFileSize( handle, size_high );
+    {
+        /* MyOS: files with holes (sparse files) take less room than their size says */
+        struct { LARGE_INTEGER size; USHORT format; UCHAR unit, chunk, cluster, reserved[3]; } info;
+
+        if (!NtQueryInformationFile( handle, &io, &info, sizeof(info), FileCompressionInformation ))
+        {
+            if (size_high) *size_high = info.size.u.HighPart;
+            ret = info.size.u.LowPart;
+            if (ret == INVALID_FILE_SIZE) SetLastError( 0 );
+        }
+        else ret = GetFileSize( handle, size_high );
+    }
     NtClose( handle );
     return ret;
 }
