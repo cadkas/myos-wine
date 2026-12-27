@@ -3138,11 +3138,15 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
 
         SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE);
     }
-    if (SecurityInfo & SACL_SECURITY_INFORMATION)
+    if (SecurityInfo & (SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION))
         SetSecurityDescriptorSacl(&sd, TRUE, pSacl, FALSE);
 
     switch (ObjectType)
     {
+    case SE_WINDOW_OBJECT:
+        if (!SetUserObjectSecurity(handle, &SecurityInfo, &sd))
+            return GetLastError();
+        return ERROR_SUCCESS;
     case SE_FILE_OBJECT:
     case SE_KERNEL_OBJECT:
     case SE_WMIGUID_OBJECT:
