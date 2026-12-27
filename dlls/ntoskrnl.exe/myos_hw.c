@@ -358,3 +358,375 @@ BOOLEAN WINAPI KeSynchronizeExecution( void *object, void *routine, void *contex
     LeaveCriticalSection( &intr->cs );
     return ret;
 }
+
+/* ---- IoConnectInterruptEx ---- */
+
+/* bus, device, function of the PCI device at the bottom of a device stack: asked from its bus
+ * driver (capabilities: Address = device << 16 | function; bus information: the bus number) */
+extern DEVICE_OBJECT * WINAPI IoGetAttachedDevice( DEVICE_OBJECT *device );
+
+static BOOL pdo_location( DEVICE_OBJECT *pdo, struct drv_req *r )
+{
+    DEVICE_CAPABILITIES caps;
+    IO_STACK_LOCATION *sp;
+    IO_STATUS_BLOCK io;
+    KEVENT event;
+    IRP *irp;
+
+    if (!pdo) return FALSE;
+    memset( &caps, 0, sizeof(caps) );
+    caps.Size = sizeof(caps); caps.Version = 1; caps.Address = ~0u; caps.UINumber = ~0u;
+    KeInitializeEvent( &event, NotificationEvent, FALSE );
+    if (!(irp = IoBuildSynchronousFsdRequest( IRP_MJ_PNP, pdo, NULL, 0, NULL, &event, &io ))) return FALSE;
+    sp = IoGetNextIrpStackLocation( irp );
+    sp->MinorFunction = IRP_MN_QUERY_CAPABILITIES;
+    sp->Parameters.DeviceCapabilities.Capabilities = &caps;
+    irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    if (IoCallDriver( pdo, irp ) == STATUS_PENDING) KeWaitForSingleObject( &event, Executive, KernelMode, FALSE, NULL );
+    if (io.Status || caps.Address == ~0u) return FALSE;
+    r->dev = (caps.Address >> 16) & 0x1f; r->fn = caps.Address & 7; r->bus = 0;
+
+    KeInitializeEvent( &event, NotificationEvent, FALSE );
+    if ((irp = IoBuildSynchronousFsdRequest( IRP_MJ_PNP, pdo, NULL, 0, NULL, &event, &io )))
+    {
+        sp = IoGetNextIrpStackLocation( irp );
+        sp->MinorFunction = IRP_MN_QUERY_BUS_INFORMATION;
+        irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+        if (IoCallDriver( pdo, irp ) == STATUS_PENDING) KeWaitForSingleObject( &event, Executive, KernelMode, FALSE, NULL );
+        if (!io.Status && io.Information)
+        {
+            r->bus = ((struct { GUID type; ULONG legacy; ULONG number; } *)io.Information)->number;   /* PNP_BUS_INFORMATION */
+            ExFreePool( (void *)io.Information );
+        }
+    }
+    return TRUE;
+}
+
+typedef BOOLEAN (WINAPI *message_routine)( void *interrupt, void *context, ULONG message );
+
+struct interrupt_ex
+{
+    struct interrupt base;          /* must be first: KeSynchronizeExecution, IoDisconnectInterrupt */
+    message_routine  msg_routine;
+    void            *msg_context;
+    struct                          /* IO_INTERRUPT_MESSAGE_INFO with one entry */
+    {
+        KIRQL  UnifiedIrql;
+        ULONG  MessageCount;
+        struct
+        {
+            PHYSICAL_ADDRESS MessageAddress;
+            KAFFINITY        TargetProcessorSet;
+            void            *InterruptObject;
+            ULONG            MessageData;
+            ULONG            Vector;
+            KIRQL            Irql;
+            ULONG            Mode;
+            ULONG            Polarity;
+        } MessageInfo[1];
+    } table;
+};
+
+static BOOLEAN WINAPI message_thunk( void *interrupt, void *context )
+{
+    struct interrupt_ex *ex = context;
+    return ex->msg_routine( interrupt, ex->msg_context, 0 );
+}
+
+static NTSTATUS connect_device_interrupt( DEVICE_OBJECT *pdo, struct interrupt_ex **ret, void *routine, void *context )
+{
+    struct interrupt_ex *ex;
+    struct drv_req r = { 0 };
+
+    if (!pdo_location( IoGetAttachedDevice( pdo ), &r )) return STATUS_INVALID_DEVICE_REQUEST;
+    if (drv_call( DRV_IRQ_ATTACH, &r )) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (!(ex = calloc( 1, sizeof(*ex) ))) { drv_call( DRV_IRQ_DETACH, &r ); return STATUS_NO_MEMORY; }
+    ex->base.id = r.value; ex->base.routine = routine; ex->base.context = context;
+    InitializeCriticalSection( &ex->base.cs );
+    *ret = ex;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS start_interrupt( struct interrupt_ex *ex )
+{
+    struct drv_req r = { 0 };
+
+    if ((ex->base.thread = CreateThread( NULL, 0, interrupt_thread, &ex->base, 0, NULL ))) return STATUS_SUCCESS;
+    r.value = ex->base.id;
+    drv_call( DRV_IRQ_DETACH, &r );
+    DeleteCriticalSection( &ex->base.cs );
+    free( ex );
+    return STATUS_INSUFFICIENT_RESOURCES;
+}
+
+/* IO_CONNECT_INTERRUPT_PARAMETERS, the three forms drivers use */
+struct connect_params
+{
+    ULONG Version;
+    union
+    {
+        struct
+        {
+            DEVICE_OBJECT *PhysicalDeviceObject; void **InterruptObject; void *ServiceRoutine; void *ServiceContext;
+            KSPIN_LOCK *SpinLock; KIRQL SynchronizeIrql; BOOLEAN FloatingSave; BOOLEAN ShareVector; ULONG Vector;
+            KIRQL Irql; ULONG InterruptMode; KAFFINITY ProcessorEnableMask; USHORT Group;
+        } FullySpecified;
+        struct
+        {
+            DEVICE_OBJECT *PhysicalDeviceObject; void **InterruptObject; void *ServiceRoutine; void *ServiceContext;
+            KSPIN_LOCK *SpinLock; KIRQL SynchronizeIrql; BOOLEAN FloatingSave;
+        } LineBased;
+        struct
+        {
+            DEVICE_OBJECT *PhysicalDeviceObject; void **ConnectionContext; void *MessageServiceRoutine; void *ServiceContext;
+            KSPIN_LOCK *SpinLock; KIRQL SynchronizeIrql; BOOLEAN FloatingSave; void *FallBackServiceRoutine;
+        } MessageBased;
+    };
+};
+
+/***********************************************************************
+ *           IoConnectInterruptEx   (NTOSKRNL.EXE.@)
+ */
+NTSTATUS WINAPI IoConnectInterruptEx( struct connect_params *params )
+{
+    struct interrupt_ex *ex;
+    NTSTATUS status;
+
+    if (!params) return STATUS_INVALID_PARAMETER;
+    TRACE( "version %lu\n", params->Version );
+    switch (params->Version)
+    {
+    case 1: /* CONNECT_FULLY_SPECIFIED */
+    case 4: /* CONNECT_FULLY_SPECIFIED_GROUP */
+        if (params->FullySpecified.Vector >= 0x100)
+            return IoConnectInterrupt( params->FullySpecified.InterruptObject, params->FullySpecified.ServiceRoutine,
+                                       params->FullySpecified.ServiceContext, params->FullySpecified.SpinLock,
+                                       params->FullySpecified.Vector, params->FullySpecified.Irql,
+                                       params->FullySpecified.SynchronizeIrql, params->FullySpecified.InterruptMode,
+                                       params->FullySpecified.ShareVector, params->FullySpecified.ProcessorEnableMask,
+                                       params->FullySpecified.FloatingSave );
+        /* fall through: no vector from a translated resource - the device decides */
+    case 2: /* CONNECT_LINE_BASED */
+        if (!params->LineBased.InterruptObject || !params->LineBased.ServiceRoutine) return STATUS_INVALID_PARAMETER;
+        *params->LineBased.InterruptObject = NULL;
+        if ((status = connect_device_interrupt( params->LineBased.PhysicalDeviceObject, &ex,
+                                                params->LineBased.ServiceRoutine, params->LineBased.ServiceContext )))
+            return status;
+        if ((status = start_interrupt( ex ))) return status;
+        *params->LineBased.InterruptObject = ex;
+        return STATUS_SUCCESS;
+    case 3: /* CONNECT_MESSAGE_BASED */
+    case 5: /* CONNECT_MESSAGE_BASED_PASSIVE */
+        if (!params->MessageBased.ConnectionContext) return STATUS_INVALID_PARAMETER;
+        *params->MessageBased.ConnectionContext = NULL;
+        if (!params->MessageBased.MessageServiceRoutine)
+        {
+            if (!params->MessageBased.FallBackServiceRoutine) return STATUS_INVALID_PARAMETER;
+            if ((status = connect_device_interrupt( params->MessageBased.PhysicalDeviceObject, &ex,
+                                                    params->MessageBased.FallBackServiceRoutine, params->MessageBased.ServiceContext )))
+                return status;
+            if ((status = start_interrupt( ex ))) return status;
+            params->Version = 2;                         /* connected the line-based way */
+            *params->MessageBased.ConnectionContext = ex;
+            return STATUS_SUCCESS;
+        }
+        if ((status = connect_device_interrupt( params->MessageBased.PhysicalDeviceObject, &ex, message_thunk, NULL )))
+            return status;
+        ex->base.context = ex;
+        ex->msg_routine = params->MessageBased.MessageServiceRoutine;
+        ex->msg_context = params->MessageBased.ServiceContext;
+        ex->table.UnifiedIrql = 5; ex->table.MessageCount = 1;
+        ex->table.MessageInfo[0].TargetProcessorSet = 1; ex->table.MessageInfo[0].InterruptObject = ex;
+        ex->table.MessageInfo[0].Irql = 5; ex->table.MessageInfo[0].Mode = 1 /* Latched */;
+        if ((status = start_interrupt( ex ))) return status;
+        *params->MessageBased.ConnectionContext = &ex->table;
+        return STATUS_SUCCESS;
+    }
+    return STATUS_NOT_SUPPORTED;
+}
+
+/***********************************************************************
+ *           IoDisconnectInterruptEx   (NTOSKRNL.EXE.@)
+ */
+VOID WINAPI IoDisconnectInterruptEx( struct { ULONG Version; void *ConnectionContext; } *params )
+{
+    void *object;
+
+    if (!params || !(object = params->ConnectionContext)) return;
+    if (params->Version == 3 || params->Version == 5)        /* the message table lies inside the interrupt object */
+        object = CONTAINING_RECORD( object, struct interrupt_ex, table );
+    IoDisconnectInterrupt( object );
+}
+
+/* ---- DMA adapters ----
+ * A driver's DMA goes through a bounce buffer: contiguous memory below 4 GB from the kernel whose
+ * physical address the device gets.  The driver's own buffer is ordinary process memory (not pinned,
+ * no known physical address); its bytes are copied in before a transfer to the device and out after
+ * a transfer from it.  Common buffers are that memory directly. */
+
+struct dma_adapter;
+struct sg_element { PHYSICAL_ADDRESS Address; ULONG Length; ULONG_PTR Reserved; };
+struct sg_list { ULONG NumberOfElements; ULONG_PTR Reserved; struct sg_element Elements[1]; };
+struct bounce { void *va; unsigned __int64 phys; void *user; ULONG length; struct sg_list sg; };
+
+typedef void (WINAPI *list_control)( DEVICE_OBJECT *device, IRP *irp, struct sg_list *sg, void *context );
+typedef ULONG (WINAPI *driver_control)( DEVICE_OBJECT *device, IRP *irp, void *map_base, void *context );
+
+struct dma_operations
+{
+    ULONG Size;
+    void   (WINAPI *PutDmaAdapter)( struct dma_adapter * );
+    void * (WINAPI *AllocateCommonBuffer)( struct dma_adapter *, ULONG, PHYSICAL_ADDRESS *, BOOLEAN );
+    void   (WINAPI *FreeCommonBuffer)( struct dma_adapter *, ULONG, PHYSICAL_ADDRESS, void *, BOOLEAN );
+    NTSTATUS (WINAPI *AllocateAdapterChannel)( struct dma_adapter *, DEVICE_OBJECT *, ULONG, driver_control, void * );
+    BOOLEAN (WINAPI *FlushAdapterBuffers)( struct dma_adapter *, MDL *, void *, void *, ULONG, BOOLEAN );
+    void   (WINAPI *FreeAdapterChannel)( struct dma_adapter * );
+    void   (WINAPI *FreeMapRegisters)( struct dma_adapter *, void *, ULONG );
+    PHYSICAL_ADDRESS (WINAPI *MapTransfer)( struct dma_adapter *, MDL *, void *, void *, ULONG *, BOOLEAN );
+    ULONG  (WINAPI *GetDmaAlignment)( struct dma_adapter * );
+    ULONG  (WINAPI *ReadDmaCounter)( struct dma_adapter * );
+    NTSTATUS (WINAPI *GetScatterGatherList)( struct dma_adapter *, DEVICE_OBJECT *, MDL *, void *, ULONG, list_control, void *, BOOLEAN );
+    void   (WINAPI *PutScatterGatherList)( struct dma_adapter *, struct sg_list *, BOOLEAN );
+    NTSTATUS (WINAPI *CalculateScatterGatherList)( struct dma_adapter *, MDL *, void *, ULONG, ULONG *, ULONG * );
+    NTSTATUS (WINAPI *BuildScatterGatherList)( struct dma_adapter *, DEVICE_OBJECT *, MDL *, void *, ULONG, list_control, void *, BOOLEAN, void *, ULONG );
+    NTSTATUS (WINAPI *BuildMdlFromScatterGatherList)( struct dma_adapter *, struct sg_list *, MDL *, MDL ** );
+};
+struct dma_adapter { USHORT Version; USHORT Size; struct dma_operations *DmaOperations; };
+
+static struct bounce *bounce_alloc( void *user, ULONG length, BOOLEAN to_device )
+{
+    struct bounce *b;
+
+    if (!length || !(b = calloc( 1, sizeof(*b) ))) return NULL;
+    if (!(b->va = alloc_contiguous( length ))) { free( b ); return NULL; }
+    b->phys = MmGetPhysicalAddress( b->va ).QuadPart;
+    b->user = user; b->length = length;
+    if (to_device && user) memcpy( b->va, user, length );
+    b->sg.NumberOfElements = 1;
+    b->sg.Elements[0].Address.QuadPart = b->phys;
+    b->sg.Elements[0].Length = length;
+    return b;
+}
+
+static void bounce_free( struct bounce *b, BOOLEAN to_device )
+{
+    if (!to_device && b->user) memcpy( b->user, b->va, b->length );      /* what the device wrote */
+    MmFreeContiguousMemory( b->va );
+    free( b );
+}
+
+static void WINAPI dma_put_adapter( struct dma_adapter *adapter ) { free( adapter ); }
+
+static void * WINAPI dma_alloc_common( struct dma_adapter *adapter, ULONG length, PHYSICAL_ADDRESS *logical, BOOLEAN cache )
+{
+    void *va = alloc_contiguous( length );
+
+    if (va && logical) *logical = MmGetPhysicalAddress( va );
+    return va;
+}
+
+static void WINAPI dma_free_common( struct dma_adapter *adapter, ULONG length, PHYSICAL_ADDRESS logical, void *va, BOOLEAN cache )
+{
+    MmFreeContiguousMemory( va );
+}
+
+static NTSTATUS WINAPI dma_get_sg( struct dma_adapter *adapter, DEVICE_OBJECT *device, MDL *mdl, void *va, ULONG length,
+                                   list_control routine, void *context, BOOLEAN to_device )
+{
+    struct bounce *b;
+
+    if (!routine) return STATUS_INVALID_PARAMETER;
+    if (!(b = bounce_alloc( va, length, to_device ))) return STATUS_INSUFFICIENT_RESOURCES;
+    routine( device, device ? device->CurrentIrp : NULL, &b->sg, context );
+    return STATUS_SUCCESS;
+}
+
+static void WINAPI dma_put_sg( struct dma_adapter *adapter, struct sg_list *sg, BOOLEAN to_device )
+{
+    if (sg) bounce_free( CONTAINING_RECORD( sg, struct bounce, sg ), to_device );
+}
+
+static NTSTATUS WINAPI dma_calc_sg( struct dma_adapter *adapter, MDL *mdl, void *va, ULONG length, ULONG *size, ULONG *regs )
+{
+    if (size) *size = sizeof(struct sg_list);
+    if (regs) *regs = (length + 0xfff) >> 12;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS WINAPI dma_build_sg( struct dma_adapter *adapter, DEVICE_OBJECT *device, MDL *mdl, void *va, ULONG length,
+                                     list_control routine, void *context, BOOLEAN to_device, void *buffer, ULONG buffer_len )
+{
+    return dma_get_sg( adapter, device, mdl, va, length, routine, context, to_device );    /* the list lives with its bounce buffer */
+}
+
+static NTSTATUS WINAPI dma_alloc_channel( struct dma_adapter *adapter, DEVICE_OBJECT *device, ULONG regs, driver_control routine, void *context )
+{
+    struct bounce *b;
+
+    if (!routine) return STATUS_INVALID_PARAMETER;
+    if (!(b = calloc( 1, sizeof(*b) ))) return STATUS_INSUFFICIENT_RESOURCES;
+    if (routine( device, device ? device->CurrentIrp : NULL, b, context ) != 1 /* DeallocateObjectKeepRegisters */ && !b->va) free( b );
+    return STATUS_SUCCESS;
+}
+
+static PHYSICAL_ADDRESS WINAPI dma_map_transfer( struct dma_adapter *adapter, MDL *mdl, void *map_base, void *va, ULONG *length, BOOLEAN to_device )
+{
+    struct bounce *b = map_base;
+    PHYSICAL_ADDRESS ret;
+
+    ret.QuadPart = 0;
+    if (!b || !length || !*length) return ret;
+    if (b->va) MmFreeContiguousMemory( b->va );
+    if (!(b->va = alloc_contiguous( *length ))) return ret;
+    b->phys = MmGetPhysicalAddress( b->va ).QuadPart;
+    b->user = va; b->length = *length;
+    if (to_device && va) memcpy( b->va, va, *length );
+    ret.QuadPart = b->phys;
+    return ret;
+}
+
+static BOOLEAN WINAPI dma_flush( struct dma_adapter *adapter, MDL *mdl, void *map_base, void *va, ULONG length, BOOLEAN to_device )
+{
+    struct bounce *b = map_base;
+
+    if (b && b->va && !to_device && b->user) memcpy( b->user, b->va, min( length, b->length ) );
+    return TRUE;
+}
+
+static void WINAPI dma_free_regs( struct dma_adapter *adapter, void *map_base, ULONG regs )
+{
+    struct bounce *b = map_base;
+
+    if (!b) return;
+    if (b->va) MmFreeContiguousMemory( b->va );
+    free( b );
+}
+
+static void WINAPI dma_free_channel( struct dma_adapter *adapter ) { }
+static ULONG WINAPI dma_alignment( struct dma_adapter *adapter ) { return 1; }
+static ULONG WINAPI dma_counter( struct dma_adapter *adapter ) { return 0; }
+static NTSTATUS WINAPI dma_mdl_from_sg( struct dma_adapter *adapter, struct sg_list *sg, MDL *original, MDL **target )
+{
+    return STATUS_NOT_SUPPORTED;
+}
+
+static struct dma_operations dma_ops =
+{
+    sizeof(struct dma_operations), dma_put_adapter, dma_alloc_common, dma_free_common, dma_alloc_channel, dma_flush,
+    dma_free_channel, dma_free_regs, dma_map_transfer, dma_alignment, dma_counter, dma_get_sg, dma_put_sg,
+    dma_calc_sg, dma_build_sg, dma_mdl_from_sg
+};
+
+/***********************************************************************
+ *           IoGetDmaAdapter   (NTOSKRNL.EXE.@)
+ */
+void * WINAPI IoGetDmaAdapter( DEVICE_OBJECT *pdo, void *description, ULONG *map_registers )
+{
+    struct dma_adapter *adapter;
+
+    if (!(adapter = calloc( 1, sizeof(*adapter) ))) return NULL;
+    adapter->Version = 1; adapter->Size = sizeof(*adapter); adapter->DmaOperations = &dma_ops;
+    if (map_registers) *map_registers = 1024;            /* 4 MB per transfer: the kernel's DMA block limit */
+    TRACE( "adapter %p for %p\n", adapter, pdo );
+    return adapter;
+}

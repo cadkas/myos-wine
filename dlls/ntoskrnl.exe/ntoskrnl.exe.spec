@@ -358,6 +358,7 @@
 @ stub IoCheckQuotaBufferValidity
 @ stub IoCheckShareAccess
 @ stdcall IoCompleteRequest(ptr long)
+@ stdcall IoConnectInterruptEx(ptr)
 @ stdcall IoConnectInterrupt(ptr ptr ptr ptr long long long long long ptr long)
 @ stub IoCreateController
 @ stdcall IoCreateDevice(ptr long ptr long long long ptr)
@@ -387,6 +388,7 @@
 @ stub IoDeviceHandlerObjectType
 @ extern IoDeviceObjectType
 @ stdcall IoDisconnectInterrupt(ptr)
+@ stdcall IoDisconnectInterruptEx(ptr)
 @ extern IoDriverObjectType
 @ stub IoEnqueueIrp
 @ stub IoEnumerateDeviceObjectList
@@ -414,7 +416,7 @@
 @ stdcall IoGetDevicePropertyData(ptr ptr long long long ptr ptr ptr)
 @ stub IoGetDeviceToVerify
 @ stub IoGetDiskDeviceObject
-@ stub IoGetDmaAdapter
+@ stdcall IoGetDmaAdapter(ptr ptr ptr)
 @ stdcall IoGetDriverObjectExtension(ptr ptr)
 @ stub IoGetFileObjectGenericMapping
 @ stub IoGetInitialStack
