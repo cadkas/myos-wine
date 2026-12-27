@@ -196,7 +196,9 @@ static unsigned int get_glyph_bitmap_pitch(DWRITE_RENDERING_MODE1 rendering_mode
 static HRESULT dwrite_fontface_get_glyph_bitmap(struct dwrite_fontface *fontface, DWRITE_RENDERING_MODE1 rendering_mode,
         unsigned int *is_1bpp, struct dwrite_glyphbitmap *bitmap)
 {
-    struct cache_key key = { .size = bitmap->emsize, .glyph = bitmap->glyph, .mode = DWRITE_MEASURING_MODE_NATURAL };
+    /* a picture without smoothing has one bit a pixel: another entry than the smooth one */
+    struct cache_key key = { .size = bitmap->emsize, .glyph = bitmap->glyph,
+            .mode = rendering_mode == DWRITE_RENDERING_MODE1_ALIASED ? 0x100 : DWRITE_MEASURING_MODE_NATURAL };
     struct get_glyph_bitmap_params params;
     const RECT *bbox = &bitmap->bbox;
     unsigned int bitmap_size, _1bpp;
@@ -5186,7 +5188,7 @@ static UINT64 dwrite_fontface_get_font_object(struct dwrite_fontface *fontface)
 {
     struct create_font_object_params create_params;
     struct release_font_object_params release_params;
-    UINT64 font_object, size;
+    UINT64 font_object = 0, size;
     const void *data_ptr;
     void *data_context;
 
