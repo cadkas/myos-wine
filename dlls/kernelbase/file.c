@@ -62,6 +62,16 @@ typedef struct
 
 #define FIND_FIRST_MAGIC  0xc0ffee11
 
+/* MyOS: info structure for FindFirstStreamW handle */
+typedef struct
+{
+    DWORD magic;       /* where FIND_FIRST_INFO has it */
+    UINT  pos;         /* next FILE_STREAM_INFORMATION in data, ~0u: there is none */
+    BYTE  data[1];
+} FIND_STREAM_INFO;
+
+#define FIND_STREAM_MAGIC 0xc0ffee57
+
 static const UINT max_entry_size = offsetof( FILE_BOTH_DIRECTORY_INFORMATION, FileName[256] );
 
 const WCHAR windows_dir[] = L"C:\\windows";
@@ -1474,9 +1484,48 @@ HANDLE WINAPI FindFirstFileNameW( const WCHAR *file_name, DWORD flags, DWORD *le
  */
 HANDLE WINAPI FindFirstStreamW( const WCHAR *filename, STREAM_INFO_LEVELS level, void *data, DWORD flags )
 {
-    FIXME("(%s, %d, %p, %lx): stub!\n", debugstr_w(filename), level, data, flags);
-    SetLastError( ERROR_HANDLE_EOF );
-    return INVALID_HANDLE_VALUE;
+    FIND_STREAM_INFO *info = NULL;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+    HANDLE file;
+    UINT size;
+
+    if (level != FindStreamInfoStandard || !data || flags)
+    {
+        SetLastError( level != FindStreamInfoStandard ? ERROR_INVALID_LEVEL : ERROR_INVALID_PARAMETER );
+        return INVALID_HANDLE_VALUE;
+    }
+    file = CreateFileW( filename, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0 );
+    if (file == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+    for (size = 4096;; size *= 4)
+    {
+        if (!(info = HeapAlloc( GetProcessHeap(), 0, offsetof( FIND_STREAM_INFO, data[size] ))))
+        {
+            status = STATUS_NO_MEMORY;
+            break;
+        }
+        io.Information = 0;
+        status = NtQueryInformationFile( file, &io, info->data, size, FileStreamInformation );
+        if (status != STATUS_BUFFER_OVERFLOW && status != STATUS_INFO_LENGTH_MISMATCH) break;
+        HeapFree( GetProcessHeap(), 0, info );
+        info = NULL;
+        if (size >= 0x1000000) break;
+    }
+    CloseHandle( file );
+    if (status || !io.Information)       /* a folder without streams, a volume that keeps none */
+    {
+        HeapFree( GetProcessHeap(), 0, info );
+        if (status && status != STATUS_INVALID_INFO_CLASS && status != STATUS_NOT_IMPLEMENTED && status != STATUS_INVALID_PARAMETER)
+            SetLastError( RtlNtStatusToDosError( status ));
+        else
+            SetLastError( ERROR_HANDLE_EOF );
+        return INVALID_HANDLE_VALUE;
+    }
+    info->magic = FIND_STREAM_MAGIC;
+    info->pos = 0;
+    FindNextStreamW( info, data );
+    return info;
 }
 
 
@@ -1603,9 +1652,28 @@ BOOL WINAPI DECLSPEC_HOTPATCH FindNextFileW( HANDLE handle, WIN32_FIND_DATAW *da
  */
 BOOL WINAPI FindNextStreamW( HANDLE handle, void *data )
 {
-    FIXME( "(%p, %p): stub!\n", handle, data );
-    SetLastError( ERROR_HANDLE_EOF );
-    return FALSE;
+    FIND_STREAM_INFO *info = handle;
+    WIN32_FIND_STREAM_DATA *stream = data;
+    const FILE_STREAM_INFORMATION *entry;
+    UINT len;
+
+    if (!handle || handle == INVALID_HANDLE_VALUE || info->magic != FIND_STREAM_MAGIC)
+    {
+        SetLastError( ERROR_INVALID_HANDLE );
+        return FALSE;
+    }
+    if (info->pos == ~0u)
+    {
+        SetLastError( ERROR_HANDLE_EOF );
+        return FALSE;
+    }
+    entry = (const FILE_STREAM_INFORMATION *)(info->data + info->pos);
+    len = min( entry->StreamNameLength / sizeof(WCHAR), ARRAY_SIZE( stream->cStreamName ) - 1 );
+    stream->StreamSize = entry->StreamSize;
+    memcpy( stream->cStreamName, entry->StreamName, len * sizeof(WCHAR) );
+    stream->cStreamName[len] = 0;
+    info->pos = entry->NextEntryOffset ? info->pos + entry->NextEntryOffset : ~0u;
+    return TRUE;
 }
 
 
@@ -1640,6 +1708,11 @@ BOOL WINAPI DECLSPEC_HOTPATCH FindClose( HANDLE handle )
                 RtlDeleteCriticalSection( &info->cs );
                 HeapFree( GetProcessHeap(), 0, info );
             }
+        }
+        else if (info->magic == FIND_STREAM_MAGIC)
+        {
+            info->magic = 0;
+            HeapFree( GetProcessHeap(), 0, info );
         }
     }
     __EXCEPT_PAGE_FAULT
