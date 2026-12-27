@@ -42,6 +42,24 @@ static BOOLEAN is_api_contract_present( const HSTRING hname, unsigned int versio
     return FALSE;
 }
 
+/* MyOS (0159): a class is there when it can be made; what members it has nobody has written down here: "no", so that the
+ * program leaves them out.  E_NOTIMPL ended programs (C++/WinRT makes an exception of it). */
+static BOOLEAN is_class_registered( const HSTRING hname )
+{
+    static const WCHAR root[] = L"Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\";
+    const WCHAR *name = WindowsGetStringRawBuffer( hname, NULL );
+    WCHAR path[ARRAY_SIZE(root) + 256];
+    HKEY key;
+
+    if (!wcscmp( name, L"Windows.Foundation.Metadata.ApiInformation" ) || !wcscmp( name, L"Windows.Foundation.FoundationContract" )) return TRUE;
+    if (wcslen( name ) >= 256) return FALSE;
+    wcscpy( path, root );
+    wcscat( path, name );
+    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key )) return FALSE;
+    RegCloseKey( key );
+    return TRUE;
+}
+
 struct api_information_statics
 {
     IActivationFactory IActivationFactory_iface;
@@ -145,12 +163,13 @@ DEFINE_IINSPECTABLE(api_information_statics, IApiInformationStatics, struct api_
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsTypePresent(
         IApiInformationStatics *iface, HSTRING type_name, BOOLEAN *value)
 {
-    FIXME("iface %p, type_name %s, value %p stub!\n", iface, debugstr_hstring(type_name), value);
+    TRACE("iface %p, type_name %s, value %p.\n", iface, debugstr_hstring(type_name), value);
 
-    if (!type_name)
+    if (!type_name || !value)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = is_class_registered( type_name );
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresent(
@@ -159,7 +178,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresent(
     FIXME("iface %p, type_name %s, method_name %s, value %p stub!\n", iface,
             debugstr_hstring(type_name), debugstr_hstring(method_name), value);
 
-    if (!type_name)
+    if (!type_name || !value)
         return E_INVALIDARG;
 
     *value = FALSE;
@@ -174,10 +193,11 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresentWithArit
             iface, debugstr_hstring(type_name), debugstr_hstring(method_name),
             input_parameter_count, value);
 
-    if (!type_name)
+    if (!type_name || !value)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = FALSE;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsEventPresent(
@@ -186,10 +206,11 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsEventPresent(
     FIXME("iface %p, type_name %s, event_name %s, value %p stub!\n", iface,
             debugstr_hstring(type_name), debugstr_hstring(event_name), value);
 
-    if (!type_name)
+    if (!type_name || !value)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = FALSE;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsPropertyPresent(
@@ -198,10 +219,11 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsPropertyPresent(
     FIXME("iface %p, type_name %s, property_name %s, value %p stub!\n", iface,
             debugstr_hstring(type_name), debugstr_hstring(property_name), value);
 
-    if (!type_name)
+    if (!type_name || !value)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = FALSE;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsReadOnlyPropertyPresent(
@@ -211,10 +233,11 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsReadOnlyPropertyPrese
     FIXME("iface %p, type_name %s, property_name %s, value %p stub!\n", iface,
             debugstr_hstring(type_name), debugstr_hstring(property_name), value);
 
-    if (!type_name)
+    if (!type_name || !value)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = FALSE;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsWriteablePropertyPresent(
@@ -223,10 +246,11 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsWriteablePropertyPres
     FIXME("iface %p, type_name %s, property_name %s, value %p stub!\n", iface,
             debugstr_hstring(type_name), debugstr_hstring(property_name), value);
 
-    if (!type_name)
+    if (!type_name || !value)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = FALSE;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsEnumNamedValuePresent(
@@ -235,10 +259,11 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsEnumNamedValuePresent
     FIXME("iface %p, enum_type_name %s, value_name %s, value %p stub!\n", iface,
             debugstr_hstring(enum_type_name), debugstr_hstring(value_name), value);
 
-    if (!enum_type_name)
+    if (!enum_type_name || !value)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = FALSE;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsApiContractPresentByMajor(
@@ -261,10 +286,11 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsApiContractPresentByM
     FIXME("iface %p, contract_name %s, major_version %u, minor_version %u, value %p stub!\n", iface,
             debugstr_hstring(contract_name), major_version, minor_version, value);
 
-    if (!contract_name)
+    if (!contract_name || !value)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = is_api_contract_present( contract_name, minor_version ? major_version + 1 : major_version );
+    return S_OK;
 }
 
 static const struct IApiInformationStaticsVtbl api_information_statics_vtbl =
