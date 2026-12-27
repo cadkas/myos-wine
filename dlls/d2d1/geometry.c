@@ -258,6 +258,13 @@ struct d2d_cdt
     size_t free_edge;
 
     const D2D1_POINT_2F *vertices;
+
+    /* MyOS (0144): `vertices` are whole numbers of a grid over the figure, map[] = the vertex of every point of the
+     * filled figures in turn.  steps: of the segment being inserted; more than there are edges = it goes round. */
+    D2D1_POINT_2F *grid;
+    size_t *map;
+    size_t steps;
+    BOOL lost;
 };
 
 struct d2d_geometry_intersection
@@ -952,8 +959,20 @@ static void d2d_rect_get_bezier_segment_bounds(D2D_RECT_F *bounds, const D2D1_PO
     d2d_rect_get_bezier_bounds(bounds, &q[0], &q[1], &q[2]);
 }
 
+/* MyOS (0144): -0 and +0 are one place.  Two vertices there that differ only in the sign were taken for two (memcmp) by
+ * one part of the triangulation and for one (compare) by the other: Close() failed or never came back. */
+static void d2d_vertex_unsign_zero(D2D1_POINT_2F *vertex)
+{
+    if (vertex->x == 0.0f)
+        vertex->x = 0.0f;
+    if (vertex->y == 0.0f)
+        vertex->y = 0.0f;
+}
+
 static BOOL d2d_figure_insert_vertex(struct d2d_figure *figure, size_t idx, D2D1_POINT_2F vertex)
 {
+    d2d_vertex_unsign_zero(&vertex);
+
     if (!d2d_array_reserve((void **)&figure->vertices, &figure->vertices_size,
             figure->vertex_count + 1, sizeof(*figure->vertices)))
     {
@@ -982,6 +1001,8 @@ static BOOL d2d_figure_insert_vertex(struct d2d_figure *figure, size_t idx, D2D1
 static bool d2d_figure_add_vertex(struct d2d_figure *figure, D2D1_POINT_2F vertex)
 {
     size_t last = figure->vertex_count - 1;
+
+    d2d_vertex_unsign_zero(&vertex);
 
     if (figure->vertex_count && figure->vertex_types[last] == D2D_VERTEX_TYPE_LINE
             && !memcmp(&figure->vertices[last], &vertex, sizeof(vertex)))
@@ -2163,20 +2184,20 @@ static BOOL d2d_path_geometry_add_fill_face(struct d2d_geometry *geometry, const
     tmp = *base_edge;
     cdt->edges[tmp.idx].flags |= D2D_CDT_EDGE_FLAG_VISITED(tmp.r);
     face->v[0] = d2d_cdt_edge_origin(cdt, &tmp);
-    probe.x = cdt->vertices[d2d_cdt_edge_origin(cdt, &tmp)].x * 0.25f;
-    probe.y = cdt->vertices[d2d_cdt_edge_origin(cdt, &tmp)].y * 0.25f;
+    probe.x = geometry->fill.vertices[d2d_cdt_edge_origin(cdt, &tmp)].x * 0.25f;
+    probe.y = geometry->fill.vertices[d2d_cdt_edge_origin(cdt, &tmp)].y * 0.25f;
 
     d2d_cdt_edge_next_left(cdt, &tmp, &tmp);
     cdt->edges[tmp.idx].flags |= D2D_CDT_EDGE_FLAG_VISITED(tmp.r);
     face->v[1] = d2d_cdt_edge_origin(cdt, &tmp);
-    probe.x += cdt->vertices[d2d_cdt_edge_origin(cdt, &tmp)].x * 0.25f;
-    probe.y += cdt->vertices[d2d_cdt_edge_origin(cdt, &tmp)].y * 0.25f;
+    probe.x += geometry->fill.vertices[d2d_cdt_edge_origin(cdt, &tmp)].x * 0.25f;
+    probe.y += geometry->fill.vertices[d2d_cdt_edge_origin(cdt, &tmp)].y * 0.25f;
 
     d2d_cdt_edge_next_left(cdt, &tmp, &tmp);
     cdt->edges[tmp.idx].flags |= D2D_CDT_EDGE_FLAG_VISITED(tmp.r);
     face->v[2] = d2d_cdt_edge_origin(cdt, &tmp);
-    probe.x += cdt->vertices[d2d_cdt_edge_origin(cdt, &tmp)].x * 0.50f;
-    probe.y += cdt->vertices[d2d_cdt_edge_origin(cdt, &tmp)].y * 0.50f;
+    probe.x += geometry->fill.vertices[d2d_cdt_edge_origin(cdt, &tmp)].x * 0.50f;
+    probe.y += geometry->fill.vertices[d2d_cdt_edge_origin(cdt, &tmp)].y * 0.50f;
 
     if (d2d_cdt_leftof(cdt, face->v[2], base_edge) && d2d_path_geometry_point_inside(geometry, &probe, TRUE))
         ++geometry->fill.face_count;
@@ -2217,6 +2238,11 @@ static BOOL d2d_cdt_fixup(struct d2d_cdt *cdt, const struct d2d_cdt_edge_ref *ba
 {
     struct d2d_cdt_edge_ref candidate, next, new_base;
     unsigned int count = 0;
+
+    if (cdt->steps++ > 4 * cdt->edge_count + 64)
+        cdt->lost = TRUE;
+    if (cdt->lost)
+        return FALSE;
 
     d2d_cdt_edge_next_left(cdt, &next, base_edge);
     if (next.idx == base_edge->idx)
@@ -2261,7 +2287,9 @@ static void d2d_cdt_cut_edges(struct d2d_cdt *cdt, struct d2d_cdt_edge_ref *end_
     float ccw;
 
     d2d_cdt_edge_next_left(cdt, &next, base_edge);
-    if (d2d_cdt_edge_destination(cdt, &next) == end_vertex)
+    if (cdt->steps++ > 4 * cdt->edge_count + 64)
+        cdt->lost = TRUE;
+    if (cdt->lost || d2d_cdt_edge_destination(cdt, &next) == end_vertex)
     {
         *end_edge = next;
         return;
@@ -2279,6 +2307,8 @@ static void d2d_cdt_cut_edges(struct d2d_cdt *cdt, struct d2d_cdt_edge_ref *end_
 
     d2d_cdt_edge_sym(&next, &next);
     d2d_cdt_cut_edges(cdt, end_edge, &next, start_vertex, end_vertex);
+    if (cdt->lost)
+        return;
     d2d_cdt_destroy_edge(cdt, &next);
 }
 
@@ -2287,6 +2317,16 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
 {
     struct d2d_cdt_edge_ref base_edge, current, new_origin, next, target;
     size_t current_destination, current_origin;
+
+    /* MyOS (0144): was a call of itself for every vertex on the way. */
+next_origin:
+    if (cdt->steps++ > 4 * cdt->edge_count + 64)
+        cdt->lost = TRUE;
+    if (cdt->lost)
+    {
+        ERR("No way to vertex %Iu.\n", end_vertex);
+        return FALSE;
+    }
 
     for (current = *origin;; current = next)
     {
@@ -2307,7 +2347,8 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
                 == (cdt->vertices[end_vertex].y > cdt->vertices[current_origin].y))
         {
             d2d_cdt_edge_sym(&new_origin, &current);
-            return d2d_cdt_insert_segment(cdt, geometry, &new_origin, edge, end_vertex);
+            origin = &new_origin;
+            goto next_origin;
         }
 
         if (d2d_cdt_rightof(cdt, end_vertex, &next) && d2d_cdt_leftof(cdt, end_vertex, &current))
@@ -2316,6 +2357,8 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
 
             d2d_cdt_edge_sym(&base_edge, &base_edge);
             d2d_cdt_cut_edges(cdt, &target, &base_edge, d2d_cdt_edge_origin(cdt, origin), end_vertex);
+            if (cdt->lost)
+                return FALSE;
             d2d_cdt_destroy_edge(cdt, &base_edge);
 
             if (!d2d_cdt_connect(cdt, &base_edge, &target, &current))
@@ -2330,7 +2373,8 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
             if (d2d_cdt_edge_origin(cdt, edge) == end_vertex)
                 return TRUE;
             new_origin = *edge;
-            return d2d_cdt_insert_segment(cdt, geometry, &new_origin, edge, end_vertex);
+            origin = &new_origin;
+            goto next_origin;
         }
 
         if (next.idx == origin->idx)
@@ -2343,26 +2387,25 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
 
 static BOOL d2d_cdt_insert_segments(struct d2d_cdt *cdt, struct d2d_geometry *geometry)
 {
-    size_t start_vertex, end_vertex, i, j, k;
+    size_t start_vertex, end_vertex, first, count, i, j, k;
     struct d2d_cdt_edge_ref edge, new_edge;
     const struct d2d_figure *figure;
-    const D2D1_POINT_2F *p;
     BOOL found;
 
-    for (i = 0; i < geometry->u.path.figure_count; ++i)
+    for (i = 0, first = 0; i < geometry->u.path.figure_count; first += count, ++i)
     {
         figure = &geometry->u.path.figures[i];
 
+        count = 0;
         if (figure->flags & D2D_FIGURE_FLAG_HOLLOW)
             continue;
+        count = figure->vertex_count;
 
         /* Degenerate figure. */
         if (figure->vertex_count < 2)
             continue;
 
-        p = bsearch(&figure->vertices[figure->vertex_count - 1], cdt->vertices,
-                geometry->fill.vertex_count, sizeof(*p), d2d_cdt_compare_vertices);
-        start_vertex = p - cdt->vertices;
+        start_vertex = cdt->map[first + figure->vertex_count - 1];
 
         for (k = 0, found = FALSE; k < cdt->edge_count; ++k)
         {
@@ -2393,13 +2436,12 @@ static BOOL d2d_cdt_insert_segments(struct d2d_cdt *cdt, struct d2d_geometry *ge
 
         for (j = 0; j < figure->vertex_count; start_vertex = end_vertex, ++j)
         {
-            p = bsearch(&figure->vertices[j], cdt->vertices,
-                    geometry->fill.vertex_count, sizeof(*p), d2d_cdt_compare_vertices);
-            end_vertex = p - cdt->vertices;
+            end_vertex = cdt->map[first + j];
 
             if (start_vertex == end_vertex)
                 continue;
 
+            cdt->steps = 0;
             if (!d2d_cdt_insert_segment(cdt, geometry, &edge, &new_edge, end_vertex))
                 return FALSE;
             edge = new_edge;
@@ -2806,12 +2848,94 @@ done:
     return ret;
 }
 
+struct d2d_cdt_point
+{
+    D2D1_POINT_2F p;
+    size_t idx;
+};
+
+static int __cdecl d2d_cdt_compare_points(const void *a, const void *b)
+{
+    return d2d_cdt_compare_vertices(&((const struct d2d_cdt_point *)a)->p, &((const struct d2d_cdt_point *)b)->p);
+}
+
+/* MyOS (0144): the points of the filled figures, put on a grid of 2^22 steps over the whole figure, sorted, each place
+ * once.  With whole numbers the tests (which side of a line, inside a circle) are exact.  They were not with the points
+ * as they came: a curve next to a line that runs back by the last bits of a float gives points like 8e-36, the products
+ * of the tests underflow, points on one line are left out of the triangulation and the way from one to the next never
+ * ends (Word ended at its start with the outline of a pill-shaped button: stack overflow). */
+static BOOL d2d_cdt_init_points(struct d2d_cdt *cdt, const struct d2d_geometry *geometry,
+        D2D1_POINT_2F *vertices, size_t *vertex_count)
+{
+    float left = FLT_MAX, top = FLT_MAX, right = -FLT_MAX, bottom = -FLT_MAX, extent, scale;
+    const struct d2d_figure *figure;
+    struct d2d_cdt_point *points;
+    size_t i, j, k, count;
+    int exponent;
+
+    for (i = 0; i < geometry->u.path.figure_count; ++i)
+    {
+        figure = &geometry->u.path.figures[i];
+        if (figure->flags & D2D_FIGURE_FLAG_HOLLOW)
+            continue;
+        for (j = 0; j < figure->vertex_count; ++j)
+        {
+            left = min(left, figure->vertices[j].x);
+            right = max(right, figure->vertices[j].x);
+            top = min(top, figure->vertices[j].y);
+            bottom = max(bottom, figure->vertices[j].y);
+        }
+    }
+    extent = max(right - left, bottom - top);
+    if (!(extent > 0.0f && extent <= FLT_MAX))
+    {
+        *vertex_count = 0;
+        return TRUE;
+    }
+    frexpf(extent, &exponent);
+    scale = ldexpf(1.0f, min(22 - exponent, 127));
+
+    if (!(points = malloc(*vertex_count * sizeof(*points))))
+        return FALSE;
+    if (!(cdt->map = calloc(*vertex_count, sizeof(*cdt->map))) || !(cdt->grid = calloc(*vertex_count, sizeof(*cdt->grid))))
+    {
+        free(points);
+        return FALSE;
+    }
+
+    for (i = 0, k = 0; i < geometry->u.path.figure_count; ++i)
+    {
+        figure = &geometry->u.path.figures[i];
+        if (figure->flags & D2D_FIGURE_FLAG_HOLLOW)
+            continue;
+        for (j = 0; j < figure->vertex_count; ++j, ++k)
+        {
+            points[k].p.x = floorf((figure->vertices[j].x - left) * scale + 0.5f);
+            points[k].p.y = floorf((figure->vertices[j].y - top) * scale + 0.5f);
+            points[k].idx = k;
+            vertices[k] = figure->vertices[j];
+        }
+    }
+    qsort(points, *vertex_count, sizeof(*points), d2d_cdt_compare_points);
+    for (i = 0, count = 0; i < *vertex_count; ++i)
+    {
+        if (!i || d2d_cdt_compare_points(&points[i - 1], &points[i]))
+            cdt->grid[count++] = points[i].p;
+        cdt->map[points[i].idx] = count - 1;
+    }
+    free(points);
+
+    cdt->vertices = cdt->grid;
+    *vertex_count = count;
+    return TRUE;
+}
+
 static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
 {
     struct d2d_cdt_edge_ref left_edge, right_edge;
-    size_t vertex_count, i, j;
+    size_t vertex_count, point_count, i;
+    D2D1_POINT_2F *vertices, *points;
     struct d2d_cdt cdt = {0};
-    D2D1_POINT_2F *vertices;
 #ifdef __i386__
     unsigned int control_word_x87, mask = 0;
 #endif
@@ -2832,30 +2956,24 @@ static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
     if (!(vertices = calloc(vertex_count, sizeof(*vertices))))
         return E_OUTOFMEMORY;
 
-    for (i = 0, j = 0; i < geometry->u.path.figure_count; ++i)
+    point_count = vertex_count;
+    if (!(points = malloc(point_count * sizeof(*points))) || !d2d_cdt_init_points(&cdt, geometry, points, &vertex_count))
     {
-        if (geometry->u.path.figures[i].flags & D2D_FIGURE_FLAG_HOLLOW)
-            continue;
-        memcpy(&vertices[j], geometry->u.path.figures[i].vertices,
-                geometry->u.path.figures[i].vertex_count * sizeof(*vertices));
-        j += geometry->u.path.figures[i].vertex_count;
+        free(cdt.grid);
+        free(cdt.map);
+        free(points);
+        free(vertices);
+        return E_OUTOFMEMORY;
     }
-
-    /* Sort vertices, eliminate duplicates. */
-    qsort(vertices, vertex_count, sizeof(*vertices), d2d_cdt_compare_vertices);
-    for (i = 1; i < vertex_count; ++i)
-    {
-        if (!memcmp(&vertices[i - 1], &vertices[i], sizeof(*vertices)))
-        {
-            --vertex_count;
-            memmove(&vertices[i], &vertices[i + 1], (vertex_count - i) * sizeof(*vertices));
-            --i;
-        }
-    }
+    for (i = point_count; vertex_count && i--;)
+        vertices[cdt.map[i]] = points[i];
+    free(points);
 
     if (vertex_count < 3)
     {
         WARN("Geometry has %lu vertices after eliminating duplicates.\n", (long)vertex_count);
+        free(cdt.grid);
+        free(cdt.map);
         free(vertices);
         return S_OK;
     }
@@ -2864,7 +2982,6 @@ static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
     geometry->fill.vertex_count = vertex_count;
 
     cdt.free_edge = ~0u;
-    cdt.vertices = vertices;
 
 #ifdef __i386__
     control_word_x87 = _controlfp(0, 0);
@@ -2882,6 +2999,8 @@ static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
     if (!d2d_cdt_generate_faces(&cdt, geometry))
         goto fail;
 
+    free(cdt.grid);
+    free(cdt.map);
     free(cdt.edges);
     return S_OK;
 
@@ -2889,11 +3008,15 @@ fail:
     geometry->fill.vertices = NULL;
     geometry->fill.vertex_count = 0;
     free(vertices);
+    free(cdt.grid);
+    free(cdt.map);
     free(cdt.edges);
 #ifdef __i386__
     if (mask) _controlfp(control_word_x87, mask);
 #endif
-    return E_FAIL;
+    /* MyOS (0144): the figure is not filled, but Close() succeeds - programs end when it does not. */
+    ERR("A figure with %Iu vertices is not filled.\n", vertex_count);
+    return S_OK;
 }
 
 static BOOL d2d_path_geometry_add_figure(struct d2d_geometry *geometry)
