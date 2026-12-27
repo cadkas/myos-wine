@@ -416,8 +416,22 @@ static const struct wined3d_parent_ops d3d_texture1d_wined3d_parent_ops =
 HRESULT d3d_device_create_dxgi_resource(IUnknown *device, struct wined3d_resource *wined3d_resource,
         IUnknown *outer, BOOL needs_surface, IUnknown **dxgi_resource)
 {
+    return d3d_device_create_dxgi_resource_shared(device, wined3d_resource, outer, needs_surface, 0, dxgi_resource);
+}
+
+/* MyOS (wine/patches/0005): the D3D11_RESOURCE_MISC_SHARED* flags reach the DXGI resource */
+HRESULT d3d_device_create_dxgi_resource_shared(IUnknown *device, struct wined3d_resource *wined3d_resource,
+        IUnknown *outer, BOOL needs_surface, UINT misc_flags, IUnknown **dxgi_resource)
+{
     IWineDXGIDevice *wine_device;
+    DXGI_USAGE usage = 0;
     HRESULT hr;
+
+    if (misc_flags & (D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX
+            | D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
+        usage |= DXGI_USAGE_MYOS_SHARED;
+    if (misc_flags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)
+        usage |= DXGI_USAGE_MYOS_SHARED_KEYEDMUTEX;
 
     if (FAILED(hr = IUnknown_QueryInterface(device, &IID_IWineDXGIDevice, (void **)&wine_device)))
     {
@@ -425,7 +439,7 @@ HRESULT d3d_device_create_dxgi_resource(IUnknown *device, struct wined3d_resourc
         return E_FAIL;
     }
 
-    hr = IWineDXGIDevice_create_resource(wine_device, wined3d_resource, 0, NULL, outer,
+    hr = IWineDXGIDevice_create_resource(wine_device, wined3d_resource, usage, NULL, outer,
             needs_surface, (void **)dxgi_resource);
     IWineDXGIDevice_Release(wine_device);
     if (FAILED(hr))
@@ -1034,9 +1048,9 @@ HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DE
     }
 
     needs_surface = desc->MipLevels == 1 && desc->ArraySize == 1;
-    hr = d3d_device_create_dxgi_resource((IUnknown *)&device->ID3D10Device1_iface,
+    hr = d3d_device_create_dxgi_resource_shared((IUnknown *)&device->ID3D10Device1_iface,
             wined3d_texture_get_resource(texture->wined3d_texture), (IUnknown *)&texture->ID3D10Texture2D_iface,
-            needs_surface, &texture->dxgi_resource);
+            needs_surface, desc->MiscFlags, &texture->dxgi_resource);
     if (FAILED(hr))
     {
         ERR("Failed to create DXGI resource, returning %#.lx\n", hr);

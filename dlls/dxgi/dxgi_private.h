@@ -208,7 +208,21 @@ struct dxgi_resource
     struct wined3d_resource *wined3d_resource;
     unsigned int subresource_idx;
     HDC dc;
+    /* MyOS (wine/patches/0005): shared resources inside one process */
+    IDXGIKeyedMutex IDXGIKeyedMutex_iface;
+    unsigned int shared_flags;
+    HANDLE shared_handle;
+    SRWLOCK keyed_lock;
+    CONDITION_VARIABLE keyed_cv;
+    UINT64 keyed_key;
+    BOOL keyed_owned;
 };
+
+/* MyOS: d3d11 passes D3D11_RESOURCE_MISC_SHARED* in these private bits of the usage argument of
+ * IWineDXGIDevice::create_resource; the resource then answers IDXGIKeyedMutex and GetSharedHandle
+ * with a handle that OpenSharedResource resolves in the same process (wine/patches/0005). */
+#define DXGI_USAGE_MYOS_SHARED            0x80000000u
+#define DXGI_USAGE_MYOS_SHARED_KEYEDMUTEX 0x40000000u
 
 HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
         IUnknown *outer, BOOL needs_surface, struct wined3d_resource *wined3d_resource,

@@ -63,6 +63,15 @@ DWORD wined3d_clear_flags_from_d3d11_clear_flags(UINT clear_flags);
 unsigned int wined3d_access_from_d3d11(D3D11_USAGE usage, UINT cpu_access);
 HRESULT d3d_device_create_dxgi_resource(IUnknown *device, struct wined3d_resource *wined3d_resource,
         IUnknown *outer, BOOL needs_surface, IUnknown **dxgi_resource);
+HRESULT d3d_device_create_dxgi_resource_shared(IUnknown *device, struct wined3d_resource *wined3d_resource,
+        IUnknown *outer, BOOL needs_surface, UINT misc_flags, IUnknown **dxgi_resource);
+
+/* MyOS: d3d11 passes D3D11_RESOURCE_MISC_SHARED* in these private bits of the usage argument of
+ * IWineDXGIDevice::create_resource; the resource then answers IDXGIKeyedMutex and GetSharedHandle
+ * with a handle that OpenSharedResource resolves in the same process (wine/patches/0005). */
+#define DXGI_USAGE_MYOS_SHARED            0x80000000u
+#define DXGI_USAGE_MYOS_SHARED_KEYEDMUTEX 0x40000000u
+HRESULT WINAPI WineDXGIOpenSharedResource(HANDLE handle, REFIID iid, void **out);
 
 enum D3D11_USAGE d3d11_usage_from_d3d10_usage(enum D3D10_USAGE usage);
 enum D3D10_USAGE d3d10_usage_from_d3d11_usage(enum D3D11_USAGE usage);

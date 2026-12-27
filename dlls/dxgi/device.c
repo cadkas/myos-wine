@@ -354,6 +354,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_device_create_resource(IWineDXGIDevice *if
         free(object);
         return hr;
     }
+    object->shared_flags = usage & (DXGI_USAGE_MYOS_SHARED | DXGI_USAGE_MYOS_SHARED_KEYEDMUTEX);
 
     TRACE("Created resource %p.\n", object);
     *resource = outer ? &object->IUnknown_iface : (IUnknown *)&object->IDXGIResource1_iface;

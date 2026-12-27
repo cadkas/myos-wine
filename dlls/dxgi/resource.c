@@ -21,6 +21,97 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
 
+/* MyOS (wine/patches/0005): shared handles of resources, valid inside this process.  Programs such
+ * as Firefox create a keyed-mutex texture and ask for its shared handle even when everything runs in
+ * one process (WebRender in the parent: the "sync object"); without one ANGLE / WebRender does not
+ * start.  GetSharedHandle gives a value from a private range, CreateSharedHandle a real (unnamed)
+ * event handle, so that the caller can close it or pass it to another process.  OpenSharedResource
+ * finds the resource by the handle value in this process only (a handle duplicated into another
+ * process, or a closed handle whose number was reused, does not resolve to it). */
+struct dxgi_shared_entry
+{
+    HANDLE handle;
+    struct dxgi_resource *resource;
+};
+static CRITICAL_SECTION dxgi_shared_cs;
+static CRITICAL_SECTION_DEBUG dxgi_shared_cs_debug =
+{
+    0, 0, &dxgi_shared_cs,
+    { &dxgi_shared_cs_debug.ProcessLocksList, &dxgi_shared_cs_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": dxgi_shared_cs") }
+};
+static CRITICAL_SECTION dxgi_shared_cs = { &dxgi_shared_cs_debug, -1, 0, 0, 0, 0 };
+static struct dxgi_shared_entry *dxgi_shared_table;
+static unsigned int dxgi_shared_count, dxgi_shared_size;
+static LONG dxgi_shared_next;
+#define DXGI_MYOS_SHARED_HANDLE_BASE 0x40000000u
+
+static BOOL dxgi_shared_add(struct dxgi_resource *resource, HANDLE handle)
+{
+    EnterCriticalSection(&dxgi_shared_cs);
+    if (dxgi_shared_count == dxgi_shared_size)
+    {
+        unsigned int size = dxgi_shared_size ? dxgi_shared_size * 2 : 64;
+        struct dxgi_shared_entry *table = realloc(dxgi_shared_table, size * sizeof(*table));
+
+        if (!table)
+        {
+            LeaveCriticalSection(&dxgi_shared_cs);
+            return FALSE;
+        }
+        dxgi_shared_table = table;
+        dxgi_shared_size = size;
+    }
+    dxgi_shared_table[dxgi_shared_count].handle = handle;
+    dxgi_shared_table[dxgi_shared_count].resource = resource;
+    ++dxgi_shared_count;
+    LeaveCriticalSection(&dxgi_shared_cs);
+    return TRUE;
+}
+
+static void dxgi_shared_forget(struct dxgi_resource *resource)
+{
+    unsigned int i;
+
+    EnterCriticalSection(&dxgi_shared_cs);
+    for (i = 0; i < dxgi_shared_count;)
+    {
+        if (dxgi_shared_table[i].resource == resource)
+            dxgi_shared_table[i] = dxgi_shared_table[--dxgi_shared_count];
+        else
+            ++i;
+    }
+    LeaveCriticalSection(&dxgi_shared_cs);
+    resource->shared_handle = NULL;
+}
+
+HRESULT WINAPI WineDXGIOpenSharedResource(HANDLE handle, REFIID iid, void **out)
+{
+    HRESULT hr = E_INVALIDARG;
+    unsigned int i;
+
+    TRACE("handle %p, iid %s, out %p.\n", handle, debugstr_guid(iid), out);
+
+    if (!out)
+        return E_INVALIDARG;
+    *out = NULL;
+    if (!handle)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dxgi_shared_cs);
+    for (i = 0; i < dxgi_shared_count; ++i)
+    {
+        if (dxgi_shared_table[i].handle == handle)
+        {
+            hr = IUnknown_QueryInterface(dxgi_shared_table[i].resource->outer_unknown, iid, out);
+            break;
+        }
+    }
+    LeaveCriticalSection(&dxgi_shared_cs);
+    return hr;
+}
+
+
+
 /* Inner IUnknown methods */
 
 static inline struct dxgi_resource *impl_from_IUnknown(IUnknown *iface)
@@ -53,6 +144,13 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_inner_QueryInterface(IUnknown *if
         *out = &resource->IDXGIResource1_iface;
         return S_OK;
     }
+    else if (IsEqualGUID(riid, &IID_IDXGIKeyedMutex) && !is_subresource
+            && (resource->shared_flags & DXGI_USAGE_MYOS_SHARED_KEYEDMUTEX))
+    {
+        IDXGIKeyedMutex_AddRef(&resource->IDXGIKeyedMutex_iface);
+        *out = &resource->IDXGIKeyedMutex_iface;
+        return S_OK;
+    }
 
     WARN("%s not implemented, returning E_NOINTERFACE\n", debugstr_guid(riid));
 
@@ -81,6 +179,8 @@ static ULONG STDMETHODCALLTYPE dxgi_resource_inner_Release(IUnknown *iface)
     {
         if (resource->parent_resource)
             IDXGIResource1_Release(resource->parent_resource);
+        if (resource->shared_flags)
+            dxgi_shared_forget(resource);
         wined3d_private_store_cleanup(&resource->private_store);
         free(resource);
     }
@@ -385,9 +485,26 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_GetDevice(IDXGIResource1 *iface, 
 /* IDXGIResource methods */
 static HRESULT STDMETHODCALLTYPE dxgi_resource_GetSharedHandle(IDXGIResource1 *iface, HANDLE *shared_handle)
 {
-    FIXME("iface %p, shared_handle %p stub!\n", iface, shared_handle);
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, shared_handle %p.\n", iface, shared_handle);
+
+    if (!shared_handle)
+        return E_INVALIDARG;
+    *shared_handle = NULL;
+    if (!(resource->shared_flags & DXGI_USAGE_MYOS_SHARED))
+        return E_INVALIDARG;
+    if (!resource->shared_handle)
+    {
+        HANDLE value = ULongToHandle(DXGI_MYOS_SHARED_HANDLE_BASE
+                | ((InterlockedIncrement(&dxgi_shared_next) & 0x0fffffff) << 2));
+
+        if (!dxgi_shared_add(resource, value))
+            return E_OUTOFMEMORY;
+        resource->shared_handle = value;
+    }
+    *shared_handle = resource->shared_handle;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_resource_GetUsage(IDXGIResource1 *iface, DXGI_USAGE *usage)
@@ -478,10 +595,27 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSubresourceSurface(IDXGIRes
 static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSharedHandle(IDXGIResource1 *iface,
         const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle)
 {
-    FIXME("iface %p, attributes %p, access %#lx, name %s, handle %p stub!\n", iface, attributes,
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
+    HANDLE event;
+
+    TRACE("iface %p, attributes %p, access %#lx, name %s, handle %p.\n", iface, attributes,
             access, wine_dbgstr_w(name), handle);
 
-    return E_NOTIMPL;
+    if (!handle)
+        return E_INVALIDARG;
+    *handle = NULL;
+    if (!(resource->shared_flags & DXGI_USAGE_MYOS_SHARED))
+        return E_INVALIDARG;
+    /* MyOS (wine/patches/0005): a real kernel object stands for the resource */
+    if (!(event = CreateEventW((SECURITY_ATTRIBUTES *)attributes, TRUE, FALSE, name)))
+        return HRESULT_FROM_WIN32(GetLastError());
+    if (!dxgi_shared_add(resource, event))
+    {
+        CloseHandle(event);
+        return E_OUTOFMEMORY;
+    }
+    *handle = event;
+    return S_OK;
 }
 
 static const struct IDXGIResource1Vtbl dxgi_resource_vtbl =
@@ -505,6 +639,120 @@ static const struct IDXGIResource1Vtbl dxgi_resource_vtbl =
     /* IDXGIResource1 methods */
     dxgi_resource_CreateSubresourceSurface,
     dxgi_resource_CreateSharedHandle,
+};
+
+/* MyOS (wine/patches/0005): IDXGIKeyedMutex of a resource created with
+ * D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, inside one process: AcquireSync(key) waits until the
+ * mutex is released with that key (it starts released with key 0). */
+static inline struct dxgi_resource *impl_from_IDXGIKeyedMutex(IDXGIKeyedMutex *iface)
+{
+    return CONTAINING_RECORD(iface, struct dxgi_resource, IDXGIKeyedMutex_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_QueryInterface(IDXGIKeyedMutex *iface, REFIID riid, void **object)
+{
+    return IUnknown_QueryInterface(impl_from_IDXGIKeyedMutex(iface)->outer_unknown, riid, object);
+}
+
+static ULONG STDMETHODCALLTYPE dxgi_keyed_mutex_AddRef(IDXGIKeyedMutex *iface)
+{
+    return IUnknown_AddRef(impl_from_IDXGIKeyedMutex(iface)->outer_unknown);
+}
+
+static ULONG STDMETHODCALLTYPE dxgi_keyed_mutex_Release(IDXGIKeyedMutex *iface)
+{
+    return IUnknown_Release(impl_from_IDXGIKeyedMutex(iface)->outer_unknown);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_SetPrivateData(IDXGIKeyedMutex *iface,
+        REFGUID guid, UINT data_size, const void *data)
+{
+    return IDXGIResource1_SetPrivateData(&impl_from_IDXGIKeyedMutex(iface)->IDXGIResource1_iface, guid, data_size, data);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_SetPrivateDataInterface(IDXGIKeyedMutex *iface,
+        REFGUID guid, const IUnknown *object)
+{
+    return IDXGIResource1_SetPrivateDataInterface(&impl_from_IDXGIKeyedMutex(iface)->IDXGIResource1_iface, guid, object);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_GetPrivateData(IDXGIKeyedMutex *iface,
+        REFGUID guid, UINT *data_size, void *data)
+{
+    return IDXGIResource1_GetPrivateData(&impl_from_IDXGIKeyedMutex(iface)->IDXGIResource1_iface, guid, data_size, data);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_GetParent(IDXGIKeyedMutex *iface, REFIID riid, void **parent)
+{
+    return IDXGIResource1_GetParent(&impl_from_IDXGIKeyedMutex(iface)->IDXGIResource1_iface, riid, parent);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_GetDevice(IDXGIKeyedMutex *iface, REFIID riid, void **device)
+{
+    return IDXGIResource1_GetDevice(&impl_from_IDXGIKeyedMutex(iface)->IDXGIResource1_iface, riid, device);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_AcquireSync(IDXGIKeyedMutex *iface, UINT64 key, DWORD timeout)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    DWORD start = GetTickCount();
+
+    TRACE("iface %p, key %s, timeout %lu.\n", iface, wine_dbgstr_longlong(key), timeout);
+
+    AcquireSRWLockExclusive(&resource->keyed_lock);
+    while (resource->keyed_owned || resource->keyed_key != key)
+    {
+        DWORD wait = INFINITE;
+
+        if (timeout != INFINITE)
+        {
+            DWORD spent = GetTickCount() - start;
+
+            if (spent >= timeout)
+            {
+                ReleaseSRWLockExclusive(&resource->keyed_lock);
+                return WAIT_TIMEOUT;
+            }
+            wait = timeout - spent;
+        }
+        SleepConditionVariableSRW(&resource->keyed_cv, &resource->keyed_lock, wait, 0);
+    }
+    resource->keyed_owned = TRUE;
+    ReleaseSRWLockExclusive(&resource->keyed_lock);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_ReleaseSync(IDXGIKeyedMutex *iface, UINT64 key)
+{
+    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+
+    TRACE("iface %p, key %s.\n", iface, wine_dbgstr_longlong(key));
+
+    AcquireSRWLockExclusive(&resource->keyed_lock);
+    if (!resource->keyed_owned)
+    {
+        ReleaseSRWLockExclusive(&resource->keyed_lock);
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    resource->keyed_owned = FALSE;
+    resource->keyed_key = key;
+    WakeAllConditionVariable(&resource->keyed_cv);
+    ReleaseSRWLockExclusive(&resource->keyed_lock);
+    return S_OK;
+}
+
+static const struct IDXGIKeyedMutexVtbl dxgi_keyed_mutex_vtbl =
+{
+    dxgi_keyed_mutex_QueryInterface,
+    dxgi_keyed_mutex_AddRef,
+    dxgi_keyed_mutex_Release,
+    dxgi_keyed_mutex_SetPrivateData,
+    dxgi_keyed_mutex_SetPrivateDataInterface,
+    dxgi_keyed_mutex_GetPrivateData,
+    dxgi_keyed_mutex_GetParent,
+    dxgi_keyed_mutex_GetDevice,
+    dxgi_keyed_mutex_AcquireSync,
+    dxgi_keyed_mutex_ReleaseSync,
 };
 
 static const struct IUnknownVtbl dxgi_resource_inner_unknown_vtbl =
@@ -539,6 +787,13 @@ HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
     resource->device = device;
     resource->wined3d_resource = wined3d_resource;
     resource->dc = NULL;
+    resource->IDXGIKeyedMutex_iface.lpVtbl = &dxgi_keyed_mutex_vtbl;
+    resource->shared_flags = 0;
+    resource->shared_handle = NULL;
+    InitializeSRWLock(&resource->keyed_lock);
+    InitializeConditionVariable(&resource->keyed_cv);
+    resource->keyed_key = 0;
+    resource->keyed_owned = FALSE;
     if (is_subresource)
     {
         resource->parent_resource = parent_resource;
