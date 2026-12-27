@@ -681,6 +681,25 @@ static MSIFILEPATCH *find_filepatch( MSIPACKAGE *package, UINT disk_id, const WC
     return NULL;
 }
 
+/* MyOS: the file versioning rules hold for patches too.  A versioned file that is on the disk
+ * with the version the patched package wants, or a newer one, is left alone - the patch was
+ * made for the older file and cannot be applied to this one (ERROR_PATCH_WRONG_FILE), which
+ * ended the whole installation.  Typical: runtime libraries in the system directory that
+ * another product already updated (Adobe Reader's update and the Visual C++ runtime). */
+static BOOL patch_target_is_current( MSIPACKAGE *package, MSIFILE *file )
+{
+    VS_FIXEDFILEINFO *version;
+    BOOL ret = FALSE;
+
+    if (!file->Version || !file->TargetPath) return FALSE;
+    if ((version = msi_get_disk_file_version( package, file->TargetPath )))
+    {
+        ret = msi_compare_file_versions( version, file->Version ) >= 0;
+        free( version );
+    }
+    return ret;
+}
+
 static BOOL patchfiles_cb(MSIPACKAGE *package, LPCWSTR file, DWORD action,
                           LPWSTR *path, DWORD *attrs, PVOID user)
 {
@@ -699,6 +718,12 @@ static BOOL patchfiles_cb(MSIPACKAGE *package, LPCWSTR file, DWORD action,
         {
             TRACE("file %s component %s not installed or disabled\n",
                   debugstr_w(patch->File->File), debugstr_w(comp->Component));
+            return FALSE;
+        }
+        if (patch_target_is_current( package, patch->File ))
+        {
+            TRACE("file %s is not older than the patched version %s\n",
+                  debugstr_w(patch->File->File), debugstr_w(patch->File->Version));
             return FALSE;
         }
 
@@ -816,6 +841,7 @@ UINT ACTION_PatchFiles( MSIPACKAGE *package )
         }
         comp->Action = msi_get_component_action( package, comp );
         if (!comp->Enabled || comp->Action != INSTALLSTATE_LOCAL) continue;
+        if (patch_target_is_current( package, file )) continue;
 
         if (!patch->extracted)
         {
