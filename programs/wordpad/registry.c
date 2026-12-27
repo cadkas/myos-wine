@@ -83,7 +83,11 @@ void registry_read_winrect(RECT* rc)
     if(registry_get_handle(&hKey, 0, L"Options") != ERROR_SUCCESS ||
        RegQueryValueExW(hKey, L"FrameRect", 0, NULL, (LPBYTE)rc, &size) !=
        ERROR_SUCCESS || size != sizeof(RECT))
-        SetRect(rc, 0, 0, 600, 300);
+    {
+        /* MyOS: a usable size at every scale (Wine: 600 x 300 pixels) */
+        int dpi = GetDpiForSystem();
+        SetRect(rc, 0, 0, MulDiv(900, dpi, 96), MulDiv(560, dpi, 96));
+    }
 
     RegCloseKey(hKey);
 }

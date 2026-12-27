@@ -832,6 +832,8 @@ int PASCAL WinMain(HINSTANCE hInstance, HINSTANCE prev, LPSTR cmdline, int show)
         main_rect.right < info.rcWork.left ||
         main_rect.bottom < info.rcWork.top)
         x = y = CW_USEDEFAULT;
+    /* MyOS: no saved position (the corner of the screen is only the default) - the system places the window */
+    if (!main_rect.left && !main_rect.top) x = y = CW_USEDEFAULT;
 
     Globals.hMainWnd =
         CreateWindowW(L"Notepad", L"Notepad", WS_OVERLAPPEDWINDOW, x, y,

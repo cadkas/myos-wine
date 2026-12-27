@@ -2820,6 +2820,8 @@ int CALLBACK WinMain(HINSTANCE hInstance, HINSTANCE hOldInstance, LPSTR szCmdPar
     IntersectRect(&info.rcWork, &info.rcWork, &rc);
     if (IsRectEmpty(&info.rcWork))
         x = y = CW_USEDEFAULT;
+    /* MyOS: no saved position (the corner of the screen is only the default) - the system places the window */
+    if (!rc.left && !rc.top) x = y = CW_USEDEFAULT;
 
     hMainWnd = CreateWindowExW(0, L"WORDPADTOP", L"Wine Wordpad", WS_CLIPCHILDREN|WS_OVERLAPPEDWINDOW,
             x, y, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, hInstance, NULL);
