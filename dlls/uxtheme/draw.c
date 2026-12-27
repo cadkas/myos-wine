@@ -143,6 +143,22 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
 
 
 /***********************************************************************
+ *      DrawThemeParentBackgroundEx                         (UXTHEME.@)
+ *
+ * MyOS: the flags say which of the two messages the caller wants to be sent and whether the control draws in a composited
+ * window; the parent always gets both here.
+ */
+HRESULT WINAPI DrawThemeParentBackgroundEx(HWND hwnd, HDC hdc, DWORD flags, const RECT *rect)
+{
+    RECT rc;
+
+    TRACE("(%p,%p,%#lx,%p)\n", hwnd, hdc, flags, rect);
+    if (rect) rc = *rect;
+    return DrawThemeParentBackground(hwnd, hdc, rect ? &rc : NULL);
+}
+
+
+/***********************************************************************
  *      DrawThemeBackground                                 (UXTHEME.@)
  */
 HRESULT WINAPI DrawThemeBackground(HTHEME hTheme, HDC hdc, int iPartId,
