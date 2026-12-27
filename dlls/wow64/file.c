@@ -814,6 +814,11 @@ NTSTATUS WINAPI wow64_NtSetInformationFile( UINT *args )
     case FileValidDataLengthInformation:   /* FILE_VALID_DATA_LENGTH_INFORMATION */
     case FileDispositionInformation:   /* FILE_DISPOSITION_INFORMATION */
     case FileDispositionInformationEx:   /* FILE_DISPOSITION_INFORMATION_EX */
+    /* MyOS (0189): no pointers in these either */
+    case FileModeInformation:   /* FILE_MODE_INFORMATION */
+    case FileAllocationInformation:   /* FILE_ALLOCATION_INFORMATION */
+    case FileShortNameInformation:   /* FILE_NAME_INFORMATION */
+    case FileCaseSensitiveInformation:   /* FILE_CASE_SENSITIVE_INFORMATION */
         status = NtSetInformationFile( handle, iosb_32to64( &io, io32 ), ptr, len, class );
         break;
 
