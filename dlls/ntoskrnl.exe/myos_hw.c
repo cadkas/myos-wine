@@ -730,3 +730,72 @@ void * WINAPI IoGetDmaAdapter( DEVICE_OBJECT *pdo, void *description, ULONG *map
     TRACE( "adapter %p for %p\n", adapter, pdo );
     return adapter;
 }
+
+/***********************************************************************
+ *           MmMapIoSpaceEx   (NTOSKRNL.EXE.@)
+ */
+PVOID WINAPI MmMapIoSpaceEx( PHYSICAL_ADDRESS addr, SIZE_T size, ULONG protect )
+{
+    return MmMapIoSpace( addr, size, 0 /* MmNonCached */ );
+}
+
+/* Bug check callbacks: a driver wants to be told when the system stops with a bug check.  A driver
+ * host is a process; nothing here ever calls them.  The records are marked as inserted. */
+struct bugcheck_record { LIST_ENTRY entry; void *routine; void *buffer; ULONG length; UCHAR *component; ULONG_PTR checksum; UCHAR state; };
+struct bugcheck_reason_record { LIST_ENTRY entry; void *routine; UCHAR *component; ULONG_PTR checksum; ULONG reason; UCHAR state; };
+
+/***********************************************************************
+ *           KeRegisterBugCheckCallback   (NTOSKRNL.EXE.@)
+ */
+BOOLEAN WINAPI KeRegisterBugCheckCallback( struct bugcheck_record *record, void *routine, void *buffer, ULONG length, UCHAR *component )
+{
+    TRACE( "%p %p\n", record, routine );
+    if (!record || record->state == 1) return FALSE;
+    record->routine = routine; record->buffer = buffer; record->length = length; record->component = component;
+    record->state = 1;      /* BufferInserted */
+    return TRUE;
+}
+
+/***********************************************************************
+ *           KeDeregisterBugCheckCallback   (NTOSKRNL.EXE.@)
+ */
+BOOLEAN WINAPI KeDeregisterBugCheckCallback( struct bugcheck_record *record )
+{
+    if (!record || record->state != 1) return FALSE;
+    record->state = 0;
+    return TRUE;
+}
+
+/***********************************************************************
+ *           KeRegisterBugCheckReasonCallback   (NTOSKRNL.EXE.@)
+ */
+BOOLEAN WINAPI KeRegisterBugCheckReasonCallback( struct bugcheck_reason_record *record, void *routine, ULONG reason, UCHAR *component )
+{
+    TRACE( "%p %p reason %lu\n", record, routine, reason );
+    if (!record || record->state == 1) return FALSE;
+    record->routine = routine; record->reason = reason; record->component = component;
+    record->state = 1;
+    return TRUE;
+}
+
+/***********************************************************************
+ *           KeDeregisterBugCheckReasonCallback   (NTOSKRNL.EXE.@)
+ */
+BOOLEAN WINAPI KeDeregisterBugCheckReasonCallback( struct bugcheck_reason_record *record )
+{
+    if (!record || record->state != 1) return FALSE;
+    record->state = 0;
+    return TRUE;
+}
+
+#ifdef __x86_64__
+/***********************************************************************
+ *           KeGetCurrentIrql   (NTOSKRNL.EXE.@)
+ *
+ * The driver host runs every driver thread at PASSIVE_LEVEL.
+ */
+KIRQL WINAPI myos_KeGetCurrentIrql(void)
+{
+    return 0;   /* PASSIVE_LEVEL */
+}
+#endif

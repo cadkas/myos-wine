@@ -4934,6 +4934,27 @@ static bool any_version_is_compatible(INFCONTEXT *ctx)
     return false;
 }
 
+/* MyOS: the models section of a manufacturer line with a full target decoration
+ * ("%Mfg% = Models,NTamd64.10.0...16299" -> [Models.NTamd64.10.0...16299]).  Current INF files name
+ * the Windows build they need that way; SetupDiGetActualSectionToInstall only knows .NT<arch>. */
+static BOOL find_decorated_models_section(HINF hinf, INFCONTEXT *mfg_ctx, const WCHAR *mfg_key, WCHAR *section, DWORD size)
+{
+    WCHAR version[LINE_LEN], name[LINE_LEN * 2];
+    DWORD j;
+
+    for (j = 2; SetupGetStringFieldW(mfg_ctx, j, version, ARRAY_SIZE(version), NULL); ++j)
+    {
+        if (!version_is_compatible(version)) continue;
+        swprintf(name, ARRAY_SIZE(name), L"%s.%s", mfg_key, version);
+        if (SetupGetLineCountW(hinf, name) > 0 && wcslen(name) < size)
+        {
+            wcscpy(section, name);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static void enum_compat_drivers_from_file(struct device *device, const WCHAR *path)
 {
     WCHAR mfg_key[LINE_LEN], id[MAX_DEVICE_ID_LEN];
@@ -4959,7 +4980,8 @@ static void enum_compat_drivers_from_file(struct device *device, const WCHAR *pa
         if (!any_version_is_compatible(&ctx))
             continue;
 
-        if (!SetupDiGetActualSectionToInstallW(hinf, mfg_key, driver.mfg_key,
+        if (!find_decorated_models_section(hinf, &ctx, mfg_key, driver.mfg_key, ARRAY_SIZE(driver.mfg_key)) &&
+            !SetupDiGetActualSectionToInstallW(hinf, mfg_key, driver.mfg_key,
                 ARRAY_SIZE(driver.mfg_key), NULL, NULL))
         {
             WARN("Failed to find section for %s, skipping.\n", debugstr_w(mfg_key));
@@ -5935,6 +5957,8 @@ static DWORD parse_inf(struct driver_package *package, const WCHAR *filename)
 
     for (DWORD i = 0; SetupGetLineByIndexW(package->hinf, L"Manufacturer", i, &ctx); ++i)
     {
+        WCHAR decorated[LINE_LEN];
+
         SetupGetStringFieldW(&ctx, 0, manufacturer, ARRAY_SIZE(manufacturer), NULL);
         if (!SetupGetStringFieldW(&ctx, 1, mfg_key, ARRAY_SIZE(mfg_key), NULL))
             wcscpy(mfg_key, manufacturer);
@@ -5942,7 +5966,9 @@ static DWORD parse_inf(struct driver_package *package, const WCHAR *filename)
         if (!any_version_is_compatible(&ctx))
             continue;
 
-        if (!SetupDiGetActualSectionToInstallW(package->hinf, mfg_key, mfg_key, ARRAY_SIZE(mfg_key), NULL, NULL))
+        if (find_decorated_models_section(package->hinf, &ctx, mfg_key, decorated, ARRAY_SIZE(decorated)))
+            lstrcpynW(mfg_key, decorated, ARRAY_SIZE(mfg_key));
+        else if (!SetupDiGetActualSectionToInstallW(package->hinf, mfg_key, mfg_key, ARRAY_SIZE(mfg_key), NULL, NULL))
         {
             WARN("Failed to find section for %s, skipping.\n", debugstr_w(mfg_key));
             continue;

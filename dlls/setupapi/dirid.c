@@ -97,6 +97,7 @@ static const WCHAR *create_system_dirid( int dirid )
     case DIRID_SYSTEM:
         GetSystemDirectoryW( buffer, MAX_PATH );
         break;
+    case 13:  /* DIRID_DRIVER_STORE: MyOS keeps installed drivers in system32\\drivers */
     case DIRID_DRIVERS:
         GetSystemDirectoryW( buffer, MAX_PATH );
         lstrcatW( buffer, L"\\drivers" );

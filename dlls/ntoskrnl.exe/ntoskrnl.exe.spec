@@ -557,8 +557,9 @@
 @ stub KeConnectInterrupt
 @ stub KeDcacheFlushCount
 @ stdcall KeDelayExecutionThread(long long ptr)
-@ stub KeDeregisterBugCheckCallback
-@ stub KeDeregisterBugCheckReasonCallback
+@ stdcall KeDeregisterBugCheckCallback(ptr)
+@ stdcall KeDeregisterBugCheckReasonCallback(ptr)
+@ stdcall -arch=x86_64 KeGetCurrentIrql() myos_KeGetCurrentIrql
 @ stub KeDetachProcess
 @ stub KeDisconnectInterrupt
 @ stdcall KeEnterCriticalRegion()
@@ -632,8 +633,8 @@
 @ stub KeReadStateQueue
 @ stub KeReadStateSemaphore
 @ stub KeReadStateTimer
-@ stub KeRegisterBugCheckCallback
-@ stub KeRegisterBugCheckReasonCallback
+@ stdcall KeRegisterBugCheckCallback(ptr ptr ptr long ptr)
+@ stdcall KeRegisterBugCheckReasonCallback(ptr ptr long ptr)
 @ stub KeReleaseInterruptSpinLock
 @ stub KeReleaseMutant
 @ stdcall KeReleaseMutex(ptr long)
@@ -745,6 +746,7 @@
 @ stub MmLockPagableImageSection
 @ stdcall MmLockPagableSectionByHandle(ptr)
 @ stdcall MmMapIoSpace(int64 long long)
+@ stdcall MmMapIoSpaceEx(int64 long long)
 @ stdcall MyosHwInterruptVector(long long)
 @ stdcall MyosHwPciBar(long long long ptr ptr ptr)
 @ stdcall MyosHwPciConfig(long long ptr long long long)
