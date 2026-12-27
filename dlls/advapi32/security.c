@@ -837,6 +837,15 @@ static BOOL is_process_user_sid( PSID sid )
     return ret && EqualSid( sid, ((TOKEN_USER *)buffer)->User.Sid );
 }
 
+/* MyOS (0142): any other account of this machine - a service asks for the user who is signed in, a program for a
+ * file's owner.  ntdll has the kernel's list of accounts. */
+static BOOL machine_account_name( PSID sid, WCHAR *name, DWORD len )
+{
+    BOOLEAN (WINAPI *query)( const void *, WCHAR *, ULONG );
+    query = (void *)GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "__myos_account_name" );
+    return query && query( sid, name, len );
+}
+
 BOOL WINAPI
 LookupAccountSidW(
 	IN LPCWSTR system,
@@ -897,6 +906,22 @@ LookupAccountSidW(
             free( account_name );
             free( computer_name );
             account_name = computer_name = NULL;
+        }
+    }
+
+    if (dm == NULL) {
+        DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+        WCHAR name[UNLEN + 1];
+
+        if (machine_account_name( sid, name, UNLEN + 1 ) &&
+            (computer_name = malloc( size * sizeof(WCHAR) )) && GetComputerNameW( computer_name, &size ) &&
+            (account_name = wcsdup( name ))) {
+            ac = account_name;
+            dm = computer_name;
+            use = SidTypeUser;
+        } else {
+            free( computer_name );
+            computer_name = NULL;
         }
     }
 
