@@ -2059,6 +2059,25 @@ NTSTATUS WINAPI LdrUnlockLoaderLock( ULONG flags, ULONG_PTR magic )
 }
 
 
+/* MyOS (0163): is this export one of winebuild's stubs, which only end the program?  They pass their own name on:
+ * sub $12,%esp; movl $name,4(%esp); movl $dll,(%esp); call __wine_spec_unimplemented_stub, behind the hot patch bytes */
+static BOOL is_unimplemented_stub( const void *proc, const char *name )
+{
+#ifdef __i386__
+    const BYTE *p = proc;
+    int i;
+
+    for (i = 0; i < 16 && p[i] == 0x90; i++) ;
+    p += i;
+    if (p[0] != 0x83 || p[1] != 0xec || p[2] != 0x0c || p[3] != 0xc7 || p[4] != 0x44 || p[5] != 0x24 || p[6] != 0x04 ||
+        p[11] != 0xc7 || p[12] != 0x04 || p[13] != 0x24 || p[18] != 0xe8) return FALSE;
+    return !strcmp( *(const char * const *)(p + 7), name );
+#else
+    return FALSE;
+#endif
+}
+
+
 /******************************************************************
  *		LdrGetProcedureAddress  (NTDLL.@)
  */
@@ -2079,6 +2098,7 @@ NTSTATUS WINAPI LdrGetProcedureAddress(HMODULE module, const ANSI_STRING *name,
     {
         void *proc = name ? find_named_export( module, exports, exp_size, name->Buffer, -1, NULL, wm, TRUE )
                           : find_ordinal_export( module, exports, exp_size, ord - exports->Base, NULL, wm, TRUE );
+        if (proc && name && is_unimplemented_stub( proc, name->Buffer )) proc = NULL;    /* MyOS (0163) */
         if (proc)
         {
             *address = proc;

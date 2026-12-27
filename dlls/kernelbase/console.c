@@ -1834,6 +1834,49 @@ BOOL WINAPI ReadConsoleInputW( HANDLE handle, INPUT_RECORD *buffer, DWORD length
 }
 
 
+/***********************************************************************
+ *            ReadConsoleInputExW   (kernelbase.@)
+ *
+ * MyOS (0163): flags 1 = CONSOLE_READ_NOREMOVE (look only), 2 = CONSOLE_READ_NOWAIT (no events: success with a count of 0)
+ */
+BOOL WINAPI ReadConsoleInputExW( HANDLE handle, INPUT_RECORD *buffer, DWORD length, DWORD *count, USHORT flags )
+{
+    DWORD read = 0, nowait = flags & 2;
+
+    TRACE( "(%p,%p,%ld,%p,%x)\n", handle, buffer, length, count, flags );
+
+    if (flags & ~3)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (flags & 1)
+    {
+        if (!nowait && WaitForSingleObject( handle, INFINITE ) == WAIT_FAILED) return FALSE;
+        return PeekConsoleInputW( handle, buffer, length, count );
+    }
+    if (!console_ioctl( handle, IOCTL_CONDRV_READ_INPUT, nowait ? &nowait : NULL, nowait ? sizeof(nowait) : 0,
+                        buffer, length * sizeof(*buffer), &read ))
+        return FALSE;
+    if (count) *count = read / sizeof(*buffer);
+    return TRUE;
+}
+
+
+/***********************************************************************
+ *            ReadConsoleInputExA   (kernelbase.@)
+ */
+BOOL WINAPI ReadConsoleInputExA( HANDLE handle, INPUT_RECORD *buffer, DWORD length, DWORD *count, USHORT flags )
+{
+    DWORD read;
+
+    if (!ReadConsoleInputExW( handle, buffer, length, &read, flags )) return FALSE;
+    input_records_WtoA( buffer, read );
+    if (count) *count = read;
+    return TRUE;
+}
+
+
 /******************************************************************************
  *	WriteConsoleInputA   (kernelbase.@)
  */
