@@ -44,7 +44,8 @@ static LONG WINAPI badptr_handler( EXCEPTION_POINTERS *eptr )
 {
     EXCEPTION_RECORD *rec = eptr->ExceptionRecord;
 
-    if (rec->ExceptionCode == STATUS_ACCESS_VIOLATION) return EXCEPTION_EXECUTE_HANDLER;
+    if (rec->ExceptionCode == STATUS_ACCESS_VIOLATION || rec->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION ||
+        rec->ExceptionCode == STATUS_IN_PAGE_ERROR) return EXCEPTION_EXECUTE_HANDLER;
     if (rec->ExceptionCode == STATUS_STACK_OVERFLOW)
     {
         /* restore stack guard page */
