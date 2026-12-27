@@ -612,6 +612,7 @@ static void CALLBACK task_callback( TP_CALLBACK_INSTANCE *instance, void *ctx )
 
     TRACE( "instance %p.\n", instance );
 
+    queue->callback_tid = GetCurrentThreadId();
     task = get_next_task( queue, NULL );
     while (task)
     {
@@ -640,6 +641,7 @@ DWORD queue_task( struct queue *queue, TASK_CALLBACK task, struct task_header *t
     list_add_tail( &queue->queued_tasks, &task_hdr->entry );
     if (!(callback_running = queue->callback_running))
     {
+        queue->callback_tid = 0;
         if ((queue->callback_running = TrySubmitThreadpoolCallback( task_callback, queue, NULL )))
             callback_running = TRUE;
         else
@@ -3387,6 +3389,20 @@ BOOL WINAPI WinHttpReceiveResponse( HINTERNET hrequest, LPVOID reserved )
 
 static BOOL skip_async_queue( struct request *request, BOOL *wont_block, DWORD to_read )
 {
+    BOOL busy_elsewhere;
+
+    /* MyOS: a request's data is only safe to touch from one thread at a time.  While the queue runs
+     * or holds a task, only its own thread (a call from inside a callback) may work in place; a call
+     * from any other thread is queued behind that task.  It used to run at once and raced the task
+     * (netconn_recv on a connection the other side had just released, two copies into one buffer). */
+    AcquireSRWLockShared( &request->queue.lock );
+    busy_elsewhere = request->queue.callback_running && request->queue.callback_tid != GetCurrentThreadId();
+    ReleaseSRWLockShared( &request->queue.lock );
+    if (busy_elsewhere)
+    {
+        *wont_block = FALSE;
+        return FALSE;
+    }
     to_read = min( to_read, request->content_length - request->content_read );
     *wont_block = end_of_data_stream( request ) || request->read.size >= to_read;
     return request->hdr.recursion_count < 3 && *wont_block;

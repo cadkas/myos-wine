@@ -164,6 +164,7 @@ struct queue
     SRWLOCK lock;
     struct list queued_tasks;
     BOOL callback_running;
+    DWORD callback_tid;   /* MyOS: the thread that runs the queue's tasks (0 = none) */
 };
 
 enum request_flags
