@@ -856,7 +856,8 @@ HANDLE WINAPI DECLSPEC_HOTPATCH CreateFileW( LPCWSTR filename, DWORD access, DWO
         if (!creation) creation = OPEN_EXISTING;
     }
 
-    if (creation < CREATE_NEW || creation > TRUNCATE_EXISTING)
+    if (creation < CREATE_NEW || creation > TRUNCATE_EXISTING ||
+        (creation == TRUNCATE_EXISTING && !(access & GENERIC_WRITE)))   /* MyOS (0187): this very bit, as on Windows */
     {
         SetLastError( ERROR_INVALID_PARAMETER );
         return INVALID_HANDLE_VALUE;
@@ -1349,7 +1350,14 @@ HANDLE WINAPI DECLSPEC_HOTPATCH FindFirstFileExW( LPCWSTR filename, FINDEX_INFO_
     }
     else if (!mask || !*mask)
     {
-        SetLastError( ERROR_FILE_NOT_FOUND );
+        /* MyOS (0187): "folder" and a backslash - nothing to find, but the folder is looked for first */
+        HANDLE folder;
+        InitializeObjectAttributes( &attr, &nt_name, OBJ_CASE_INSENSITIVE, 0, NULL );
+        status = NtOpenFile( &folder, GENERIC_READ | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT );
+        if (!status) NtClose( folder );
+        if (status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_OBJECT_PATH_NOT_FOUND) SetLastError( ERROR_PATH_NOT_FOUND );
+        else SetLastError( status ? RtlNtStatusToDosError( status ) : ERROR_FILE_NOT_FOUND );
         goto error;
     }
     else

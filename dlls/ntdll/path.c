@@ -657,7 +657,8 @@ static ULONG get_full_path_helper(LPCWSTR name, LPWSTR buffer, ULONG size, RTL_P
                  */
                 /* fall through */
             case STATUS_BUFFER_TOO_SMALL:
-                reqsize = val.Length + sizeof(WCHAR); /* append trailing '\\' */
+                reqsize = val.Length;
+                if (name[2]) reqsize += sizeof(WCHAR); /* append trailing '\\' (MyOS 0187: not for "D:" alone) */
                 val.Buffer[val.Length / sizeof(WCHAR)] = '\\';
                 ins_str = val.Buffer;
                 break;
@@ -681,6 +682,7 @@ static ULONG get_full_path_helper(LPCWSTR name, LPWSTR buffer, ULONG size, RTL_P
 
     case RtlPathTypeRelative:   /* foo     */
         reqsize = cd->Length;
+        if (dep == 2 && !name[2] && reqsize > 3 * sizeof(WCHAR)) reqsize -= sizeof(WCHAR);  /* MyOS (0187): "C:" is the current folder itself */
         ins_str = cd->Buffer;
         if (cd->Buffer[1] != ':')
         {
