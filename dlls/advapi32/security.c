@@ -817,6 +817,26 @@ LookupAccountSidLocalA(
  *   name_use    []
  */
 
+/* MyOS: the account SIDs of a MyOS machine carry the machine's own SID (S-1-5-21-a-b-c-RID, made at
+ * the first boot and kept in C:\MYOS\USERS.CFG), not Wine's fixed computer SID S-1-5-21-0-0-0, so the
+ * computer-SID branch of LookupAccountSidW never matched the logged-on user and the lookup of the
+ * user's own SID failed with ERROR_NONE_MAPPED (Win32-OpenSSH: "No user exists for uid 1" in ssh,
+ * ssh-keygen and sshd; .NET WindowsIdentity.Name).  LookupAccountNameW already answers the user's
+ * name with the token's SID (lookup_user_account_name); this is the other direction: the SID of
+ * the process token's user is the account GetUserNameW names. */
+static BOOL is_process_user_sid( PSID sid )
+{
+    char buffer[sizeof(TOKEN_USER) + sizeof(SID) + sizeof(DWORD)*SID_MAX_SUB_AUTHORITIES];
+    DWORD len = sizeof(buffer);
+    HANDLE token;
+    BOOL ret;
+
+    if (!OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token )) return FALSE;
+    ret = GetTokenInformation( token, TokenUser, buffer, len, &len );
+    CloseHandle( token );
+    return ret && EqualSid( sid, ((TOKEN_USER *)buffer)->User.Sid );
+}
+
 BOOL WINAPI
 LookupAccountSidW(
 	IN LPCWSTR system,
@@ -857,6 +877,26 @@ LookupAccountSidW(
                 }
             }
             break;
+        }
+    }
+
+    if (dm == NULL && is_process_user_sid( sid )) {
+        DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+
+        computer_name = malloc( size * sizeof(WCHAR) );
+        if (computer_name && GetComputerNameW( computer_name, &size )) {
+            size = UNLEN + 1;
+            account_name = malloc( size * sizeof(WCHAR) );
+            if (account_name && GetUserNameW( account_name, &size )) {
+                ac = account_name;
+                dm = computer_name;
+                use = SidTypeUser;
+            }
+        }
+        if (dm == NULL) {
+            free( account_name );
+            free( computer_name );
+            account_name = computer_name = NULL;
         }
     }
 
