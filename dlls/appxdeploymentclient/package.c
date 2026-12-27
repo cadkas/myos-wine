@@ -26,8 +26,22 @@ struct package_manager
 {
     IPackageManager IPackageManager_iface;
     IPackageManager2 IPackageManager2_iface;
+#ifdef _WIN64
+    struct { const void *lpVtbl; } IPackageManager6_iface;   /* MyOS, see package_manager6_vtbl */
+#endif
     LONG ref;
 };
+
+#ifdef _WIN64
+/* MyOS: IPackageManager6 (ProvisionPackageForAllUsersAsync, AddPackageByAppInstallerFileAsync, ...).
+ * C++/WinRT callers ask for it and call through the result (Microsoft 365's Click-to-Run client
+ * read a NULL interface pointer and died with an access violation in its last setup task).  Every
+ * method answers E_NOTIMPL, which such callers turn into the "not implemented" error they handle.
+ * The interface is not in Wine's IDL, so the vtable is laid out by hand; the methods share one
+ * function that ignores its arguments, which only the 64-bit calling convention allows. */
+static const GUID IID_myos_IPackageManager6 =
+    { 0x0847e909, 0x53cd, 0x4e4f, { 0x83, 0x2e, 0x57, 0xd1, 0x80, 0xf6, 0xe4, 0x47 } };
+#endif
 
 static inline struct package_manager *impl_from_IPackageManager( IPackageManager *iface )
 {
@@ -56,6 +70,15 @@ static HRESULT WINAPI package_manager_QueryInterface( IPackageManager *iface, RE
         IInspectable_AddRef( *out );
         return S_OK;
     }
+
+#ifdef _WIN64
+    if (IsEqualGUID( iid, &IID_myos_IPackageManager6 ))
+    {
+        *out = &impl->IPackageManager6_iface;
+        IInspectable_AddRef( (IInspectable *)&impl->IPackageManager_iface );
+        return S_OK;
+    }
+#endif
 
     FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
     *out = NULL;
@@ -327,6 +350,73 @@ static const struct IPackageManager2Vtbl package_manager2_vtbl =
     package_manager2_StageUserDataAsync,
 };
 
+#ifdef _WIN64
+static inline IPackageManager *package_manager_from_6( void *iface )
+{
+    return &CONTAINING_RECORD( iface, struct package_manager, IPackageManager6_iface )->IPackageManager_iface;
+}
+
+static HRESULT WINAPI package_manager6_QueryInterface( void *iface, REFIID iid, void **out )
+{
+    return IPackageManager_QueryInterface( package_manager_from_6( iface ), iid, out );
+}
+
+static ULONG WINAPI package_manager6_AddRef( void *iface )
+{
+    return IPackageManager_AddRef( package_manager_from_6( iface ) );
+}
+
+static ULONG WINAPI package_manager6_Release( void *iface )
+{
+    return IPackageManager_Release( package_manager_from_6( iface ) );
+}
+
+static HRESULT WINAPI package_manager6_GetIids( void *iface, ULONG *count, IID **iids )
+{
+    return IPackageManager_GetIids( package_manager_from_6( iface ), count, iids );
+}
+
+static HRESULT WINAPI package_manager6_GetRuntimeClassName( void *iface, HSTRING *name )
+{
+    return IPackageManager_GetRuntimeClassName( package_manager_from_6( iface ), name );
+}
+
+static HRESULT WINAPI package_manager6_GetTrustLevel( void *iface, TrustLevel *level )
+{
+    return IPackageManager_GetTrustLevel( package_manager_from_6( iface ), level );
+}
+
+static HRESULT WINAPI package_manager6_ProvisionPackageForAllUsersAsync( void *iface, HSTRING family, void **operation )
+{
+    FIXME( "iface %p, family %s, operation %p stub!\n", iface, debugstr_hstring( family ), operation );
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI package_manager6_not_implemented( void *iface )
+{
+    FIXME( "iface %p: a method of IPackageManager6 behind ProvisionPackageForAllUsersAsync, stub!\n", iface );
+    return E_NOTIMPL;
+}
+
+static const void *const package_manager6_vtbl[] =
+{
+    package_manager6_QueryInterface,
+    package_manager6_AddRef,
+    package_manager6_Release,
+    package_manager6_GetIids,
+    package_manager6_GetRuntimeClassName,
+    package_manager6_GetTrustLevel,
+    package_manager6_ProvisionPackageForAllUsersAsync,
+    package_manager6_not_implemented,   /* AddPackageByAppInstallerFileAsync */
+    package_manager6_not_implemented,   /* RequestAddPackageByAppInstallerFileAsync */
+    package_manager6_not_implemented,   /* AddPackageAsync (volume, related set) */
+    package_manager6_not_implemented,   /* StagePackageAsync (volume, related set) */
+    package_manager6_not_implemented,   /* RequestAddPackageAsync */
+    package_manager6_not_implemented,   /* room for a longer interface than remembered */
+    package_manager6_not_implemented,
+};
+#endif
+
 struct package_manager_statics
 {
     IActivationFactory IActivationFactory_iface;
@@ -406,6 +496,9 @@ static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInsp
 
     impl->IPackageManager_iface.lpVtbl = &package_manager_vtbl;
     impl->IPackageManager2_iface.lpVtbl = &package_manager2_vtbl;
+#ifdef _WIN64
+    impl->IPackageManager6_iface.lpVtbl = package_manager6_vtbl;
+#endif
     impl->ref = 1;
 
     *instance = (IInspectable *)&impl->IPackageManager_iface;
