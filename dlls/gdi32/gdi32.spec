@@ -113,6 +113,7 @@
 @ stdcall D3DKMTCreateHwQueue(ptr) win32u.NtGdiDdDDICreateHwQueue
 @ stdcall D3DKMTCreateKeyedMutex(ptr) win32u.NtGdiDdDDICreateKeyedMutex
 @ stdcall D3DKMTCreateKeyedMutex2(ptr) win32u.NtGdiDdDDICreateKeyedMutex2
+@ stdcall D3DKMTCreateNativeFence(ptr)
 @ stdcall D3DKMTCreatePagingQueue(ptr) win32u.NtGdiDdDDICreatePagingQueue
 @ stdcall D3DKMTCreateSynchronizationObject(ptr) win32u.NtGdiDdDDICreateSynchronizationObject
 @ stdcall D3DKMTCreateSynchronizationObject2(ptr) win32u.NtGdiDdDDICreateSynchronizationObject2
@@ -145,6 +146,7 @@
 @ stdcall D3DKMTOpenKeyedMutex(ptr) win32u.NtGdiDdDDIOpenKeyedMutex
 @ stdcall D3DKMTOpenKeyedMutex2(ptr) win32u.NtGdiDdDDIOpenKeyedMutex2
 @ stdcall D3DKMTOpenKeyedMutexFromNtHandle(ptr) win32u.NtGdiDdDDIOpenKeyedMutexFromNtHandle
+@ stdcall D3DKMTOpenNativeFenceFromNtHandle(ptr)
 @ stdcall D3DKMTOpenNtHandleFromName(ptr) win32u.NtGdiDdDDIOpenNtHandleFromName
 @ stdcall D3DKMTOpenResource(ptr) win32u.NtGdiDdDDIOpenResource
 @ stdcall D3DKMTOpenResource2(ptr) win32u.NtGdiDdDDIOpenResource2
@@ -180,6 +182,7 @@
 @ stdcall D3DKMTSignalSynchronizationObjectFromGpu2(ptr) win32u.NtGdiDdDDISignalSynchronizationObjectFromGpu2
 @ stdcall D3DKMTSubmitCommand(ptr) win32u.NtGdiDdDDISubmitCommand
 @ stdcall D3DKMTSubmitCommandToHwQueue(ptr) win32u.NtGdiDdDDISubmitCommandToHwQueue
+@ stdcall D3DKMTSubmitPresentToHwQueue(ptr)
 @ stdcall D3DKMTSubmitSignalSyncObjectsToHwQueue(ptr) win32u.NtGdiDdDDISubmitSignalSyncObjectsToHwQueue
 @ stdcall D3DKMTSubmitWaitForSyncObjectsToHwQueue(ptr) win32u.NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue
 @ stdcall D3DKMTUnlock(ptr) win32u.NtGdiDdDDIUnlock

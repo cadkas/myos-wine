@@ -1118,6 +1118,37 @@ NTSTATUS WINAPI D3DKMTUnregisterTrimNotification( void *desc )
 }
 
 /***********************************************************************
+ *           D3DKMTCreateNativeFence    (GDI32.@)
+ *
+ * MyOS: native fences (WDDM 3.1) and hardware queues are not there; the functions exist because a
+ * driver's user-mode part may refuse to start when gdi32 lacks one of the names it looks up
+ * (Intel's Vulkan driver of 2026).
+ */
+NTSTATUS WINAPI D3DKMTCreateNativeFence( void *desc )
+{
+    FIXME( "(%p): native fences are not supported\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+/***********************************************************************
+ *           D3DKMTOpenNativeFenceFromNtHandle    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTOpenNativeFenceFromNtHandle( void *desc )
+{
+    FIXME( "(%p): native fences are not supported\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+/***********************************************************************
+ *           D3DKMTSubmitPresentToHwQueue    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTSubmitPresentToHwQueue( void *desc )
+{
+    FIXME( "(%p): hardware queues are not supported\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+/***********************************************************************
  *           D3DKMTSetVidPnSourceOwner1    (GDI32.@)
  */
 NTSTATUS WINAPI D3DKMTSetVidPnSourceOwner1( const void *desc )
