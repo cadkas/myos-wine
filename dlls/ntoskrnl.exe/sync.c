@@ -547,8 +547,14 @@ BOOLEAN WINAPI KeSetTimerEx( KTIMER *timer, LARGE_INTEGER duetime, LONG period, 
 
     EnterCriticalSection( &sync_cs );
 
+    /* MyOS (0090): release sync_cs across KeCancelTimer so its WaitForThreadpoolTimerCallbacks
+     * does not deadlock with ke_timer_complete_proc entering sync_cs while recursion count > 1. */
     if ((ret = timer->Header.Inserted))
+    {
+        LeaveCriticalSection( &sync_cs );
         KeCancelTimer(timer);
+        EnterCriticalSection( &sync_cs );
+    }
 
     timer->Header.Inserted = TRUE;
 
@@ -577,17 +583,16 @@ BOOLEAN WINAPI KeCancelTimer( KTIMER *timer )
     EnterCriticalSection( &sync_cs );
     if (timer->TimerListEntry.Blink)
     {
-        SetThreadpoolTimer((TP_TIMER *)timer->TimerListEntry.Blink, NULL, 0, 0);
+        /* MyOS (0090): detach TP_TIMER under sync_cs before waiting/closing outside sync_cs
+         * so concurrent KeCancelTimer/KeSetTimerEx calls cannot double-close or deadlock. */
+        TP_TIMER *tp = (TP_TIMER *)timer->TimerListEntry.Blink;
+        timer->TimerListEntry.Blink = NULL;
+        SetThreadpoolTimer(tp, NULL, 0, 0);
 
         LeaveCriticalSection( &sync_cs );
-        WaitForThreadpoolTimerCallbacks((TP_TIMER *)timer->TimerListEntry.Blink, TRUE);
+        WaitForThreadpoolTimerCallbacks(tp, TRUE);
+        CloseThreadpoolTimer(tp);
         EnterCriticalSection( &sync_cs );
-
-        if (timer->TimerListEntry.Blink)
-        {
-            CloseThreadpoolTimer((TP_TIMER *)timer->TimerListEntry.Blink);
-            timer->TimerListEntry.Blink = NULL;
-        }
     }
     timer->Header.SignalState = FALSE;
     if (timer->Header.WaitListHead.Blink && !*((ULONG_PTR *)&timer->Header.WaitListHead.Flink))
