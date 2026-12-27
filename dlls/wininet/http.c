@@ -2453,6 +2453,7 @@ static void create_cache_entry(http_request_t *req)
     WCHAR file_name[MAX_PATH+1];
     WCHAR *url;
     BOOL b = TRUE;
+    DWORD err;
 
     /* FIXME: We should free previous cache file earlier */
     if(req->req_file) {
@@ -2520,7 +2521,12 @@ static void create_cache_entry(http_request_t *req)
         return;
     }
 
-    create_req_file(file_name, &req->req_file);
+    if((err = create_req_file(file_name, &req->req_file)) != ERROR_SUCCESS) {
+        /* MyOS (0186): the answer is used without the cache */
+        ERR("could not open the new cache file %s: %lu\n", debugstr_w(file_name), err);
+        free(url);
+        return;
+    }
     req->req_file->url = url;
     req->content_pos = 0;
     req->cache_size = 0;

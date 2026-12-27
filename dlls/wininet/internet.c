@@ -4678,8 +4678,9 @@ DWORD create_req_file(const WCHAR *file_name, req_file_t **ret)
     req_file->file_handle = CreateFileW(req_file->file_name, GENERIC_READ, FILE_SHARE_READ|FILE_SHARE_WRITE,
               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if(req_file->file_handle == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();     /* MyOS (0186): the release deletes the file, which has an error of its own */
         req_file_release(req_file);
-        return GetLastError();
+        return err ? err : ERROR_OPEN_FAILED;
     }
 
     *ret = req_file;
