@@ -30,12 +30,20 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(slc);
 
+#define MYOS_SL_E_PRODUCT_SKU_NOT_INSTALLED    0xC004F015
+static HRESULT myos_sku_list(const SLID *app, UINT *count, SLID **ids);
+static HRESULT myos_service_info(const WCHAR *name, UINT *type, UINT *size, BYTE **value);
+static HRESULT myos_status_list(const SLID *app, const SLID *product, UINT *count, SL_LICENSING_STATUS **status);
+static HRESULT myos_sku_info(const SLID *product, const WCHAR *name, UINT *type, UINT *size, BYTE **value);
+
 HRESULT WINAPI SLGetLicensingStatusInformation(HSLC handle, const SLID *app, const SLID *product,
                                                LPCWSTR name, UINT *count, SL_LICENSING_STATUS **status)
 {
-    FIXME("(%p %p %p %s %p %p) stub\n", handle, app, product, debugstr_w(name), count, status );
+    FIXME("(%p %s %s %s %p %p) the installed products, none of them licensed\n", handle,
+          wine_dbgstr_guid(app), wine_dbgstr_guid(product), debugstr_w(name), count, status );
 
-    return SL_E_RIGHT_NOT_CONSUMED;
+    if (!count || !status) return E_INVALIDARG;
+    return myos_status_list(app, product, count, status);
 }
 
 HRESULT WINAPI SLOpen(HSLC *handle)
@@ -272,7 +280,9 @@ HRESULT WINAPI SLGetSLIDList(HSLC handle, UINT query_type, const SLID *query_id,
         return myos_store_list(L"\\licenses", count, ids);
     if (return_type == MYOS_SL_ID_PKEY)
         return myos_store_list(L"\\pkeys", count, ids);
-    /* applications, product SKUs and single licences would need the licence files read */
+    if (return_type == 1 /* SL_ID_PRODUCT_SKU */)
+        return myos_sku_list(query_type == 0 /* SL_ID_APPLICATION */ ? query_id : NULL, count, ids);
+    /* applications and single licences are not listed */
     *count = 0;
     *ids = LocalAlloc(LMEM_ZEROINIT, sizeof(SLID));
     return *ids ? S_OK : E_OUTOFMEMORY;
@@ -340,8 +350,10 @@ HRESULT WINAPI SLGetPolicyInformation(HSLC handle, const WCHAR *name, UINT *type
 HRESULT WINAPI SLGetProductSkuInformation(HSLC handle, const SLID *product, const WCHAR *name, UINT *type,
                                           UINT *size, BYTE **value)
 {
-    FIXME("(%p %s %s %p %p %p) not found\n", handle, wine_dbgstr_guid(product), debugstr_w(name), type, size, value);
-    return SL_E_VALUE_NOT_FOUND;
+    HRESULT hr = myos_sku_info(product, name, type, size, value);
+    FIXME("(%p %s %s %p %p %p) from the licence files: %#lx\n", handle, wine_dbgstr_guid(product),
+          debugstr_w(name), type, size, value, hr);
+    return hr;
 }
 
 HRESULT WINAPI SLGetApplicationInformation(HSLC handle, const SLID *app, const WCHAR *name, UINT *type,
@@ -353,8 +365,9 @@ HRESULT WINAPI SLGetApplicationInformation(HSLC handle, const SLID *app, const W
 
 HRESULT WINAPI SLGetServiceInformation(HSLC handle, const WCHAR *name, UINT *type, UINT *size, BYTE **value)
 {
-    FIXME("(%p %s %p %p %p) not found\n", handle, debugstr_w(name), type, size, value);
-    return SL_E_VALUE_NOT_FOUND;
+    HRESULT hr = myos_service_info(name, type, size, value);
+    FIXME("(%p %s %p %p %p) %#lx\n", handle, debugstr_w(name), type, size, value, hr);
+    return hr;
 }
 
 HRESULT WINAPI SLGetGenuineInformation(const SLID *app, const WCHAR *name, UINT *type, UINT *size, BYTE **value)
@@ -474,4 +487,279 @@ HRESULT WINAPI SLGetActiveLicenseInfo(HSLC handle, const SLID *product, UINT *si
     if (size) *size = 0;
     if (data) *data = NULL;
     return SL_E_VALUE_NOT_FOUND;
+}
+
+#include "winnls.h"
+/* ---- MyOS: what the installed licence files say about themselves --------------------------------
+ * A licence file names, in clear text, the product (SKU) and the application it belongs to and
+ * describes the product.  The platform's "which products are installed, and what is their state"
+ * is answered from that: every product with an installed licence file is listed, and its state is
+ * the true one here - unlicensed, because no product key is installed and nothing was activated.
+ * No licence is evaluated and no right is granted. */
+
+struct myos_lic
+{
+    char *text;
+    UINT  len;
+    GUID  sku;
+    GUID  app;
+    BOOL  has_sku, has_app;
+};
+
+static CRITICAL_SECTION myos_lic_cs;
+static CRITICAL_SECTION_DEBUG myos_lic_cs_debug =
+{
+    0, 0, &myos_lic_cs,
+    { &myos_lic_cs_debug.ProcessLocksList, &myos_lic_cs_debug.ProcessLocksList },
+    0, 0, { (DWORD_PTR)(__FILE__ ": myos_lic_cs") }
+};
+static CRITICAL_SECTION myos_lic_cs = { &myos_lic_cs_debug, -1, 0, 0, 0, 0 };
+static struct myos_lic *myos_lics;
+static UINT myos_lic_count;
+static UINT myos_lic_files = ~0u;
+
+static int myos_hexval(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* "{D7279DD0-E175-49FE-A623-8FC2FC00AFC4}" */
+static BOOL myos_parse_guid(const char *s, UINT len, GUID *id)
+{
+    BYTE b[16];
+    UINT i, n = 0;
+    int hi = -1;
+    for (i = 0; i < len && n < 16; i++)
+    {
+        int v = myos_hexval(s[i]);
+        if (v < 0) continue;
+        if (hi < 0) hi = v;
+        else { b[n++] = (BYTE)(hi << 4 | v); hi = -1; }
+    }
+    if (n != 16) return FALSE;
+    id->Data1 = (ULONG)b[0] << 24 | (ULONG)b[1] << 16 | (ULONG)b[2] << 8 | b[3];
+    id->Data2 = (USHORT)(b[4] << 8 | b[5]);
+    id->Data3 = (USHORT)(b[6] << 8 | b[7]);
+    memcpy(id->Data4, b + 8, 8);
+    return TRUE;
+}
+
+/* the value of <tm:infoStr name="NAME">value</tm:infoStr>; NULL when the file has none */
+static const char *myos_info_str(const struct myos_lic *lic, const char *name, UINT *len)
+{
+    static const char tag[] = "<tm:infoStr name=\"";
+    UINT nlen = (UINT)strlen(name), tlen = sizeof(tag) - 1, i, j;
+
+    if (lic->len < tlen + nlen + 2) return NULL;
+    for (i = 0; i + tlen + nlen + 2 <= lic->len; i++)
+    {
+        if (lic->text[i] != '<' || memcmp(lic->text + i, tag, tlen)) continue;
+        if (memcmp(lic->text + i + tlen, name, nlen)) continue;
+        if (lic->text[i + tlen + nlen] != '"' || lic->text[i + tlen + nlen + 1] != '>') continue;
+        j = i + tlen + nlen + 2;
+        for (i = j; i < lic->len && lic->text[i] != '<'; i++) ;
+        *len = i - j;
+        return lic->text + j;
+    }
+    return NULL;
+}
+
+static UINT myos_count_files(const WCHAR *pattern)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW(pattern, &fd);
+    UINT n = 0;
+    if (find == INVALID_HANDLE_VALUE) return 0;
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) n++; } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return n;
+}
+
+/* (re)read the store when its number of files changed; call with the lock held */
+static void myos_lics_load(void)
+{
+    WCHAR dir[MAX_PATH + 80], path[MAX_PATH + 400];
+    WIN32_FIND_DATAW fd;
+    HANDLE find;
+    UINT files, i;
+
+    myos_store_dir(dir, L"\\licenses");
+    lstrcpyW(path, dir);
+    lstrcatW(path, L"\\*.xrm-ms");
+    files = myos_count_files(path);
+    if (files == myos_lic_files) return;
+
+    for (i = 0; i < myos_lic_count; i++) LocalFree(myos_lics[i].text);
+    if (myos_lics) LocalFree(myos_lics);
+    myos_lics = NULL;
+    myos_lic_count = 0;
+    myos_lic_files = files;
+    if (!files) return;
+    if (!(myos_lics = LocalAlloc(LMEM_ZEROINIT, files * sizeof(*myos_lics)))) return;
+
+    find = FindFirstFileW(path, &fd);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do
+    {
+        struct myos_lic *lic = &myos_lics[myos_lic_count];
+        const char *v;
+        HANDLE file;
+        DWORD len, got = 0;
+        UINT vlen;
+
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (myos_lic_count >= files) break;
+        lstrcpyW(path, dir);
+        lstrcatW(path, L"\\");
+        lstrcatW(path, fd.cFileName);
+        file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (file == INVALID_HANDLE_VALUE) continue;
+        len = GetFileSize(file, NULL);
+        if (len && len < 0x1000000 && (lic->text = LocalAlloc(0, len)) &&
+            ReadFile(file, lic->text, len, &got, NULL) && got == len)
+        {
+            lic->len = len;
+            if ((v = myos_info_str(lic, "productSkuId", &vlen))) lic->has_sku = myos_parse_guid(v, vlen, &lic->sku);
+            if ((v = myos_info_str(lic, "applicationId", &vlen))) lic->has_app = myos_parse_guid(v, vlen, &lic->app);
+            myos_lic_count++;
+        }
+        else if (lic->text) { LocalFree(lic->text); lic->text = NULL; }
+        CloseHandle(file);
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+}
+
+/* the distinct products of an application (NULL: of every application); caller frees with LocalFree */
+static HRESULT myos_sku_list(const SLID *app, UINT *count, SLID **ids)
+{
+    SLID *list;
+    UINT i, j, n = 0;
+
+    EnterCriticalSection(&myos_lic_cs);
+    myos_lics_load();
+    if (!(list = LocalAlloc(LMEM_ZEROINIT, (myos_lic_count + 1) * sizeof(SLID))))
+    {
+        LeaveCriticalSection(&myos_lic_cs);
+        return E_OUTOFMEMORY;
+    }
+    for (i = 0; i < myos_lic_count; i++)
+    {
+        const struct myos_lic *lic = &myos_lics[i];
+        if (!lic->has_sku) continue;
+        if (app && (!lic->has_app || memcmp(&lic->app, app, sizeof(GUID)))) continue;
+        for (j = 0; j < n; j++) if (!memcmp(&list[j], &lic->sku, sizeof(GUID))) break;
+        if (j == n) list[n++] = lic->sku;
+    }
+    LeaveCriticalSection(&myos_lic_cs);
+    *count = n;
+    *ids = list;
+    return S_OK;
+}
+
+static HRESULT myos_status_list(const SLID *app, const SLID *product, UINT *count, SL_LICENSING_STATUS **status)
+{
+    SL_LICENSING_STATUS *list;
+    SLID *ids;
+    UINT i, n, out = 0;
+    HRESULT hr;
+
+    if (FAILED(hr = myos_sku_list(app, &n, &ids))) return hr;
+    if (!(list = LocalAlloc(LMEM_ZEROINIT, (n + 1) * sizeof(*list))))
+    {
+        LocalFree(ids);
+        return E_OUTOFMEMORY;
+    }
+    for (i = 0; i < n; i++)
+    {
+        if (product && memcmp(product, &ids[i], sizeof(GUID))) continue;
+        list[out].SkuId = ids[i];
+        list[out].eStatus = SL_LICENSING_STATUS_UNLICENSED;
+        list[out].hrReason = MYOS_SL_E_PKEY_NOT_INSTALLED;      /* no product key belongs to it */
+        out++;
+    }
+    LocalFree(ids);
+    if (product && !out)
+    {
+        LocalFree(list);
+        return MYOS_SL_E_PRODUCT_SKU_NOT_INSTALLED;
+    }
+    *count = out;
+    *status = list;
+    return S_OK;
+}
+
+/* a product's description of itself, from the first of its licence files that has the entry */
+static HRESULT myos_sku_info(const SLID *product, const WCHAR *name, UINT *type, UINT *size, BYTE **value)
+{
+    char key[64];
+    const char *v = NULL;
+    UINT i, vlen = 0, chars;
+    BOOL known = FALSE;
+    WCHAR *out;
+
+    if (!product || !name || !size || !value) return E_INVALIDARG;
+    if (!lstrcmpiW(name, L"Name")) strcpy(key, "productName");
+    else if (!lstrcmpiW(name, L"Description")) strcpy(key, "productDescription");
+    else if (!lstrcmpiW(name, L"Author")) strcpy(key, "productAuthor");
+    else
+    {
+        for (i = 0; name[i] && i < sizeof(key) - 1; i++)
+        {
+            if (name[i] > 0x7e || name[i] == '"' || name[i] == '<') return SL_E_VALUE_NOT_FOUND;
+            key[i] = (char)name[i];
+        }
+        key[i] = 0;
+        if (name[i]) return SL_E_VALUE_NOT_FOUND;
+    }
+
+    EnterCriticalSection(&myos_lic_cs);
+    myos_lics_load();
+    for (i = 0; i < myos_lic_count && !v; i++)
+    {
+        const struct myos_lic *lic = &myos_lics[i];
+        if (!lic->has_sku || memcmp(&lic->sku, product, sizeof(GUID))) continue;
+        known = TRUE;
+        v = myos_info_str(lic, key, &vlen);
+    }
+    if (!v)
+    {
+        LeaveCriticalSection(&myos_lic_cs);
+        return known ? SL_E_VALUE_NOT_FOUND : MYOS_SL_E_PRODUCT_SKU_NOT_INSTALLED;
+    }
+    chars = MultiByteToWideChar(CP_UTF8, 0, v, vlen, NULL, 0);
+    if (!(out = LocalAlloc(LMEM_ZEROINIT, (chars + 1) * sizeof(WCHAR))))
+    {
+        LeaveCriticalSection(&myos_lic_cs);
+        return E_OUTOFMEMORY;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, v, vlen, out, chars);
+    LeaveCriticalSection(&myos_lic_cs);
+    if (type) *type = SL_DATA_SZ;
+    *size = (chars + 1) * sizeof(WCHAR);
+    *value = (BYTE *)out;
+    return S_OK;
+}
+
+/* the service's own properties.  "ActivePlugins" is, on Windows, the list of the licensing
+ * service's plug-in modules; a program takes its absence for a damaged installation.  Here the
+ * one module that does the work is this library. */
+static HRESULT myos_service_info(const WCHAR *name, UINT *type, UINT *size, BYTE **value)
+{
+    WCHAR path[MAX_PATH + 16], *out;
+    UINT len;
+
+    if (!name || !size || !value) return E_INVALIDARG;
+    if (lstrcmpiW(name, L"ActivePlugins")) return SL_E_VALUE_NOT_FOUND;
+    GetSystemDirectoryW(path, MAX_PATH);
+    lstrcatW(path, L"\\sppc.dll");
+    len = lstrlenW(path);
+    if (!(out = LocalAlloc(LMEM_ZEROINIT, (len + 2) * sizeof(WCHAR)))) return E_OUTOFMEMORY;
+    memcpy(out, path, len * sizeof(WCHAR));          /* a list of strings: text, 0, 0 */
+    if (type) *type = SL_DATA_MULTI_SZ;
+    *size = (len + 2) * sizeof(WCHAR);
+    *value = (BYTE *)out;
+    return S_OK;
 }
