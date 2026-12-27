@@ -23,6 +23,7 @@
 #include "windef.h"
 #include "winbase.h"
 #include "winternl.h"
+#include "winreg.h"
 #include "ddk/wdm.h"
 #include "wine/debug.h"
 
@@ -1275,7 +1276,21 @@ static const struct { GUID guid; ULONG value; const char *name; } power_settings
     { {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}}, 1, "console display state (on)" },
     { {0x2b84c20e, 0xad23, 0x4ddf, {0x93, 0xdb, 0x05, 0xff, 0xbd, 0x7e, 0xfc, 0xa5}}, 1, "session display status (on)" },
     { {0x5d3e9a59, 0xe9d5, 0x4b00, {0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48}}, 0, "power source (AC)" },
+    /* MyOS (0147): unanswered, a driver takes 0 for these = "battery saver" */
+    { {0x7ec1751b, 0x60ed, 0x4588, {0xaf, 0xb5, 0x98, 0x19, 0xd3, 0xd7, 0x7d, 0x90}}, 2, "AMD Power Slider (better performance)" },
+    { {0x191f65b5, 0xd45c, 0x4a4f, {0x8a, 0xae, 0x1a, 0xb8, 0xbf, 0xd9, 0x80, 0xe6}}, 1, "ATI Powerplay (maximize performance)" },
+    { {0xa1662ab2, 0x9d34, 0x4e53, {0xba, 0x8b, 0x26, 0x39, 0xb9, 0xe2, 0x08, 0x57}}, 3, "switchable graphics (maximize performance)" },
+    { {0xe00958c0, 0xc213, 0x4ace, {0xac, 0x77, 0xfe, 0xcc, 0xed, 0x2e, 0xee, 0xa5}}, 0, "battery saver (off)" },
+    { {0xa7ad8041, 0xb45a, 0x4cae, {0x87, 0xa3, 0xee, 0xcb, 0xb4, 0x68, 0xa9, 0xe1}}, 100, "battery percentage" },
+    { {0x5ca83367, 0x6e45, 0x459f, {0xa2, 0x7b, 0x47, 0x6b, 0x1d, 0x01, 0xc9, 0x36}}, 0, "lid close action (nothing)" },
+    { {0x99ff10e7, 0x23b1, 0x4c07, {0xa9, 0xd1, 0x5c, 0x32, 0x06, 0xd7, 0x41, 0xb4}}, 1, "lid open action (display on)" },
 };
+/* the power plan: its value is a GUID, the "balanced" plan's */
+static const GUID power_plan_settings[] = {
+    {0x245d8541, 0x3943, 0x4422, {0xb0, 0x25, 0x13, 0xa7, 0x84, 0xf6, 0x79, 0xb7}},
+    {0x31f9f286, 0x5084, 0x42fe, {0xb7, 0x20, 0x2b, 0x02, 0x64, 0x99, 0x37, 0x63}},
+};
+static const GUID power_plan_balanced = {0x381b4222, 0xf694, 0x41f0, {0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e}};
 
 NTSTATUS WINAPI myos_PoRegisterPowerSettingCallback( DEVICE_OBJECT *dev, const GUID *setting, void *callback,
                                                      void *context, void **handle )
@@ -1284,6 +1299,17 @@ NTSTATUS WINAPI myos_PoRegisterPowerSettingCallback( DEVICE_OBJECT *dev, const G
     unsigned int i;
     if (handle) *handle = (void *)(ULONG_PTR)(0x4d790000 | InterlockedIncrement( &next ));
     if (!setting) return STATUS_SUCCESS;
+    for (i = 0; i < ARRAY_SIZE(power_plan_settings); i++)
+    {
+        if (!IsEqualGUID( setting, &power_plan_settings[i] )) continue;
+        ERR( "power setting power plan: callback gets the balanced one\n" );
+        if (callback)
+        {
+            GUID plan = power_plan_balanced;
+            ((NTSTATUS (WINAPI *)(const GUID *, void *, ULONG, void *))callback)( setting, &plan, sizeof(plan), context );
+        }
+        return STATUS_SUCCESS;
+    }
     for (i = 0; i < ARRAY_SIZE(power_settings); i++)
         if (IsEqualGUID( setting, &power_settings[i].guid )) break;
     if (i == ARRAY_SIZE(power_settings))
@@ -1295,6 +1321,17 @@ NTSTATUS WINAPI myos_PoRegisterPowerSettingCallback( DEVICE_OBJECT *dev, const G
     if (callback)
     {
         ULONG value = power_settings[i].value;
+        if (power_settings[i].guid.Data1 == 0x7ec1751b)
+        {
+            HKEY key;
+            DWORD slider, size = sizeof(slider), type;
+            if (!RegOpenKeyExW( HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Services\\DXGKrnl\\Parameters", 0, KEY_READ, &key ))
+            {
+                if (!RegQueryValueExW( key, L"PowerSlider", NULL, &type, (BYTE *)&slider, &size ) && type == REG_DWORD && slider <= 3)
+                    ERR( "AMD Power Slider: %u by the registry\n", (unsigned int)(value = slider) );
+                RegCloseKey( key );
+            }
+        }
         ((NTSTATUS (WINAPI *)(const GUID *, void *, ULONG, void *))callback)( setting, &value, sizeof(value), context );
     }
     return STATUS_SUCCESS;
