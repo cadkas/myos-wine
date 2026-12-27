@@ -77,7 +77,9 @@ static NTSTATUS get_device_id( DEVICE_OBJECT *device, BUS_QUERY_ID_TYPE type, WC
     KEVENT event;
     IRP *irp;
 
-    device = IoGetAttachedDevice( device );
+    /* MyOS (0136): the bus driver's own device is asked, not the top of the stack.  Windows asks before a
+     * function driver exists; a driver that calls IoGetDeviceProperty inside its AddDevice (AMD's display
+     * driver) got this request itself while its device extension was half made, and crashed. */
 
     KeInitializeEvent( &event, NotificationEvent, FALSE );
     if (!(irp = IoBuildSynchronousFsdRequest( IRP_MJ_PNP, device, NULL, 0, NULL, &event, &irp_status )))
@@ -269,7 +271,9 @@ static NTSTATUS get_device_caps( DEVICE_OBJECT *device, DEVICE_CAPABILITIES *cap
     caps->Address = 0xffffffff;
     caps->UINumber = 0xffffffff;
 
-    device = IoGetAttachedDevice( device );
+    /* MyOS (0136): the bus driver's own device is asked, not the top of the stack.  Windows asks before a
+     * function driver exists; a driver that calls IoGetDeviceProperty inside its AddDevice (AMD's display
+     * driver) got this request itself while its device extension was half made, and crashed. */
 
     KeInitializeEvent( &event, NotificationEvent, FALSE );
     if (!(irp = IoBuildSynchronousFsdRequest( IRP_MJ_PNP, device, NULL, 0, NULL, NULL, &irp_status )))
