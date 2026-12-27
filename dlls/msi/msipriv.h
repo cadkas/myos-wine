@@ -450,6 +450,9 @@ typedef struct tagMSIPACKAGE
     HANDLE custom_server_32_pipe;
     HANDLE custom_server_64_pipe;
 
+    int allusers_asked;     /* MyOS: ALLUSERS and MSIINSTALLPERUSER as they were asked for */
+    BOOL per_user_asked;
+
     LPWSTR PackagePath;
     LPWSTR ProductCode;
     LPWSTR localfile;
@@ -913,6 +916,9 @@ extern UINT msi_package_add_media_disk(MSIPACKAGE *, DWORD, DWORD, DWORD, LPWSTR
 extern UINT msi_clone_properties(MSIDATABASE *);
 extern UINT msi_set_context(MSIPACKAGE *);
 extern void msi_adjust_privilege_properties(MSIPACKAGE *);
+extern void msi_restore_privilege_properties(MSIPACKAGE *);
+extern void msi_set_shell_folders(MSIPACKAGE *);
+extern WCHAR *msi_own_shell_path(const WCHAR *);
 extern UINT MSI_GetFeatureCost(MSIPACKAGE *, MSIFEATURE *, MSICOSTTREE, INSTALLSTATE, LPINT);
 
 /* for deformating */

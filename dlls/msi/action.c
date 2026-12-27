@@ -3882,7 +3882,14 @@ static UINT ITERATE_RemoveShortcuts( MSIRECORD *row, LPVOID param )
 
     link_file = get_link_file( package, row );
     TRACE("Removing shortcut file %s\n", debugstr_w( link_file ));
-    if (!msi_delete_file( package, link_file )) WARN( "failed to remove shortcut file %lu\n", GetLastError() );
+    if (!msi_delete_file( package, link_file ))
+    {
+        WCHAR *own = link_file ? msi_own_shell_path( link_file ) : NULL;
+
+        /* setups for all users left them in the user's folders before */
+        if (!own || !msi_delete_file( package, own )) WARN( "failed to remove shortcut file %lu\n", GetLastError() );
+        free( own );
+    }
     free( link_file );
 
     return ERROR_SUCCESS;
@@ -7936,6 +7943,7 @@ UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
         msi_set_sourcedir_props(package, FALSE);
     }
 
+    msi_restore_privilege_properties( package );
     rc = msi_parse_command_line( package, szCommandLine, FALSE );
     if (rc != ERROR_SUCCESS)
         return rc;
@@ -7951,6 +7959,7 @@ UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
     msi_set_original_database_property( package->db, szPackagePath );
     msi_parse_command_line( package, szCommandLine, FALSE );
     msi_adjust_privilege_properties( package );
+    msi_set_shell_folders( package );
     msi_set_context( package );
 
     productcode = msi_dup_property( package->db, L"ProductCode" );

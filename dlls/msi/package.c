@@ -623,7 +623,7 @@ static VOID set_installer_properties(MSIPACKAGE *package)
     WCHAR *ptr;
     RTL_OSVERSIONINFOEXW OSVersion;
     MEMORYSTATUSEX msex;
-    DWORD verval, len, type;
+    DWORD verval, len;
     WCHAR pth[MAX_PATH], verstr[11], bufstr[22];
     HDC dc;
     HKEY hkey;
@@ -653,31 +653,6 @@ static VOID set_installer_properties(MSIPACKAGE *package)
     SHGetFolderPathW(NULL, CSIDL_SENDTO, NULL, 0, pth);
     lstrcatW(pth, L"\\");
     msi_set_property( package->db, L"SendToFolder", pth, -1 );
-
-    SHGetFolderPathW(NULL, CSIDL_STARTMENU, NULL, 0, pth);
-    lstrcatW(pth, L"\\");
-    msi_set_property( package->db, L"StartMenuFolder", pth, -1 );
-
-    SHGetFolderPathW(NULL, CSIDL_STARTUP, NULL, 0, pth);
-    lstrcatW(pth, L"\\");
-    msi_set_property( package->db, L"StartupFolder", pth, -1 );
-
-    SHGetFolderPathW(NULL, CSIDL_TEMPLATES, NULL, 0, pth);
-    lstrcatW(pth, L"\\");
-    msi_set_property( package->db, L"TemplateFolder", pth, -1 );
-
-    SHGetFolderPathW(NULL, CSIDL_DESKTOP, NULL, 0, pth);
-    lstrcatW(pth, L"\\");
-    msi_set_property( package->db, L"DesktopFolder", pth, -1 );
-
-    /* FIXME: set to AllUsers profile path if ALLUSERS is set */
-    SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, 0, pth);
-    lstrcatW(pth, L"\\");
-    msi_set_property( package->db, L"ProgramMenuFolder", pth, -1 );
-
-    SHGetFolderPathW(NULL, CSIDL_ADMINTOOLS, NULL, 0, pth);
-    lstrcatW(pth, L"\\");
-    msi_set_property( package->db, L"AdminToolsFolder", pth, -1 );
 
     SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, pth);
     lstrcatW(pth, L"\\");
@@ -767,9 +742,6 @@ static VOID set_installer_properties(MSIPACKAGE *package)
     len = swprintf( bufstr, ARRAY_SIZE(bufstr), L"%u", MSI_MAJORVERSION * 100 );
     msi_set_property( package->db, L"VersionDatabase", bufstr, len );
 
-    RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0,
-        KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hkey);
-
     GetNativeSystemInfo( &sys_info );
     len = swprintf( bufstr, ARRAY_SIZE(bufstr), L"%d", sys_info.wProcessorLevel );
     msi_set_property( package->db, L"Intel", bufstr, len );
@@ -778,16 +750,6 @@ static VOID set_installer_properties(MSIPACKAGE *package)
         wcscpy( pth, sysdir );
         PathAddBackslashW( pth );
         msi_set_property( package->db, L"SystemFolder", pth, -1 );
-
-        len = sizeof(pth);
-        RegQueryValueExW(hkey, L"ProgramFilesDir", 0, &type, (BYTE *)pth, &len);
-        PathAddBackslashW( pth );
-        msi_set_property( package->db, L"ProgramFilesFolder", pth, -1 );
-
-        len = sizeof(pth);
-        RegQueryValueExW(hkey, L"CommonFilesDir", 0, &type, (BYTE *)pth, &len);
-        PathAddBackslashW( pth );
-        msi_set_property( package->db, L"CommonFilesFolder", pth, -1 );
     }
     else if (sys_info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ||
              sys_info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64)
@@ -803,29 +765,9 @@ static VOID set_installer_properties(MSIPACKAGE *package)
         GetSystemWow64DirectoryW( pth, MAX_PATH );
         PathAddBackslashW( pth );
         msi_set_property( package->db, L"SystemFolder", pth, -1 );
-
-        len = sizeof(pth);
-        RegQueryValueExW(hkey, L"ProgramFilesDir", 0, &type, (BYTE *)pth, &len);
-        PathAddBackslashW( pth );
-        msi_set_property( package->db, L"ProgramFiles64Folder", pth, -1 );
-
-        len = sizeof(pth);
-        RegQueryValueExW(hkey, L"ProgramFilesDir (x86)", 0, &type, (BYTE *)pth, &len);
-        PathAddBackslashW( pth );
-        msi_set_property( package->db, L"ProgramFilesFolder", pth, -1 );
-
-        len = sizeof(pth);
-        RegQueryValueExW(hkey, L"CommonFilesDir", 0, &type, (BYTE *)pth, &len);
-        PathAddBackslashW( pth );
-        msi_set_property( package->db, L"CommonFiles64Folder", pth, -1 );
-
-        len = sizeof(pth);
-        RegQueryValueExW(hkey, L"CommonFilesDir (x86)", 0, &type, (BYTE *)pth, &len);
-        PathAddBackslashW( pth );
-        msi_set_property( package->db, L"CommonFilesFolder", pth, -1 );
     }
 
-    RegCloseKey(hkey);
+    msi_set_shell_folders( package );
 
     /* Screen properties. */
     dc = GetDC(0);
@@ -954,14 +896,120 @@ static UINT load_admin_properties(MSIPACKAGE *package)
     return r;
 }
 
+/* MyOS: a setup for all users puts its shortcuts into the folders of all users, one for this user into his own
+ * (measured: build/apptest/apps/msifold.vbs) */
+static const struct
+{
+    const WCHAR *prop;
+    int own, all;
+}
+shell_folders[] =
+{
+    { L"AdminToolsFolder",  CSIDL_ADMINTOOLS, CSIDL_COMMON_ADMINTOOLS },
+    { L"DesktopFolder",     CSIDL_DESKTOP,    CSIDL_COMMON_DESKTOPDIRECTORY },
+    { L"ProgramMenuFolder", CSIDL_PROGRAMS,   CSIDL_COMMON_PROGRAMS },
+    { L"StartMenuFolder",   CSIDL_STARTMENU,  CSIDL_COMMON_STARTMENU },
+    { L"StartupFolder",     CSIDL_STARTUP,    CSIDL_COMMON_STARTUP },
+    { L"TemplateFolder",    CSIDL_TEMPLATES,  CSIDL_COMMON_TEMPLATES },
+};
+
+void msi_set_shell_folders( MSIPACKAGE *package )
+{
+    static const struct { const WCHAR *prop, *value, *own; } programs32[] =
+    {
+        { L"ProgramFilesFolder",   L"ProgramFilesDir",       L"\\Programs\\" },
+        { L"CommonFilesFolder",    L"CommonFilesDir",        L"\\Programs\\Common\\" },
+    },
+    programs64[] =
+    {
+        { L"ProgramFiles64Folder", L"ProgramFilesDir",       L"\\Programs\\" },
+        { L"ProgramFilesFolder",   L"ProgramFilesDir (x86)", L"\\Programs\\" },
+        { L"CommonFiles64Folder",  L"CommonFilesDir",        L"\\Programs\\Common\\" },
+        { L"CommonFilesFolder",    L"CommonFilesDir (x86)",  L"\\Programs\\Common\\" },
+    }, *programs = programs64;
+    BOOL all = msi_get_property_int( package->db, L"ALLUSERS", 0 ) != 0;
+    BOOL own_programs = !all && msi_get_property_int( package->db, L"MSIINSTALLPERUSER", 0 ) == 1;
+    unsigned int i, count = ARRAY_SIZE(programs64);
+    WCHAR path[MAX_PATH + 32];
+    SYSTEM_INFO info;
+    HKEY hkey;
+
+    for (i = 0; i < ARRAY_SIZE(shell_folders); i++)
+    {
+        int csidl = all ? shell_folders[i].all : shell_folders[i].own;
+
+        path[0] = 0;
+        SHGetFolderPathW( NULL, csidl | CSIDL_FLAG_DONT_VERIFY, NULL, 0, path );
+        lstrcatW( path, L"\\" );
+        msi_set_property( package->db, shell_folders[i].prop, path, -1 );
+    }
+
+    GetNativeSystemInfo( &info );
+    if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL)
+    {
+        programs = programs32;
+        count = ARRAY_SIZE(programs32);
+    }
+    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0,
+                       KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hkey )) return;
+    for (i = 0; i < count; i++)
+    {
+        DWORD type, len = MAX_PATH * sizeof(WCHAR);
+
+        path[0] = 0;
+        if (own_programs)
+        {
+            SHGetFolderPathW( NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_DONT_VERIFY, NULL, 0, path );
+            lstrcatW( path, programs[i].own );
+        }
+        else if (!RegQueryValueExW( hkey, programs[i].value, 0, &type, (BYTE *)path, &len )) PathAddBackslashW( path );
+        msi_set_property( package->db, programs[i].prop, path, -1 );
+    }
+    RegCloseKey( hkey );
+}
+
+/* where a file in one of the folders of all users lies when only this user has it: that is where shortcuts went before */
+WCHAR *msi_own_shell_path( const WCHAR *path )
+{
+    unsigned int i, len, best = 0, best_len = 0;
+    WCHAR folder[MAX_PATH], *ret;
+
+    for (i = 0; i < ARRAY_SIZE(shell_folders); i++)
+    {
+        if (SHGetFolderPathW( NULL, shell_folders[i].all | CSIDL_FLAG_DONT_VERIFY, NULL, 0, folder ) != S_OK) continue;
+        len = lstrlenW( folder );
+        if (len > best_len && !wcsnicmp( path, folder, len ) && path[len] == '\\')
+        {
+            best = i;
+            best_len = len;
+        }
+    }
+    if (!best_len) return NULL;
+    if (SHGetFolderPathW( NULL, shell_folders[best].own | CSIDL_FLAG_DONT_VERIFY, NULL, 0, folder ) != S_OK) return NULL;
+    if (!(ret = malloc( (lstrlenW( folder ) + lstrlenW( path + best_len ) + 1) * sizeof(WCHAR) ))) return NULL;
+    lstrcpyW( ret, folder );
+    lstrcatW( ret, path + best_len );
+    return ret;
+}
+
+/* the command line may ask for something else than the package: let it start from what was asked for */
+void msi_restore_privilege_properties( MSIPACKAGE *package )
+{
+    if (package->allusers_asked == 2) msi_set_property( package->db, L"ALLUSERS", L"2", -1 );
+    if (package->per_user_asked) msi_set_property( package->db, L"MSIINSTALLPERUSER", L"1", -1 );
+}
+
 void msi_adjust_privilege_properties( MSIPACKAGE *package )
 {
     /* FIXME: this should depend on the user's privileges */
-    if (msi_get_property_int( package->db, L"ALLUSERS", 0 ) == 2)
+    package->allusers_asked = msi_get_property_int( package->db, L"ALLUSERS", 0 );
+    package->per_user_asked = msi_get_property_int( package->db, L"MSIINSTALLPERUSER", 0 ) == 1;
+    if (package->allusers_asked == 2)
     {
-        TRACE("resetting ALLUSERS property from 2 to 1\n");
-        msi_set_property( package->db, L"ALLUSERS", L"1", -1 );
+        TRACE("this package can do both, for this user only: %d\n", package->per_user_asked);
+        msi_set_property( package->db, L"ALLUSERS", package->per_user_asked ? L"" : L"1", -1 );
     }
+    else if (package->per_user_asked) msi_set_property( package->db, L"MSIINSTALLPERUSER", L"", -1 );
     msi_set_property( package->db, L"AdminUser", L"1", -1 );
     msi_set_property( package->db, L"Privileged", L"1", -1 );
     msi_set_property( package->db, L"MsiRunningElevated", L"1", -1 );
@@ -1502,7 +1550,11 @@ UINT MSI_OpenPackageW(LPCWSTR szPackage, DWORD dwOptions, MSIPACKAGE **pPackage)
         }
         index++;
     }
-    if (index) msi_adjust_privilege_properties( package );
+    if (index)
+    {
+        msi_adjust_privilege_properties( package );
+        msi_set_shell_folders( package );
+    }
 
     r = msi_set_original_database_property( package->db, szPackage );
     if (r != ERROR_SUCCESS)

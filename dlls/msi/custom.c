@@ -553,11 +553,13 @@ UINT CDECL __wine_msi_call_dll_function(DWORD client_pid, const GUID *guid)
         {
             r = custom_proc_wrapper( fn, hPackage );
         }
-        __EXCEPT_PAGE_FAULT
+        __EXCEPT_ALL
         {
-            ERR( "Custom action (%s:%s) caused a page fault: %#lx\n",
+            /* MyOS: not only page faults: an exception nobody catches ends the action, not the server that runs all of
+             * them (Foxit's setup throws one in an action that may fail, the next one then failed for good) */
+            r = GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+            ERR( "Custom action (%s:%s) raised an exception: %#lx\n",
                  debugstr_w(dll), debugstr_a(proc), GetExceptionCode() );
-            r = ERROR_SUCCESS;
         }
         __ENDTRY;
     }
@@ -593,13 +595,22 @@ static DWORD custom_start_server(MSIPACKAGE *package, DWORD arch)
     PROCESS_INFORMATION pi = {0};
     STARTUPINFOW si = {0};
     WCHAR buffer[24];
+    HANDLE *server = arch == SCS_32BIT_BINARY ? &package->custom_server_32_process : &package->custom_server_64_process;
+    HANDLE *server_pipe = arch == SCS_32BIT_BINARY ? &package->custom_server_32_pipe : &package->custom_server_64_pipe;
     HANDLE token;
     void *cookie;
     HANDLE pipe;
 
-    if ((arch == SCS_32BIT_BINARY && package->custom_server_32_process) ||
-        (arch == SCS_64BIT_BINARY && package->custom_server_64_process))
-        return ERROR_SUCCESS;
+    if (*server)
+    {
+        if (WaitForSingleObject( *server, 0 ) != WAIT_OBJECT_0) return ERROR_SUCCESS;
+
+        /* MyOS: an action has ended the server; the next one gets a new server */
+        WARN( "the custom action server has ended, starting another one\n" );
+        CloseHandle( *server );
+        CloseHandle( *server_pipe );
+        *server = *server_pipe = NULL;
+    }
 
     swprintf(buffer, ARRAY_SIZE(buffer), L"\\\\.\\pipe\\msica_%x_%d",
              GetCurrentProcessId(), arch == SCS_32BIT_BINARY ? 32 : 64);
@@ -660,43 +671,52 @@ void custom_stop_server(HANDLE process, HANDLE pipe)
     CloseHandle(pipe);
 }
 
+static BOOL custom_run_action( HANDLE pipe, const GUID *guid, DWORD64 *thread )
+{
+    DWORD size;
+
+    return WriteFile( pipe, guid, sizeof(*guid), &size, NULL ) && size == sizeof(*guid) &&
+           ReadFile( pipe, thread, sizeof(*thread), &size, NULL ) && size == sizeof(*thread);
+}
+
 static DWORD WINAPI custom_client_thread(void *arg)
 {
     custom_action_info *info = arg;
+    BOOL again = FALSE;
     DWORD64 thread64;
     HANDLE process;
     HANDLE thread;
     HANDLE pipe;
-    DWORD size;
     DWORD rc;
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED); /* needed to marshal streams */
 
-    if (info->arch == SCS_32BIT_BINARY)
-    {
-        process = info->package->custom_server_32_process;
-        pipe = info->package->custom_server_32_pipe;
-    }
-    else
-    {
-        process = info->package->custom_server_64_process;
-        pipe = info->package->custom_server_64_pipe;
-    }
-
     EnterCriticalSection(&custom_action_cs);
 
-    if (!WriteFile(pipe, &info->guid, sizeof(info->guid), &size, NULL) ||
-        size != sizeof(info->guid))
+    for (;;)
     {
-        ERR("failed to write to custom action client pipe: %lu\n", GetLastError());
-        LeaveCriticalSection(&custom_action_cs);
-        return GetLastError();
-    }
-    if (!ReadFile(pipe, &thread64, sizeof(thread64), &size, NULL) || size != sizeof(thread64))
-    {
-        ERR("failed to read from custom action client pipe: %lu\n", GetLastError());
-        LeaveCriticalSection(&custom_action_cs);
-        return GetLastError();
+        if (info->arch == SCS_32BIT_BINARY)
+        {
+            process = info->package->custom_server_32_process;
+            pipe = info->package->custom_server_32_pipe;
+        }
+        else
+        {
+            process = info->package->custom_server_64_process;
+            pipe = info->package->custom_server_64_pipe;
+        }
+
+        if (custom_run_action( pipe, &info->guid, &thread64 )) break;
+        rc = GetLastError();
+
+        /* MyOS: the action before has ended the server, which was still on its way out when this one was started */
+        if (again || WaitForSingleObject( process, 10000 ) || custom_start_server( info->package, info->arch ))
+        {
+            ERR("the custom action server does not answer: %lu\n", rc);
+            LeaveCriticalSection(&custom_action_cs);
+            return rc ? rc : ERROR_INSTALL_FAILURE;
+        }
+        again = TRUE;
     }
 
     LeaveCriticalSection(&custom_action_cs);
