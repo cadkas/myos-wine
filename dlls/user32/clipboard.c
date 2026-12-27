@@ -351,19 +351,94 @@ static HANDLE render_synthesized_textW( HANDLE data, UINT from )
     return ret;
 }
 
+/* MyOS: a picture on the clipboard in its parts.  CF_DIB: header, three masks (BI_BITFIELDS) or the palette, pixels; CF_DIBV5: the masks stand in
+ * the header - Windows' own CF_DIBV5 repeats them behind it.  (Measured on Windows 11: build/apptest/apps/clippic.c) */
+struct dib_parts
+{
+    const BITMAPINFOHEADER *head;
+    const DWORD *masks;         /* three of them, or none */
+    const BYTE  *colors, *bits;
+    SIZE_T       color_size, bits_size;
+};
+
+static BOOL get_dib_parts( const void *data, SIZE_T size, struct dib_parts *dib )
+{
+    const BITMAPINFOHEADER *head = data;
+    const BITMAPV5HEADER *v5 = data;
+    const BYTE *pos = data, *end = pos + size;
+    ULONGLONG line, bits;
+    unsigned int colors;
+
+    if (size < sizeof(*head) || head->biSize < sizeof(*head) || head->biSize > size) return FALSE;
+    if (head->biWidth <= 0 || !head->biHeight || !head->biBitCount || head->biBitCount > 64) return FALSE;
+    memset( dib, 0, sizeof(*dib) );
+    dib->head = head;
+    pos += head->biSize;
+    line = ((ULONGLONG)head->biWidth * max( head->biPlanes, 1 ) * head->biBitCount + 31) / 32 * 4;
+    bits = line * abs( head->biHeight );
+    if (head->biCompression != BI_RGB && head->biCompression != BI_BITFIELDS) bits = head->biSizeImage;
+
+    if (head->biCompression == BI_BITFIELDS)
+    {
+        if (head->biSize >= FIELD_OFFSET( BITMAPV5HEADER, bV5AlphaMask ))
+        {
+            dib->masks = &v5->bV5RedMask;
+            if (end - pos >= 3 * sizeof(DWORD) + bits && !memcmp( pos, dib->masks, 3 * sizeof(DWORD) )) pos += 3 * sizeof(DWORD);
+        }
+        else
+        {
+            if (end - pos < 3 * sizeof(DWORD)) return FALSE;
+            dib->masks = (const DWORD *)pos;
+            pos += 3 * sizeof(DWORD);
+        }
+    }
+    colors = min( head->biClrUsed, 256 );
+    if (!colors && head->biBitCount <= 8) colors = 1 << head->biBitCount;
+    dib->colors = pos;
+    dib->color_size = colors * sizeof(RGBQUAD);
+    if (end - pos < dib->color_size || end - pos - dib->color_size < bits) return FALSE;  /* pixels are missing */
+    dib->bits = pos + dib->color_size;
+    dib->bits_size = bits;
+    return TRUE;
+}
+
+static HANDLE create_dib( const struct dib_parts *dib, UINT format )
+{
+    SIZE_T head_size = format == CF_DIBV5 ? sizeof(BITMAPV5HEADER) : sizeof(BITMAPINFOHEADER);
+    SIZE_T mask_size = dib->masks ? 3 * sizeof(DWORD) : 0;
+    BITMAPV5HEADER *v5;
+    BYTE *pos;
+
+    if (!(v5 = GlobalAlloc( GMEM_FIXED, head_size + mask_size + dib->color_size + dib->bits_size ))) return 0;
+    memset( v5, 0, head_size );
+    memcpy( v5, dib->head, sizeof(BITMAPINFOHEADER) );
+    v5->bV5Size = head_size;
+    if (format == CF_DIBV5)
+    {
+        if (dib->masks) memcpy( &v5->bV5RedMask, dib->masks, 3 * sizeof(DWORD) );
+        v5->bV5CSType = LCS_sRGB;
+        v5->bV5Intent = LCS_GM_IMAGES;
+    }
+    pos = (BYTE *)v5 + head_size;
+    if (mask_size) memcpy( pos, dib->masks, mask_size );
+    pos += mask_size;
+    memcpy( pos, dib->colors, dib->color_size );
+    memcpy( pos + dib->color_size, dib->bits, dib->bits_size );
+    return v5;
+}
+
 /* render a synthesized bitmap based on the DIB clipboard data */
 static HANDLE render_synthesized_bitmap( HANDLE data, UINT from )
 {
-    BITMAPINFO *bmi;
+    struct dib_parts dib;
+    void *ptr;
     HANDLE ret = 0;
     HDC hdc = NtUserGetDC( 0 );
 
-    if ((bmi = GlobalLock( data )))
+    if ((ptr = GlobalLock( data )))
     {
-        /* FIXME: validate data size */
-        ret = CreateDIBitmap( hdc, &bmi->bmiHeader, CBM_INIT,
-                              (char *)bmi + bitmap_info_size( bmi, DIB_RGB_COLORS ),
-                              bmi, DIB_RGB_COLORS );
+        if (get_dib_parts( ptr, GlobalSize( data ), &dib ))
+            ret = CreateDIBitmap( hdc, dib.head, CBM_INIT, dib.bits, (const BITMAPINFO *)dib.head, DIB_RGB_COLORS );
         GlobalUnlock( data );
     }
     NtUserReleaseDC( 0, hdc );
@@ -373,56 +448,45 @@ static HANDLE render_synthesized_bitmap( HANDLE data, UINT from )
 /* render a synthesized DIB based on the clipboard data */
 static HANDLE render_synthesized_dib( HANDLE data, UINT format, UINT from )
 {
-    BITMAPINFO *bmi, *src;
-    DWORD src_size, header_size, bits_size;
+    struct dib_parts dib;
+    BITMAPINFOHEADER head;
+    BITMAPINFO *info;
     HANDLE ret = 0;
-    HDC hdc = NtUserGetDC( 0 );
+    BYTE *bits;
+    HDC hdc;
+    void *ptr;
 
-    if (from == CF_BITMAP)
+    if (from != CF_BITMAP)
     {
-        BITMAPV5HEADER header;
-
-        memset( &header, 0, sizeof(header) );
-        header.bV5Size = (format == CF_DIBV5) ? sizeof(BITMAPV5HEADER) : sizeof(BITMAPINFOHEADER);
-        if (!GetDIBits( hdc, data, 0, 0, NULL, (BITMAPINFO *)&header, DIB_RGB_COLORS )) goto done;
-
-        header_size = bitmap_info_size( (BITMAPINFO *)&header, DIB_RGB_COLORS );
-        if (!(ret = GlobalAlloc( GMEM_FIXED, header_size + header.bV5SizeImage ))) goto done;
-        bmi = (BITMAPINFO *)ret;
-        memset( bmi, 0, header_size );
-        memcpy( bmi, &header, header.bV5Size );
-        GetDIBits( hdc, data, 0, abs(header.bV5Height), (char *)bmi + header_size, bmi, DIB_RGB_COLORS );
-    }
-    else
-    {
-        SIZE_T size = GlobalSize( data );
-
-        if (size < sizeof(*bmi)) goto done;
-        if (!(src = GlobalLock( data ))) goto done;
-
-        src_size = bitmap_info_size( src, DIB_RGB_COLORS );
-        if (size <= src_size)
-        {
-            GlobalUnlock( data );
-            goto done;
-        }
-        bits_size = size - src_size;
-        header_size = (format == CF_DIBV5) ? sizeof(BITMAPV5HEADER) :
-            offsetof( BITMAPINFO, bmiColors[src->bmiHeader.biCompression == BI_BITFIELDS ? 3 : 0] );
-
-        if ((ret = GlobalAlloc( GMEM_FIXED, header_size + bits_size )))
-        {
-            bmi = (BITMAPINFO *)ret;
-            memset( bmi, 0, header_size );
-            memcpy( bmi, src, min( header_size, src_size ));
-            bmi->bmiHeader.biSize = header_size;
-            /* FIXME: convert colors according to DIBv5 color profile */
-            memcpy( (char *)bmi + header_size, (char *)src + src_size, bits_size );
-        }
+        if (!(ptr = GlobalLock( data ))) return 0;
+        if (get_dib_parts( ptr, GlobalSize( data ), &dib )) ret = create_dib( &dib, format );
         GlobalUnlock( data );
+        return ret;
     }
 
-done:
+    hdc = NtUserGetDC( 0 );
+    memset( &head, 0, sizeof(head) );
+    head.biSize = sizeof(head);
+    if (GetDIBits( hdc, data, 0, 0, NULL, (BITMAPINFO *)&head, DIB_RGB_COLORS ) &&
+        (info = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(head) + 256 * sizeof(RGBQUAD) + head.biSizeImage )))
+    {
+        info->bmiHeader = head;
+        bits = (BYTE *)info + sizeof(head) + 256 * sizeof(RGBQUAD);
+        if (GetDIBits( hdc, data, 0, abs( head.biHeight ), bits, info, DIB_RGB_COLORS ))
+        {
+            memset( &dib, 0, sizeof(dib) );
+            info->bmiHeader.biClrUsed = info->bmiHeader.biClrImportant = 0;
+            info->bmiHeader.biXPelsPerMeter = info->bmiHeader.biYPelsPerMeter = 0;
+            dib.head = &info->bmiHeader;
+            if (head.biCompression == BI_BITFIELDS) dib.masks = (const DWORD *)info->bmiColors;
+            else if (head.biBitCount <= 8) dib.color_size = sizeof(RGBQUAD) << head.biBitCount;
+            dib.colors = (const BYTE *)info->bmiColors;
+            dib.bits = bits;
+            dib.bits_size = head.biSizeImage;
+            ret = create_dib( &dib, format );
+        }
+        HeapFree( GetProcessHeap(), 0, info );
+    }
     NtUserReleaseDC( 0, hdc );
     return ret;
 }
@@ -437,16 +501,16 @@ static HANDLE render_synthesized_metafile( HANDLE data )
     ENHMETAHEADER header;
     HDC hdc = NtUserGetDC( 0 );
 
-    size = GetWinMetaFileBits( data, 0, NULL, MM_ISOTROPIC, hdc );
+    size = GetWinMetaFileBits( data, 0, NULL, MM_ANISOTROPIC, hdc );
     if ((bits = HeapAlloc( GetProcessHeap(), 0, size )))
     {
         if (GetEnhMetaFileHeader( data, sizeof(header), &header ) &&
-            GetWinMetaFileBits( data, size, bits, MM_ISOTROPIC, hdc ))
+            GetWinMetaFileBits( data, size, bits, MM_ANISOTROPIC, hdc ))
         {
             if ((ret = GlobalAlloc( GMEM_FIXED, sizeof(*pict) )))
             {
                 pict = (METAFILEPICT *)ret;
-                pict->mm   = MM_ISOTROPIC;
+                pict->mm   = MM_ANISOTROPIC;
                 pict->xExt = header.rclFrame.right - header.rclFrame.left;
                 pict->yExt = header.rclFrame.bottom - header.rclFrame.top;
                 pict->hMF  = SetMetaFileBitsEx( size, bits );
@@ -547,8 +611,17 @@ UINT WINAPI RegisterClipboardFormatA( LPCSTR name )
 
     TRACE( "%s\n", debugstr_a(name) );
 
+    if (!name)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return 0;
+    }
     RtlInitAnsiString( &ansi, name );
-    RtlAnsiStringToUnicodeString( &str, &ansi, FALSE );
+    if (RtlAnsiStringToUnicodeString( &str, &ansi, FALSE ))
+    {
+        SetLastError( ERROR_MORE_DATA );
+        return 0;
+    }
     return NtUserRegisterWindowMessage( &str );
 }
 
@@ -558,29 +631,22 @@ UINT WINAPI RegisterClipboardFormatA( LPCSTR name )
  */
 INT WINAPI GetClipboardFormatNameA( UINT format, LPSTR buffer, INT maxlen )
 {
-    WCHAR tmpW[MAX_ATOM_LEN + 1];
-    UINT lenW, lenA = 0, len;
+    WCHAR nameW[MAX_ATOM_LEN + 1];
+    char name[3 * (MAX_ATOM_LEN + 1)];
+    INT len;
 
-    if (format < MAXINTATOM || format > 0xffff) return 0;
-
-    if (maxlen <= 0) SetLastError( ERROR_MORE_DATA );
-    else if ((lenW = NtUserGetClipboardFormatName( format, tmpW, MAX_ATOM_LEN + 1 )))
+    /* MyOS: a name that is too long for the buffer is cut, and a format that has none is an error (measured: build/apptest/apps/clipb.c) */
+    if (!(len = NtUserGetClipboardFormatName( format, nameW, ARRAY_SIZE(nameW) ))) return 0;
+    if (maxlen <= 1)
     {
-        char tmp[MAX_ATOM_LEN + 1];
-
-        lenA = WideCharToMultiByte( CP_ACP, 0, tmpW, lenW, tmp, MAX_ATOM_LEN + 1, NULL, NULL );
-        len = min( lenA, maxlen - 1 );
-        memcpy( buffer, tmp, len );
-        buffer[len] = '\0';
-
-        if (lenA >= maxlen)
-        {
-            lenA = 0;
-            SetLastError( ERROR_MORE_DATA );
-        }
+        SetLastError( maxlen < 0 ? ERROR_NOT_ENOUGH_MEMORY : ERROR_INSUFFICIENT_BUFFER );
+        return 0;
     }
-
-    return lenA;
+    len = WideCharToMultiByte( CP_ACP, 0, nameW, len, name, sizeof(name), NULL, NULL );
+    len = min( len, maxlen - 1 );
+    memcpy( buffer, name, len );
+    buffer[len] = 0;
+    return len;
 }
 
 
