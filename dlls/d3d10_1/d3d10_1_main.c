@@ -21,6 +21,7 @@
 
 #define COBJMACROS
 #include "d3d10_1.h"
+#include "dxgi1_4.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(d3d10);
 
@@ -104,7 +105,24 @@ static HRESULT d3d10_create_device1(IDXGIAdapter *adapter, D3D10_DRIVER_TYPE dri
         switch (driver_type)
         {
             case D3D10_DRIVER_TYPE_WARP:
-                FIXME("WARP driver not implemented, falling back to hardware.\n");
+            {
+                /* MyOS (0208) */
+                IDXGIFactory4 *factory4;
+
+                if (SUCCEEDED(hr = IDXGIFactory_QueryInterface(factory, &IID_IDXGIFactory4, (void **)&factory4)))
+                {
+                    hr = IDXGIFactory4_EnumWarpAdapter(factory4, &IID_IDXGIAdapter, (void **)&adapter);
+                    IDXGIFactory4_Release(factory4);
+                }
+                if (FAILED(hr))
+                {
+                    WARN("No software adapter, hr %#lx.\n", hr);
+                    IDXGIFactory_Release(factory);
+                    return hr;
+                }
+                break;
+            }
+
             case D3D10_DRIVER_TYPE_HARDWARE:
             {
                 if (FAILED(hr = IDXGIFactory_EnumAdapters(factory, 0, &adapter)))

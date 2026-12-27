@@ -1205,6 +1205,10 @@ static enum wined3d_gl_vendor wined3d_guess_gl_vendor(const struct wined3d_gl_in
 
 static enum wined3d_pci_vendor wined3d_guess_card_vendor(const char *gl_vendor_string, const char *gl_renderer)
 {
+    /* MyOS (0208): the processor draws */
+    if (strstr(gl_renderer, "llvmpipe") || strstr(gl_renderer, "softpipe"))
+        return HW_VENDOR_MICROSOFT;
+
     if (strstr(gl_vendor_string, "NVIDIA")
             || strstr(gl_vendor_string, "Nouveau")
             || strstr(gl_vendor_string, "nouveau"))
@@ -3813,7 +3817,10 @@ static BOOL wined3d_adapter_init_gl_caps(struct wined3d_adapter_gl *adapter_gl,
         vendor = wined3d_guess_card_vendor(gl_vendor_str, gl_renderer_str);
         TRACE("Guessed vendor PCI ID 0x%04x.\n", vendor);
 
-        device = wined3d_guess_card(feature_level, gl_renderer_str, &gl_vendor, &vendor);
+        if (vendor == HW_VENDOR_MICROSOFT)
+            device = CARD_MICROSOFT_BASIC_RENDER;
+        else
+            device = wined3d_guess_card(feature_level, gl_renderer_str, &gl_vendor, &vendor);
         TRACE("Guessed device PCI ID 0x%04x.\n", device);
 
         if (!(caps_gl_ctx->gpu_description = wined3d_get_gpu_description(vendor, device)))

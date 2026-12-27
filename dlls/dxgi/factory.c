@@ -143,13 +143,14 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumAdapters1(IWineDXGIFactory *if
     adapter_count = wined3d_get_adapter_count(factory->wined3d);
     wined3d_mutex_unlock();
 
-    if (adapter_idx >= adapter_count)
+    /* MyOS (0208): the last one is the software adapter, as on every Windows since 8 */
+    if (!adapter_count || adapter_idx > adapter_count)
     {
         *adapter = NULL;
         return DXGI_ERROR_NOT_FOUND;
     }
 
-    if (FAILED(hr = dxgi_adapter_create(factory, adapter_idx, &adapter_object)))
+    if (FAILED(hr = dxgi_adapter_create(factory, adapter_idx < adapter_count ? adapter_idx : 0, adapter_idx == adapter_count, &adapter_object)))
     {
         *adapter = NULL;
         return hr;
@@ -538,9 +539,22 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumAdapterByLuid(IWineDXGIFactory
 static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumWarpAdapter(IWineDXGIFactory *iface,
         REFIID iid, void **adapter)
 {
-    FIXME("iface %p, iid %s, adapter %p stub!\n", iface, debugstr_guid(iid), adapter);
+    struct dxgi_factory *factory = impl_from_IWineDXGIFactory(iface);
+    struct dxgi_adapter *adapter_object;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, iid %s, adapter %p.\n", iface, debugstr_guid(iid), adapter);
+
+    if (!adapter)
+        return DXGI_ERROR_INVALID_CALL;
+    *adapter = NULL;
+    if (!wined3d_get_adapter_count(factory->wined3d))
+        return DXGI_ERROR_NOT_FOUND;
+    if (FAILED(hr = dxgi_adapter_create(factory, 0, TRUE, &adapter_object)))
+        return hr;
+    hr = IWineDXGIAdapter_QueryInterface(&adapter_object->IWineDXGIAdapter_iface, iid, adapter);
+    IWineDXGIAdapter_Release(&adapter_object->IWineDXGIAdapter_iface);
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_factory_CheckFeatureSupport(IWineDXGIFactory *iface,

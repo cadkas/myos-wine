@@ -143,7 +143,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_adapter_EnumOutputs(IWineDXGIAdapter *ifac
         return E_INVALIDARG;
 
     output_count = wined3d_adapter_get_output_count(adapter->wined3d_adapter);
-    if (output_idx >= output_count)
+    if (output_idx >= output_count || adapter->software)
     {
         *output = NULL;
         return DXGI_ERROR_NOT_FOUND;
@@ -193,6 +193,23 @@ static HRESULT dxgi_adapter_get_desc(struct dxgi_adapter *adapter, DXGI_ADAPTER_
     desc->Flags = 0;
     desc->GraphicsPreemptionGranularity = 0; /* FIXME */
     desc->ComputePreemptionGranularity = 0; /* FIXME */
+
+    /* MyOS (0208): the software adapter as on Windows - no memory of its own; the one of a computer without a graphics driver has the outputs and no flag */
+    if (SUCCEEDED(hr) && (adapter->software || (desc->VendorId == 0x1414 && desc->DeviceId == 0x008c)))
+    {
+        memset(desc->Description, 0, sizeof(desc->Description));
+        wcscpy(desc->Description, L"Microsoft Basic Render Driver");
+        desc->VendorId = 0x1414;
+        desc->DeviceId = 0x008c;
+        desc->SubSysId = desc->Revision = 0;
+        desc->DedicatedVideoMemory = desc->DedicatedSystemMemory = 0;
+        if (adapter->software)
+        {
+            desc->AdapterLuid.LowPart ^= 0x57415250;
+            desc->Flags = DXGI_ADAPTER_FLAG3_SOFTWARE;
+        }
+        return hr;
+    }
 
     /* MyOS (0086): when a full WDDM adapter runs in the driver host, report its real PCI ids and memory sizes. */
     if (SUCCEEDED(hr))
@@ -468,22 +485,23 @@ struct dxgi_adapter *unsafe_impl_from_IDXGIAdapter(IDXGIAdapter *iface)
     return adapter;
 }
 
-static void dxgi_adapter_init(struct dxgi_adapter *adapter, struct dxgi_factory *factory, UINT ordinal)
+static void dxgi_adapter_init(struct dxgi_adapter *adapter, struct dxgi_factory *factory, UINT ordinal, BOOL software)
 {
     adapter->IWineDXGIAdapter_iface.lpVtbl = &dxgi_adapter_vtbl;
     adapter->refcount = 1;
     adapter->wined3d_adapter = wined3d_get_adapter(factory->wined3d, ordinal);
     wined3d_private_store_init(&adapter->private_store);
     adapter->ordinal = ordinal;
+    adapter->software = software;
     adapter->factory = factory;
     IWineDXGIFactory_AddRef(&adapter->factory->IWineDXGIFactory_iface);
 }
 
-HRESULT dxgi_adapter_create(struct dxgi_factory *factory, UINT ordinal, struct dxgi_adapter **adapter)
+HRESULT dxgi_adapter_create(struct dxgi_factory *factory, UINT ordinal, BOOL software, struct dxgi_adapter **adapter)
 {
     if (!(*adapter = malloc(sizeof(**adapter))))
         return E_OUTOFMEMORY;
 
-    dxgi_adapter_init(*adapter, factory, ordinal);
+    dxgi_adapter_init(*adapter, factory, ordinal, software);
     return S_OK;
 }

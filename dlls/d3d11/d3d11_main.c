@@ -193,7 +193,24 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
         switch(driver_type)
         {
             case D3D_DRIVER_TYPE_WARP:
-                FIXME("WARP driver not implemented, falling back to hardware.\n");
+            {
+                /* MyOS (0208) */
+                IDXGIFactory4 *factory4;
+
+                if (SUCCEEDED(hr = IDXGIFactory_QueryInterface(factory, &IID_IDXGIFactory4, (void **)&factory4)))
+                {
+                    hr = IDXGIFactory4_EnumWarpAdapter(factory4, &IID_IDXGIAdapter, (void **)&adapter);
+                    IDXGIFactory4_Release(factory4);
+                }
+                if (FAILED(hr))
+                {
+                    WARN("No software adapter, hr %#lx.\n", hr);
+                    IDXGIFactory_Release(factory);
+                    return hr;
+                }
+                break;
+            }
+
             case D3D_DRIVER_TYPE_HARDWARE:
             {
                 hr = IDXGIFactory_EnumAdapters(factory, 0, &adapter);
@@ -233,9 +250,9 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
             {
                 if (!swrast)
                 {
-                    WARN("Software device requested, but NULL swrast passed, returning E_FAIL.\n");
+                    WARN("Software device requested, but NULL swrast passed, returning E_INVALIDARG.\n");
                     IDXGIFactory_Release(factory);
-                    return E_FAIL;
+                    return E_INVALIDARG;
                 }
                 hr = IDXGIFactory_CreateSoftwareAdapter(factory, swrast, &adapter);
                 if (FAILED(hr))

@@ -278,6 +278,9 @@ struct driver_version_information
 /* The driver version table contains driver information for different devices on several OS versions. */
 static const struct driver_version_information driver_version_table[] =
 {
+    /* part of the system: it has the system's version (see wined3d_driver_info_init) */
+    {DRIVER_MICROSOFT_BASIC,    DRIVER_MODEL_NT6X,  "d3d10warp.dll",    0,    0},
+
     /* AMD
      * - Radeon HD2x00 (R600) and up supported by current drivers.
      * - Radeon 9500 (R300) - X1*00 (R5xx) supported up to Catalyst 9.3 (Linux) and 10.2 (XP/Vista/Win7)
@@ -580,6 +583,9 @@ static const struct wined3d_gpu_description gpu_description_table[] =
 
     /* Red Hat */
     {HW_VENDOR_REDHAT,     CARD_REDHAT_VIRGL,              "Red Hat VirtIO GPU",                                        DRIVER_REDHAT_VIRGL,  1024},
+
+    /* no graphics driver */
+    {HW_VENDOR_MICROSOFT,  CARD_MICROSOFT_BASIC_RENDER,    "Microsoft Basic Render Driver",                             DRIVER_MICROSOFT_BASIC, 1024},
 
     /* VMware */
     {HW_VENDOR_VMWARE,     CARD_VMWARE_SVGA3D,             "VMware SVGA 3D (Microsoft Corporation - WDDM)",             DRIVER_VMWARE,        1024},
@@ -922,6 +928,12 @@ bool wined3d_driver_info_init(struct wined3d_driver_info *driver_info,
         driver_info->name = version_info->driver_name;
         driver_info->version_high = MAKEDWORD_VERSION(driver_os_version, driver_feature_level);
         driver_info->version_low = MAKEDWORD_VERSION(version_info->subversion, version_info->build);
+        if (driver == DRIVER_MICROSOFT_BASIC)
+        {
+            /* the version of the system's files (lib/myos_winver.h) */
+            driver_info->version_high = MAKEDWORD_VERSION(10, 0);
+            driver_info->version_low = MAKEDWORD_VERSION(26100, 9711);
+        }
 
         return true;
     }
