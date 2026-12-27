@@ -1016,6 +1016,7 @@ NTSTATUS CDECL wine_ntoskrnl_main_loop( HANDLE stop_event )
                 context.in_size = reply->in_size;
                 client_tid = reply->client_tid;
                 NtCurrentTeb()->Instrumentation[1] = wine_server_get_ptr( reply->client_thread );
+                KeGetCurrentThread();   /* MyOS (0103): resolved and published for inline readers */
             }
             else
             {
@@ -2732,6 +2733,14 @@ POBJECT_TYPE PsThreadType = &thread_type;
 /***********************************************************************
  *           KeGetCurrentThread / PsGetCurrentThread   (NTOSKRNL.EXE.@)
  */
+/* MyOS (0103): where a driver's inline KeGetCurrentThread() looks on x64 - gs:[0x188] is the current
+ * thread in the processor control block of Windows; here gs is the TEB and 0x188 its unused
+ * ReservedForDebuggerInstrumentation[15] */
+#ifdef __x86_64__
+#define MYOS_PUBLISH_CURRENT_THREAD(t) (NtCurrentTeb()->ReservedForDebuggerInstrumentation[15] = (t))
+#else
+#define MYOS_PUBLISH_CURRENT_THREAD(t) ((void)(t))
+#endif
 PRKTHREAD WINAPI KeGetCurrentThread(void)
 {
     struct _KTHREAD *thread = NtCurrentTeb()->Instrumentation[1];
@@ -2762,6 +2771,7 @@ PRKTHREAD WINAPI KeGetCurrentThread(void)
         NtCurrentTeb()->Instrumentation[1] = thread;
     }
 
+    MYOS_PUBLISH_CURRENT_THREAD( thread );
     return thread;
 }
 
@@ -4938,8 +4948,10 @@ BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, LPVOID reserved )
 
     switch(reason)
     {
+    case DLL_THREAD_ATTACH:
+        KeGetCurrentThread();   /* MyOS (0103): every thread has its thread object before driver code runs */
+        break;
     case DLL_PROCESS_ATTACH:
-        DisableThreadLibraryCalls( inst );
 #if defined(__i386__) || defined(__x86_64__)
         handler = RtlAddVectoredExceptionHandler( TRUE, vectored_handler );
 #endif
