@@ -1345,7 +1345,8 @@ NTSTATUS WINAPI IoReportTargetDeviceChangeAsynchronous( DEVICE_OBJECT *device, v
 
     TRACE( "(%p, %p, %p, %p) semi-stub!\n", device, data, callback, context );
 
-    if (!(status = IoReportTargetDeviceChange( device, data ))) callback( context );
+    /* the callback is optional (virtio-win's vioser.sys passes none) */
+    if (!(status = IoReportTargetDeviceChange( device, data )) && callback) callback( context );
     return status;
 }
 
