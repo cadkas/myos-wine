@@ -3363,13 +3363,13 @@ cleanup:
  */
 LSTATUS WINAPI RegLoadAppKeyA(const char *file, HKEY *result, REGSAM sam, DWORD options, DWORD reserved)
 {
-    FIXME("%s %p %lu %lu %lu: stub\n", wine_dbgstr_a(file), result, sam, options, reserved);
+    WCHAR fileW[MAX_PATH];
 
     if (!file || reserved)
         return ERROR_INVALID_PARAMETER;
-
-    *result = (HKEY)0xdeadbeef;
-    return ERROR_SUCCESS;
+    if (!MultiByteToWideChar( CP_ACP, 0, file, -1, fileW, MAX_PATH ))
+        return ERROR_INVALID_PARAMETER;
+    return RegLoadAppKeyW( fileW, result, sam, options, reserved );
 }
 
 /******************************************************************************
@@ -3378,12 +3378,53 @@ LSTATUS WINAPI RegLoadAppKeyA(const char *file, HKEY *result, REGSAM sam, DWORD 
  */
 LSTATUS WINAPI RegLoadAppKeyW(const WCHAR *file, HKEY *result, REGSAM sam, DWORD options, DWORD reserved)
 {
-    FIXME("%s %p %lu %lu %lu: stub\n", wine_dbgstr_w(file), result, sam, options, reserved);
+    /* MyOS: an application hive, the way Windows asks for it - NtLoadKeyEx(REG_APP_HIVE) with a key
+     * under \Registry\A.  The key is named after the file's full path, so every load of one file,
+     * in any process, reaches the same key.  The stub handed out the value 0xdeadbeef as a key:
+     * every use of it failed with ERROR_INVALID_HANDLE (Visual Studio keeps its whole configuration
+     * in such a hive: "Fehler bei der Paketverwaltungsinitialisierung"). */
+    static const WCHAR hex[] = L"0123456789abcdef";
+    WCHAR full[MAX_PATH + 1], key_name[64] = L"\\Registry\\A\\MyOS-";
+    UNICODE_STRING key_str, file_str;
+    OBJECT_ATTRIBUTES key_attr, file_attr;
+    ULONGLONG hash = 0xcbf29ce484222325ull;
+    HANDLE h, root = 0;
+    NTSTATUS status;
+    DWORD len, i, pos;
 
-    if (!file || reserved)
+    TRACE("%s %p %lu %lu %lu\n", wine_dbgstr_w(file), result, sam, options, reserved);
+
+    if (!file || !result || reserved)
         return ERROR_INVALID_PARAMETER;
+    *result = 0;
+    len = GetFullPathNameW( file, MAX_PATH, full, NULL );
+    if (!len || len >= MAX_PATH) return ERROR_INVALID_PARAMETER;
 
-    *result = (HKEY)0xdeadbeef;
+    /* the hive file exists afterwards, like on Windows */
+    h = CreateFileW( full, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                     OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
+    if (h == INVALID_HANDLE_VALUE) return GetLastError();
+    CloseHandle( h );
+
+    for (i = 0; i < len; i++)
+    {
+        WCHAR c = full[i];
+        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        hash = (hash ^ c) * 0x100000001b3ull;
+    }
+    pos = lstrlenW( key_name );
+    for (i = 0; i < 16; i++) key_name[pos++] = hex[(hash >> (60 - 4 * i)) & 15];
+    key_name[pos] = 0;
+
+    RtlInitUnicodeString( &key_str, key_name );
+    if (!RtlDosPathNameToNtPathName_U( full, &file_str, NULL, NULL )) return ERROR_PATH_NOT_FOUND;
+    InitializeObjectAttributes( &key_attr, &key_str, OBJ_CASE_INSENSITIVE, 0, NULL );
+    InitializeObjectAttributes( &file_attr, &file_str, OBJ_CASE_INSENSITIVE, 0, NULL );
+    status = NtLoadKeyEx( &key_attr, &file_attr, REG_APP_HIVE, 0, 0,
+                          (sam & ~(KEY_WOW64_32KEY | KEY_WOW64_64KEY)) ? sam : KEY_ALL_ACCESS, &root, NULL );
+    RtlFreeUnicodeString( &file_str );
+    if (status) return RtlNtStatusToDosError( status );
+    *result = root;
     return ERROR_SUCCESS;
 }
 
