@@ -111,6 +111,120 @@ static LSTATUS get_commands( HKEY key, const WCHAR *value, WCHAR *buffer, DWORD 
     return res;
 }
 
+/* MyOS (0091): launch an installed Windows/MyOS web browser directly via
+ * CreateProcessW because MyOS has no Unix host for __wine_unix_spawnvp. */
+static BOOL try_launch_win_browser( const WCHAR *exe_path, const WCHAR *url )
+{
+    DWORD attr;
+    size_t exe_len, url_len, cmd_len;
+    WCHAR *cmdline;
+    WCHAR workdir[MAX_PATH];
+    const WCHAR *cwd = NULL;
+    const WCHAR *slash;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+
+    if (!exe_path || !*exe_path || !url) return FALSE;
+    attr = GetFileAttributesW( exe_path );
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
+        return FALSE;
+
+    exe_len = lstrlenW( exe_path );
+    url_len = lstrlenW( url );
+    cmd_len = exe_len + url_len + 8;
+    cmdline = malloc( cmd_len * sizeof(WCHAR) );
+    if (!cmdline) return FALSE;
+
+    swprintf( cmdline, cmd_len, L"\"%s\" \"%s\"", exe_path, url );
+
+    /* Pass the browser executable's parent directory as working directory */
+    slash = wcsrchr( exe_path, L'\\' );
+    if (!slash) slash = wcsrchr( exe_path, L'/' );
+    if (slash && (size_t)(slash - exe_path) > 0 && (size_t)(slash - exe_path) < ARRAY_SIZE(workdir))
+    {
+        size_t dir_len = (size_t)(slash - exe_path);
+        memcpy( workdir, exe_path, dir_len * sizeof(WCHAR) );
+        workdir[dir_len] = 0;
+        cwd = workdir;
+    }
+
+    /* If launching Firefox on MyOS, match FIREFOX.CMD sandbox env defaults when unset */
+    if (wcsstr( exe_path, L"firefox.exe" ) || wcsstr( exe_path, L"Firefox" ))
+    {
+        static const WCHAR *const moz_vars[] = {
+            L"MOZ_DISABLE_CONTENT_SANDBOX",
+            L"MOZ_DISABLE_GPU_SANDBOX",
+            L"MOZ_DISABLE_RDD_SANDBOX",
+            L"MOZ_DISABLE_UTILITY_SANDBOX",
+            L"MOZ_DISABLE_VR_SANDBOX",
+            L"MOZ_DISABLE_SOCKET_PROCESS_SANDBOX",
+            L"MOZ_DISABLE_GMP_SANDBOX",
+            L"MOZ_DISABLE_SOCKET_PROCESS",
+            L"MOZ_CRASHREPORTER_DISABLE",
+        };
+        for (size_t i = 0; i < ARRAY_SIZE(moz_vars); i++)
+        {
+            if (!GetEnvironmentVariableW( moz_vars[i], NULL, 0 ))
+                SetEnvironmentVariableW( moz_vars[i], L"1" );
+        }
+    }
+
+    memset( &si, 0, sizeof(si) );
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNORMAL;
+    memset( &pi, 0, sizeof(pi) );
+
+    if (CreateProcessW( exe_path, cmdline, NULL, NULL, FALSE, 0, NULL, cwd, &si, &pi ))
+    {
+        CloseHandle( pi.hThread );
+        CloseHandle( pi.hProcess );
+        free( cmdline );
+        return TRUE;
+    }
+
+    free( cmdline );
+    return FALSE;
+}
+
+static BOOL try_launch_win_browsers( const WCHAR *configured, const WCHAR *url )
+{
+    static const WCHAR *const win_browsers[] = {
+        L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        L"C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+        L"C:\\CHW157\\Application\\chrome.exe",
+        L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        L"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+        L"C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+        L"C:\\Program Files (x86)\\Mozilla Firefox\\firefox.exe",
+        L"C:\\Firefox\\App\\Firefox64\\firefox.exe",
+        L"C:\\BROWSER.EXE",
+    };
+    WCHAR local_chrome[MAX_PATH];
+    DWORD n;
+
+    if (configured)
+    {
+        const WCHAR *p = configured;
+        while (*p)
+        {
+            if (try_launch_win_browser( p, url )) return TRUE;
+            p += lstrlenW( p ) + 1;
+        }
+    }
+    n = GetEnvironmentVariableW( L"LOCALAPPDATA", local_chrome, ARRAY_SIZE(local_chrome) );
+    if (n > 0 && n + 40 < ARRAY_SIZE(local_chrome))
+    {
+        lstrcatW( local_chrome, L"\\Google\\Chrome\\Application\\chrome.exe" );
+        if (try_launch_win_browser( local_chrome, url )) return TRUE;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(win_browsers); i++)
+    {
+        if (try_launch_win_browser( win_browsers[i], url )) return TRUE;
+    }
+    return FALSE;
+}
+
 static int open_http_url( const WCHAR *url )
 {
     static const WCHAR defaultbrowsers[] =
@@ -131,6 +245,9 @@ static int open_http_url( const WCHAR *url )
         r = get_commands( key, L"Browsers", browsers, sizeof(browsers) );
         RegCloseKey( key );
     }
+    if (try_launch_win_browsers( r == ERROR_SUCCESS ? browsers : NULL, url ))
+        return 0;
+
     if (r != ERROR_SUCCESS)
         memcpy( browsers, defaultbrowsers, sizeof(defaultbrowsers) );
 
