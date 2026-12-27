@@ -77,7 +77,7 @@
 @ stub KeRaiseIrqlToDpcLevel
 @ stub KeRaiseIrqlToSynchLevel
 @ stdcall -arch=i386 KeReleaseSpinLock(ptr long)
-@ stub KeStallExecutionProcessor
+@ stdcall KeStallExecutionProcessor(long)
 @ stub READ_PORT_BUFFER_UCHAR
 @ stub READ_PORT_BUFFER_ULONG
 @ stub READ_PORT_BUFFER_USHORT

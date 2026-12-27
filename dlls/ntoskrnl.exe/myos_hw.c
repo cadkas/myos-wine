@@ -298,6 +298,68 @@ VOID WINAPI MmFreePagesFromMdl( PMDL mdl )
 }
 
 /***********************************************************************
+ *           KeGetProcessorIndexFromNumber   (NTOSKRNL.EXE.@)
+ *
+ * One processor group: a processor's index is its number.
+ */
+ULONG WINAPI KeGetProcessorIndexFromNumber( PROCESSOR_NUMBER *number )
+{
+    if (!number || number->Group || number->Number >= KeQueryActiveProcessorCountEx( 0 )) return ~0u;
+    return number->Number;
+}
+
+/***********************************************************************
+ *           KeGetProcessorNumberFromIndex   (NTOSKRNL.EXE.@)
+ */
+NTSTATUS WINAPI KeGetProcessorNumberFromIndex( ULONG index, PROCESSOR_NUMBER *number )
+{
+    if (!number || index >= KeQueryActiveProcessorCountEx( 0 )) return STATUS_INVALID_PARAMETER;
+    number->Group = 0;
+    number->Number = index;
+    number->Reserved = 0;
+    return STATUS_SUCCESS;
+}
+
+/***********************************************************************
+ *           ExInterlockedInsertTailList   (NTOSKRNL.EXE.@)
+ *
+ * Returns the entry that was the list's last one, NULL for an empty list.
+ */
+LIST_ENTRY * WINAPI ExInterlockedInsertTailList( LIST_ENTRY *head, LIST_ENTRY *entry, KSPIN_LOCK *lock )
+{
+    LIST_ENTRY *last;
+    KIRQL irql;
+
+    KeAcquireSpinLock( lock, &irql );
+    last = head->Blink;
+    entry->Flink = head;
+    entry->Blink = last;
+    last->Flink = entry;
+    head->Blink = entry;
+    KeReleaseSpinLock( lock, irql );
+    return last == head ? NULL : last;
+}
+
+/***********************************************************************
+ *           WmiTraceMessage   (NTOSKRNL.EXE.@)
+ *
+ * Software tracing (WPP) of a driver: nobody listens.
+ */
+NTSTATUS WINAPIV WmiTraceMessage( ULONG64 logger, ULONG flags, const GUID *guid, USHORT number, ... )
+{
+    return STATUS_SUCCESS;
+}
+
+/***********************************************************************
+ *           WmiQueryTraceInformation   (NTOSKRNL.EXE.@)
+ */
+NTSTATUS WINAPI WmiQueryTraceInformation( ULONG class, void *info, ULONG len, ULONG *needed, void *buffer )
+{
+    if (needed) *needed = 0;
+    return STATUS_NOT_SUPPORTED;
+}
+
+/***********************************************************************
  *           MmGetPhysicalAddress   (NTOSKRNL.EXE.@)
  */
 PHYSICAL_ADDRESS WINAPI MmGetPhysicalAddress( void *va )

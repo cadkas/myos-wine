@@ -822,7 +822,7 @@ LIST_ENTRY * WINAPI ExInterlockedRemoveHeadList( LIST_ENTRY *list, KSPIN_LOCK *l
     TRACE("list %p, lock %p.\n", list, lock);
 
     KeAcquireSpinLock( lock, &irql );
-    ret = RemoveHeadList( list );
+    ret = IsListEmpty( list ) ? NULL : RemoveHeadList( list );      /* Windows: NULL for an empty list */
     KeReleaseSpinLock( lock, irql );
 
     return ret;

@@ -221,6 +221,19 @@ BOOLEAN WINAPI HalTranslateBusAddress(INTERFACE_TYPE InterfaceType, ULONG BusNum
     return FALSE;
 }
 
+/* a busy wait of the given number of microseconds */
+void WINAPI KeStallExecutionProcessor(ULONG microseconds)
+{
+    LARGE_INTEGER start, now, freq;
+
+    NtQueryPerformanceCounter(&start, &freq);
+    do
+    {
+        YieldProcessor();
+        NtQueryPerformanceCounter(&now, NULL);
+    } while ((ULONGLONG)(now.QuadPart - start.QuadPart) * 1000000 / freq.QuadPart < microseconds);
+}
+
 ULONGLONG WINAPI KeQueryPerformanceCounter(LARGE_INTEGER *frequency)
 {
     LARGE_INTEGER counter;

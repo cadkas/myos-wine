@@ -174,7 +174,7 @@
 @ stub ExInterlockedExtendZone
 @ stub ExInterlockedIncrementLong
 @ stub ExInterlockedInsertHeadList
-@ stub ExInterlockedInsertTailList
+@ stdcall ExInterlockedInsertTailList(ptr ptr ptr)
 @ stub ExInterlockedPopEntryList
 @ stub ExInterlockedPushEntryList
 @ stdcall ExInterlockedRemoveHeadList(ptr ptr)
@@ -570,6 +570,8 @@
 @ stdcall KeFlushQueuedDpcs()
 @ stdcall KeGetCurrentProcessorNumber() NtGetCurrentProcessorNumber
 @ stdcall KeGetCurrentProcessorNumberEx(ptr)
+@ stdcall KeGetProcessorIndexFromNumber(ptr)
+@ stdcall KeGetProcessorNumberFromIndex(long ptr)
 @ stdcall KeGetCurrentThread()
 @ stub KeGetPreviousMode
 @ stub KeGetRecommendedSharedDataAlignment
@@ -1408,10 +1410,10 @@
 @ stub WRITE_REGISTER_USHORT
 @ stub WmiFlushTrace
 @ stub WmiQueryTrace
-@ stub WmiQueryTraceInformation
+@ stdcall WmiQueryTraceInformation(long ptr long ptr ptr)
 @ stub WmiStartTrace
 @ stub WmiStopTrace
-@ stub WmiTraceMessage
+@ varargs WmiTraceMessage(int64 long ptr long)
 @ stub WmiTraceMessageVa
 @ stub WmiUpdateTrace
 @ stub XIPDispatch
