@@ -38,6 +38,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(ntoskrnl);
 #define DRV_IRQ_WAIT    7
 #define DRV_IRQ_DETACH  8
 #define DRV_PCI_BAR    11
+#define DRV_PAGES      25      /* MyOS (0080): frames of ordinary memory, pinned */
 
 struct drv_req
 {
@@ -377,7 +378,15 @@ PHYSICAL_ADDRESS WINAPI MmGetPhysicalAddress( void *va )
             break;
         }
     LeaveCriticalSection( &hw_cs );
-    if (!ret.QuadPart) FIXME( "%p is not memory from MmAllocateContiguousMemory: no physical address\n", va );
+    if (!ret.QuadPart && va)
+    {
+        /* MyOS (0080): ordinary memory - the kernel pins the page and names its frame */
+        unsigned __int64 pfn = 0;
+        struct drv_req r = { 0 };
+        r.va = (ULONG_PTR)va; r.size = 1; r.phys = (ULONG_PTR)&pfn; r.len = 1;
+        if (!drv_call( DRV_PAGES, &r ) && pfn) ret.QuadPart = (LONGLONG)(pfn << 12) | ((ULONG_PTR)va & 0xfff);
+    }
+    if (!ret.QuadPart) FIXME( "%p: no physical address\n", va );
     return ret;
 }
 
@@ -1340,4 +1349,18 @@ NTSTATUS WINAPI myos_SeQueryInformationToken( void *token, ULONG cls, void **inf
 {
     if (info) *info = NULL;
     return STATUS_NOT_IMPLEMENTED;
+}
+
+/* MyOS (0080): the page frames of an MDL's buffer (MmProbeAndLockPages): pinned by the kernel, written as
+ * 8-byte numbers behind the header (Windows x64; IoAllocateMdl makes room for them) */
+BOOL myos_mdl_lock_pages( MDL *mdl )
+{
+    struct drv_req r = { 0 };
+    ULONG_PTR start = (ULONG_PTR)mdl->StartVa + mdl->ByteOffset;
+    SIZE_T pages = ADDRESS_AND_SIZE_TO_SPAN_PAGES( start, mdl->ByteCount );
+
+    if (!mdl->ByteCount) return TRUE;
+    r.va = start & ~(ULONG_PTR)0xfff; r.size = pages << 12;
+    r.phys = (ULONG_PTR)(mdl + 1); r.len = (unsigned int)pages;
+    return !drv_call( DRV_PAGES, &r );
 }

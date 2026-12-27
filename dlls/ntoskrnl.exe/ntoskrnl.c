@@ -1246,7 +1246,8 @@ PMDL WINAPI IoAllocateMdl( PVOID va, ULONG length, BOOLEAN secondary, BOOLEAN ch
     if (charge_quota)
         FIXME("Charge quota is not yet supported\n");
 
-    mdl_size = sizeof(MDL) + sizeof(PFN_NUMBER) * ADDRESS_AND_SIZE_TO_SPAN_PAGES(va, length);
+    /* MyOS (0080): 8-byte page frame numbers, as Windows x64 drivers read them */
+    mdl_size = sizeof(MDL) + sizeof(ULONG_PTR) * ADDRESS_AND_SIZE_TO_SPAN_PAGES(va, length);
     mdl = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, mdl_size );
     if (!mdl)
         return NULL;
@@ -3085,7 +3086,15 @@ PVOID WINAPI MmPageEntireDriver(PVOID AddrInSection)
  */
 void WINAPI MmProbeAndLockPages(PMDLX MemoryDescriptorList, KPROCESSOR_MODE AccessMode, LOCK_OPERATION Operation)
 {
+#ifdef __x86_64__
+    /* MyOS (0080): the buffer's frames from the kernel (pinned), for drivers that hand them to their device */
+    extern BOOL myos_mdl_lock_pages( MDL *mdl );
+    TRACE("(%p, %u, %u)\n", MemoryDescriptorList, AccessMode, Operation);
+    if (!myos_mdl_lock_pages( MemoryDescriptorList )) RtlRaiseStatus( STATUS_ACCESS_VIOLATION );
+    MemoryDescriptorList->MdlFlags |= MDL_PAGES_LOCKED;
+#else
     FIXME("(%p, %u, %u): stub\n", MemoryDescriptorList, AccessMode, Operation);
+#endif
 }
 
 
