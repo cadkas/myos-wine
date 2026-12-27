@@ -72,6 +72,7 @@ HRESULT d3d_device_create_dxgi_resource_shared(IUnknown *device, struct wined3d_
 #define DXGI_USAGE_MYOS_SHARED            0x80000000u
 #define DXGI_USAGE_MYOS_SHARED_KEYEDMUTEX 0x40000000u
 HRESULT WINAPI WineDXGIOpenSharedResource(HANDLE handle, REFIID iid, void **out);
+HRESULT WINAPI WineDXGILinkSharedCopy(IUnknown *copy, IUnknown *origin);   /* wine/patches/0029 */
 
 enum D3D11_USAGE d3d11_usage_from_d3d10_usage(enum D3D10_USAGE usage);
 enum D3D10_USAGE d3d10_usage_from_d3d11_usage(enum D3D11_USAGE usage);

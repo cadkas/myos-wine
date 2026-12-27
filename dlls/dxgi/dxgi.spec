@@ -5,3 +5,4 @@
 @ stdcall DXGID3D10RegisterLayers(ptr long)
 @ stdcall DXGIGetDebugInterface1(long ptr ptr)
 @ stdcall WineDXGIOpenSharedResource(ptr ptr ptr)
+@ stdcall WineDXGILinkSharedCopy(ptr ptr)

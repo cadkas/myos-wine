@@ -216,6 +216,11 @@ struct dxgi_resource
     CONDITION_VARIABLE keyed_cv;
     UINT64 keyed_key;
     BOOL keyed_owned;
+    /* MyOS (wine/patches/0029): a shared resource opened on another device is a copy there */
+    struct dxgi_resource *origin;   /* the resource the shared handle names; NULL for that one itself */
+    struct dxgi_resource *holder;   /* origin only: whose texture has the current content */
+    LONG version;                   /* origin only: counts hand-overs of the keyed mutex */
+    LONG seen;                      /* the version this resource's own texture has */
 };
 
 /* MyOS: d3d11 passes D3D11_RESOURCE_MISC_SHARED* in these private bits of the usage argument of

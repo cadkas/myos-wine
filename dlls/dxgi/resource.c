@@ -18,8 +18,74 @@
  */
 
 #include "dxgi_private.h"
+#include "d3d11.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
+
+/* MyOS (wine/patches/0029): one texture on two devices.
+ * A program may create a shared texture on one Direct3D device and open it on another one of the
+ * same process (Microsoft Office draws its text and icons on a rasterization device and shows them
+ * with a second device).  wined3d devices do not share their OpenGL objects, so the opening device
+ * gets a texture of its own with the same description - a copy - and the content travels when the
+ * keyed mutex changes hands between resources: the acquirer's texture is filled from the texture of
+ * whoever released last.  A shared texture without a keyed mutex has no such hand-over point and is
+ * copied once, when it is opened. */
+static const GUID myos_IID_ID3D11Texture2D = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
+
+static struct dxgi_resource *dxgi_key_resource(struct dxgi_resource *resource)
+{
+    return resource->origin ? resource->origin : resource;
+}
+
+static void dxgi_shared_sync(struct dxgi_resource *src, struct dxgi_resource *dst)
+{
+    ID3D11Texture2D *src_tex = NULL, *dst_tex = NULL, *staging = NULL;
+    ID3D11DeviceContext *src_ctx = NULL, *dst_ctx = NULL;
+    ID3D11Device *src_dev = NULL, *dst_dev = NULL;
+    D3D11_MAPPED_SUBRESOURCE map;
+    D3D11_TEXTURE2D_DESC desc;
+    unsigned int i;
+
+    if (FAILED(IUnknown_QueryInterface(src->outer_unknown, &myos_IID_ID3D11Texture2D, (void **)&src_tex))
+            || FAILED(IUnknown_QueryInterface(dst->outer_unknown, &myos_IID_ID3D11Texture2D, (void **)&dst_tex)))
+    {
+        FIXME("Shared resource %p -> %p is not a 2D texture, content not copied.\n", src, dst);
+        goto done;
+    }
+    ID3D11Texture2D_GetDevice(src_tex, &src_dev);
+    ID3D11Texture2D_GetDevice(dst_tex, &dst_dev);
+    ID3D11Device_GetImmediateContext(src_dev, &src_ctx);
+    ID3D11Device_GetImmediateContext(dst_dev, &dst_ctx);
+    ID3D11Texture2D_GetDesc(src_tex, &desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    if (FAILED(ID3D11Device_CreateTexture2D(src_dev, &desc, NULL, &staging)))
+    {
+        WARN("No staging texture for the shared copy %p -> %p.\n", src, dst);
+        goto done;
+    }
+    ID3D11DeviceContext_CopyResource(src_ctx, (ID3D11Resource *)staging, (ID3D11Resource *)src_tex);
+    for (i = 0; i < desc.MipLevels * desc.ArraySize; ++i)
+    {
+        if (FAILED(ID3D11DeviceContext_Map(src_ctx, (ID3D11Resource *)staging, i, D3D11_MAP_READ, 0, &map)))
+            continue;
+        ID3D11DeviceContext_UpdateSubresource(dst_ctx, (ID3D11Resource *)dst_tex, i, NULL,
+                map.pData, map.RowPitch, map.DepthPitch);
+        ID3D11DeviceContext_Unmap(src_ctx, (ID3D11Resource *)staging, i);
+    }
+    TRACE("Copied shared texture %p -> %p (%ux%u).\n", src, dst, desc.Width, desc.Height);
+
+done:
+    if (staging) ID3D11Texture2D_Release(staging);
+    if (src_ctx) ID3D11DeviceContext_Release(src_ctx);
+    if (dst_ctx) ID3D11DeviceContext_Release(dst_ctx);
+    if (src_dev) ID3D11Device_Release(src_dev);
+    if (dst_dev) ID3D11Device_Release(dst_dev);
+    if (src_tex) ID3D11Texture2D_Release(src_tex);
+    if (dst_tex) ID3D11Texture2D_Release(dst_tex);
+}
 
 /* MyOS (wine/patches/0005): shared handles of resources, valid inside this process.  Programs such
  * as Firefox create a keyed-mutex texture and ask for its shared handle even when everything runs in
@@ -181,6 +247,16 @@ static ULONG STDMETHODCALLTYPE dxgi_resource_inner_Release(IUnknown *iface)
             IDXGIResource1_Release(resource->parent_resource);
         if (resource->shared_flags)
             dxgi_shared_forget(resource);
+        if (resource->origin)
+        {
+            struct dxgi_resource *origin = resource->origin;
+
+            AcquireSRWLockExclusive(&origin->keyed_lock);
+            if (origin->holder == resource)
+                origin->holder = NULL;
+            ReleaseSRWLockExclusive(&origin->keyed_lock);
+            IUnknown_Release(origin->outer_unknown);
+        }
         wined3d_private_store_cleanup(&resource->private_store);
         free(resource);
     }
@@ -694,8 +770,10 @@ static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_GetDevice(IDXGIKeyedMutex *ifa
 
 static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_AcquireSync(IDXGIKeyedMutex *iface, UINT64 key, DWORD timeout)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    struct dxgi_resource *self = impl_from_IDXGIKeyedMutex(iface);
+    struct dxgi_resource *resource = dxgi_key_resource(self), *content = NULL;
     DWORD start = GetTickCount();
+    LONG version;
 
     TRACE("iface %p, key %s, timeout %lu.\n", iface, wine_dbgstr_longlong(key), timeout);
 
@@ -718,13 +796,21 @@ static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_AcquireSync(IDXGIKeyedMutex *i
         SleepConditionVariableSRW(&resource->keyed_cv, &resource->keyed_lock, wait, 0);
     }
     resource->keyed_owned = TRUE;
+    version = resource->version;
+    if (resource->holder && resource->holder != self && self->seen != version)
+        content = resource->holder;
     ReleaseSRWLockExclusive(&resource->keyed_lock);
+    /* we own the key now: nobody else draws into either texture */
+    if (content)
+        dxgi_shared_sync(content, self);
+    self->seen = version;
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_ReleaseSync(IDXGIKeyedMutex *iface, UINT64 key)
 {
-    struct dxgi_resource *resource = impl_from_IDXGIKeyedMutex(iface);
+    struct dxgi_resource *self = impl_from_IDXGIKeyedMutex(iface);
+    struct dxgi_resource *resource = dxgi_key_resource(self);
 
     TRACE("iface %p, key %s.\n", iface, wine_dbgstr_longlong(key));
 
@@ -736,6 +822,8 @@ static HRESULT STDMETHODCALLTYPE dxgi_keyed_mutex_ReleaseSync(IDXGIKeyedMutex *i
     }
     resource->keyed_owned = FALSE;
     resource->keyed_key = key;
+    resource->holder = self;            /* the releaser's texture has the current content */
+    self->seen = ++resource->version;
     WakeAllConditionVariable(&resource->keyed_cv);
     ReleaseSRWLockExclusive(&resource->keyed_lock);
     return S_OK;
@@ -807,4 +895,46 @@ HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
     }
 
     return S_OK;
+}
+
+/* MyOS (wine/patches/0029): d3d11 made "copy" on its device for the shared resource "origin" of
+ * another device; from now on they are one texture to the program (see the top of this file). */
+HRESULT WINAPI WineDXGILinkSharedCopy(IUnknown *copy_iface, IUnknown *origin_iface)
+{
+    IDXGIResource1 *copy_res = NULL, *origin_res = NULL;
+    struct dxgi_resource *copy, *origin;
+    HRESULT hr = E_INVALIDARG;
+
+    TRACE("copy %p, origin %p.\n", copy_iface, origin_iface);
+
+    if (!copy_iface || !origin_iface
+            || FAILED(IUnknown_QueryInterface(copy_iface, &IID_IDXGIResource1, (void **)&copy_res))
+            || FAILED(IUnknown_QueryInterface(origin_iface, &IID_IDXGIResource1, (void **)&origin_res)))
+        goto done;
+    copy = impl_from_IDXGIResource1(copy_res);
+    origin = dxgi_key_resource(impl_from_IDXGIResource1(origin_res));
+    if (copy == origin || copy->origin)
+        goto done;
+
+    AcquireSRWLockExclusive(&origin->keyed_lock);
+    if (!origin->holder)
+    {
+        origin->holder = origin;
+        origin->seen = ++origin->version;
+    }
+    ReleaseSRWLockExclusive(&origin->keyed_lock);
+    IUnknown_AddRef(origin->outer_unknown);
+    copy->origin = origin;
+    copy->seen = 0;
+    if (!(origin->shared_flags & DXGI_USAGE_MYOS_SHARED_KEYEDMUTEX))
+    {
+        FIXME("Shared resource %p without a keyed mutex opened on another device: copied once.\n", origin);
+        dxgi_shared_sync(origin, copy);
+    }
+    hr = S_OK;
+
+done:
+    if (copy_res) IDXGIResource1_Release(copy_res);
+    if (origin_res) IDXGIResource1_Release(origin_res);
+    return hr;
 }

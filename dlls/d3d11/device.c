@@ -4591,13 +4591,45 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateDeferredContext(ID3D11Device
     return S_OK;
 }
 
+/* MyOS (wine/patches/0029): a shared texture of another device of this process is opened as a
+ * texture of this device with the same description; dxgi keeps the two in step (resource.c) */
+static HRESULT myos_open_shared_resource(ID3D11Device5 *iface, HANDLE handle, REFIID iid, void **out)
+{
+    ID3D11Texture2D *src = NULL, *copy = NULL;
+    ID3D11Device *src_device = NULL;
+    D3D11_TEXTURE2D_DESC desc;
+    HRESULT hr;
+
+    if (FAILED(WineDXGIOpenSharedResource(handle, &IID_ID3D11Texture2D, (void **)&src)))
+        return WineDXGIOpenSharedResource(handle, iid, out);
+    ID3D11Texture2D_GetDevice(src, &src_device);
+    if (src_device == (ID3D11Device *)iface)
+    {
+        hr = ID3D11Texture2D_QueryInterface(src, iid, out);
+    }
+    else
+    {
+        ID3D11Texture2D_GetDesc(src, &desc);
+        if (SUCCEEDED(hr = ID3D11Device5_CreateTexture2D(iface, &desc, NULL, &copy)))
+        {
+            WineDXGILinkSharedCopy((IUnknown *)copy, (IUnknown *)src);
+            hr = ID3D11Texture2D_QueryInterface(copy, iid, out);
+            ID3D11Texture2D_Release(copy);
+        }
+        else WARN("No texture on this device for the shared resource %p, hr %#lx.\n", handle, hr);
+    }
+    if (src_device) ID3D11Device_Release(src_device);
+    ID3D11Texture2D_Release(src);
+    return hr;
+}
+
 static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResource(ID3D11Device5 *iface, HANDLE resource, REFIID iid,
         void **out)
 {
     TRACE("iface %p, resource %p, iid %s, out %p.\n", iface, resource, debugstr_guid(iid), out);
 
     /* MyOS (wine/patches/0005): a handle from GetSharedHandle in this process */
-    return WineDXGIOpenSharedResource(resource, iid, out);
+    return myos_open_shared_resource(iface, resource, iid, out);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFormatSupport(ID3D11Device5 *iface, DXGI_FORMAT format,
@@ -5243,7 +5275,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResource1(ID3D11Device5 
     TRACE("iface %p, handle %p, iid %s, resource %p.\n", iface, handle, debugstr_guid(iid), resource);
 
     /* MyOS (wine/patches/0005): only handles of this process (no NT handles across processes) */
-    return WineDXGIOpenSharedResource(handle, iid, resource);
+    return myos_open_shared_resource(iface, handle, iid, resource);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResourceByName(ID3D11Device5 *iface, const WCHAR *name,
