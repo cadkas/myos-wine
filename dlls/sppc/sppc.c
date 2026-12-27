@@ -66,3 +66,241 @@ HRESULT WINAPI SLPersistApplicationPolicies(const SLID *app, const SLID *product
 
     return S_OK;
 }
+
+/* ---- MyOS: a licence store -------------------------------------------------------------------
+ * Installers hand licence files and product keys to the Software Protection Platform and stop when
+ * that fails (Microsoft 365's integrator.exe: "Licenses Installation", 0x80000100, after the
+ * unimplemented SLInstallLicense).  This keeps what was handed over - licence files as files, product
+ * keys as an id with the key's algorithm and its last five characters (never the key itself) - under
+ * <system directory>\spp\store\myos, hands the ids back and lists them.  It grants nothing: no right
+ * is consumed, no licence is evaluated, nothing is activated. */
+
+#define MYOS_SL_ID_LICENSE_FILE       2
+#define MYOS_SL_ID_PKEY               4
+#define MYOS_SL_ID_ALL_LICENSE_FILES  6
+#define MYOS_SL_E_LICENSE_FILE_NOT_INSTALLED  0xC004F011
+#define MYOS_SL_E_PKEY_NOT_INSTALLED          0xC004F014
+
+static void myos_store_dir(WCHAR *path, const WCHAR *sub)
+{
+    static const WCHAR parts[3][8] = { L"\\spp", L"\\store", L"\\myos" };
+    int i;
+    GetSystemDirectoryW(path, MAX_PATH);
+    for (i = 0; i < 3; i++)
+    {
+        lstrcatW(path, parts[i]);
+        CreateDirectoryW(path, NULL);
+    }
+    lstrcatW(path, sub);
+    CreateDirectoryW(path, NULL);
+}
+
+/* a stable id for a piece of data: the same licence file or key gets the same id every time */
+static void myos_id_of(const BYTE *data, UINT len, UINT seed, GUID *id)
+{
+    ULONGLONG a = 0xcbf29ce484222325ull ^ seed, b = 0x84222325cbf29ce4ull + seed;
+    UINT i;
+    for (i = 0; i < len; i++)
+    {
+        a = (a ^ data[i]) * 0x100000001b3ull;
+        b = (b + data[i]) * 0x9e3779b97f4a7c15ull;
+        b ^= b >> 29;
+    }
+    memcpy(id, &a, 8);
+    memcpy((BYTE *)id + 8, &b, 8);
+}
+
+static void myos_id_name(const GUID *id, const WCHAR *ext, WCHAR *name)
+{
+    static const WCHAR hex[] = L"0123456789abcdef";
+    const BYTE *p = (const BYTE *)id;
+    int i, n = 0;
+    name[n++] = '\\';
+    for (i = 0; i < 16; i++)
+    {
+        name[n++] = hex[p[i] >> 4];
+        name[n++] = hex[p[i] & 15];
+    }
+    name[n] = 0;
+    lstrcatW(name, ext);
+}
+
+static BOOL myos_name_id(const WCHAR *name, GUID *id)
+{
+    BYTE *p = (BYTE *)id;
+    int i;
+    for (i = 0; i < 32; i++)
+    {
+        WCHAR c = name[i];
+        int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+        if (v < 0) return FALSE;
+        if (i & 1) p[i / 2] |= v; else p[i / 2] = v << 4;
+    }
+    return name[32] == '.';
+}
+
+static HRESULT myos_store_write(const WCHAR *sub, const WCHAR *ext, const GUID *id, const void *data, UINT len)
+{
+    WCHAR path[MAX_PATH + 80], name[48];
+    HANDLE file;
+    DWORD written = 0;
+    BOOL ok;
+
+    myos_store_dir(path, sub);
+    myos_id_name(id, ext, name);
+    lstrcatW(path, name);
+    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+    ok = WriteFile(file, data, len, &written, NULL) && written == len;
+    CloseHandle(file);
+    if (!ok)
+    {
+        DeleteFileW(path);
+        return HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
+    }
+    return S_OK;
+}
+
+static BOOL myos_store_delete(const WCHAR *sub, const WCHAR *ext, const GUID *id)
+{
+    WCHAR path[MAX_PATH + 80], name[48];
+    myos_store_dir(path, sub);
+    myos_id_name(id, ext, name);
+    lstrcatW(path, name);
+    return DeleteFileW(path);
+}
+
+static HRESULT myos_store_list(const WCHAR *sub, UINT *count, SLID **ids)
+{
+    WCHAR path[MAX_PATH + 80];
+    WIN32_FIND_DATAW fd;
+    HANDLE find;
+    UINT n = 0, cap = 16;
+    SLID *list = LocalAlloc(LMEM_ZEROINIT, cap * sizeof(*list));
+
+    if (!list) return E_OUTOFMEMORY;
+    myos_store_dir(path, sub);
+    lstrcatW(path, L"\\*");
+    find = FindFirstFileW(path, &fd);
+    if (find != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            GUID id;
+            if (!myos_name_id(fd.cFileName, &id)) continue;
+            if (n == cap)
+            {
+                SLID *bigger = LocalAlloc(LMEM_ZEROINIT, cap * 2 * sizeof(*list));
+                if (!bigger) break;
+                memcpy(bigger, list, n * sizeof(*list));
+                LocalFree(list);
+                list = bigger;
+                cap *= 2;
+            }
+            list[n++] = id;
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+    }
+    *count = n;
+    *ids = list;
+    return S_OK;
+}
+
+HRESULT WINAPI SLInstallLicense(HSLC handle, UINT size, const BYTE *blob, SLID *file_id)
+{
+    GUID id;
+    HRESULT hr;
+
+    FIXME("(%p %u %p %p) kept in the MyOS licence store, not evaluated\n", handle, size, blob, file_id);
+    if (!blob || !size || !file_id) return E_INVALIDARG;
+    myos_id_of(blob, size, 1, &id);
+    hr = myos_store_write(L"\\licenses", L".xrm-ms", &id, blob, size);
+    if (SUCCEEDED(hr)) *file_id = id;
+    return hr;
+}
+
+HRESULT WINAPI SLUninstallLicense(HSLC handle, const SLID *file_id)
+{
+    FIXME("(%p %s)\n", handle, wine_dbgstr_guid(file_id));
+    if (!file_id) return E_INVALIDARG;
+    return myos_store_delete(L"\\licenses", L".xrm-ms", file_id) ? S_OK : MYOS_SL_E_LICENSE_FILE_NOT_INSTALLED;
+}
+
+HRESULT WINAPI SLInstallProofOfPurchase(HSLC handle, const WCHAR *algorithm, const WCHAR *key, UINT size,
+                                        BYTE *data, SLID *pkey_id)
+{
+    WCHAR text[160];
+    GUID id;
+    HRESULT hr;
+    int len;
+
+    FIXME("(%p %s <key> %u %p %p) noted in the MyOS licence store, not validated\n", handle,
+          debugstr_w(algorithm), size, data, pkey_id);
+    if (!key || !key[0] || !pkey_id) return E_INVALIDARG;
+    len = lstrlenW(key);
+    myos_id_of((const BYTE *)key, len * sizeof(WCHAR), 2, &id);
+    /* what is kept: the algorithm and the last five characters, as Windows shows them */
+    lstrcpynW(text, algorithm ? algorithm : L"", 100);
+    lstrcatW(text, L"\r\n");
+    lstrcatW(text, len > 5 ? key + len - 5 : key);
+    lstrcatW(text, L"\r\n");
+    hr = myos_store_write(L"\\pkeys", L".txt", &id, text, lstrlenW(text) * sizeof(WCHAR));
+    if (SUCCEEDED(hr)) *pkey_id = id;
+    return hr;
+}
+
+HRESULT WINAPI SLUninstallProofOfPurchase(HSLC handle, const SLID *pkey_id)
+{
+    FIXME("(%p %s)\n", handle, wine_dbgstr_guid(pkey_id));
+    if (!pkey_id) return E_INVALIDARG;
+    return myos_store_delete(L"\\pkeys", L".txt", pkey_id) ? S_OK : MYOS_SL_E_PKEY_NOT_INSTALLED;
+}
+
+HRESULT WINAPI SLGetInstalledProductKeyIds(HSLC handle, const SLID *product, UINT *count, SLID **ids)
+{
+    FIXME("(%p %s %p %p) every key of the MyOS licence store\n", handle, wine_dbgstr_guid(product), count, ids);
+    if (!count || !ids) return E_INVALIDARG;
+    return myos_store_list(L"\\pkeys", count, ids);
+}
+
+HRESULT WINAPI SLGetSLIDList(HSLC handle, UINT query_type, const SLID *query_id, UINT return_type,
+                             UINT *count, SLID **ids)
+{
+    FIXME("(%p %u %s %u %p %p) semi-stub\n", handle, query_type, wine_dbgstr_guid(query_id), return_type, count, ids);
+    if (!count || !ids) return E_INVALIDARG;
+    if (return_type == MYOS_SL_ID_LICENSE_FILE || return_type == MYOS_SL_ID_ALL_LICENSE_FILES)
+        return myos_store_list(L"\\licenses", count, ids);
+    if (return_type == MYOS_SL_ID_PKEY)
+        return myos_store_list(L"\\pkeys", count, ids);
+    /* applications, product SKUs and single licences would need the licence files read */
+    *count = 0;
+    *ids = LocalAlloc(LMEM_ZEROINIT, sizeof(SLID));
+    return *ids ? S_OK : E_OUTOFMEMORY;
+}
+
+HRESULT WINAPI SLGetLicenseInformation(HSLC handle, const SLID *license, const WCHAR *name, UINT *type,
+                                       UINT *size, BYTE **value)
+{
+    FIXME("(%p %s %s %p %p %p) stub\n", handle, wine_dbgstr_guid(license), debugstr_w(name), type, size, value);
+    return SL_E_VALUE_NOT_FOUND;
+}
+
+HRESULT WINAPI SLGetPKeyInformation(HSLC handle, const SLID *pkey, const WCHAR *name, UINT *type,
+                                    UINT *size, BYTE **value)
+{
+    FIXME("(%p %s %s %p %p %p) stub\n", handle, wine_dbgstr_guid(pkey), debugstr_w(name), type, size, value);
+    return SL_E_VALUE_NOT_FOUND;
+}
+
+HRESULT WINAPI SLGetPolicyInformationDWORD(HSLC handle, const WCHAR *name, DWORD *value)
+{
+    FIXME("(%p %s %p) stub\n", handle, debugstr_w(name), value);
+    return SL_E_VALUE_NOT_FOUND;
+}
+
+HRESULT WINAPI SLConsumeRight(HSLC handle, const SLID *app, const SLID *product, const WCHAR *right, void *reserved)
+{
+    FIXME("(%p %s %s %s %p) no right is granted\n", handle, wine_dbgstr_guid(app), wine_dbgstr_guid(product),
+          debugstr_w(right), reserved);
+    return SL_E_RIGHT_NOT_GRANTED;
+}

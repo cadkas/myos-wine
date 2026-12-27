@@ -18,7 +18,7 @@
 @ stub SLpTriggerServiceWorker
 @ stub SLpVLActivateProduct
 @ stdcall SLClose(ptr)
-@ stub SLConsumeRight
+@ stdcall SLConsumeRight(ptr ptr ptr wstr ptr)
 @ stub SLDepositMigrationBlob
 @ stub SLDepositOfflineConfirmationId
 @ stub SLDepositOfflineConfirmationIdEx
@@ -34,20 +34,20 @@
 @ stub SLGetAuthenticationResult
 @ stub SLGetEncryptedPIDEx
 @ stub SLGetGenuineInformation
-@ stub SLGetInstalledProductKeyIds
+@ stdcall SLGetInstalledProductKeyIds(ptr ptr ptr ptr)
 @ stub SLGetLicense
 @ stub SLGetLicenseFileId
-@ stub SLGetLicenseInformation
+@ stdcall SLGetLicenseInformation(ptr ptr wstr ptr ptr ptr)
 @ stdcall SLGetLicensingStatusInformation(ptr ptr ptr wstr ptr ptr)
 @ stub SLGetPKeyId
-@ stub SLGetPKeyInformation
+@ stdcall SLGetPKeyInformation(ptr ptr wstr ptr ptr ptr)
 @ stub SLGetPolicyInformation
-@ stub SLGetPolicyInformationDWORD
+@ stdcall SLGetPolicyInformationDWORD(ptr wstr ptr)
 @ stub SLGetProductSkuInformation
-@ stub SLGetSLIDList
+@ stdcall SLGetSLIDList(ptr long ptr long ptr ptr)
 @ stub SLGetServiceInformation
-@ stub SLInstallLicense
-@ stub SLInstallProofOfPurchase
+@ stdcall SLInstallLicense(ptr long ptr ptr)
+@ stdcall SLInstallProofOfPurchase(ptr wstr wstr long ptr ptr)
 @ stub SLInstallProofOfPurchaseEx
 @ stub SLIsGenuineLocalEx
 @ stub SLLoadApplicationPolicies
@@ -60,8 +60,8 @@
 @ stub SLSetAuthenticationData
 @ stub SLSetCurrentProductKey
 @ stub SLSetGenuineInformation
-@ stub SLUninstallLicense
-@ stub SLUninstallProofOfPurchase
+@ stdcall SLUninstallLicense(ptr ptr)
+@ stdcall SLUninstallProofOfPurchase(ptr ptr)
 @ stub SLUnloadApplicationPolicies
 @ stub SLUnregisterEvent
 @ stub SLUnregisterPlugin
