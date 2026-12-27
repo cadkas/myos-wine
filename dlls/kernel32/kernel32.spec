@@ -550,6 +550,7 @@
 @ stdcall -import GetACP()
 @ stdcall GetActiveProcessorCount(long)
 @ stdcall GetActiveProcessorGroupCount()
+@ stdcall -import GetAppContainerNamedObjectPath(long ptr long ptr ptr)
 # @ stub GetApplicationRecoveryCallback
 @ stdcall -import GetApplicationRestartSettings(long ptr ptr ptr)
 @ stdcall GetAtomNameA(long ptr long)

@@ -112,6 +112,18 @@ static const WELLKNOWNSID WellKnownSids[] =
     { WinHighLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY}, { SECURITY_MANDATORY_HIGH_RID } } },
     { WinSystemLabelSid, { SID_REVISION, 1, { SECURITY_MANDATORY_LABEL_AUTHORITY}, { SECURITY_MANDATORY_SYSTEM_RID } } },
     { WinBuiltinAnyPackageSid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_APP_PACKAGE_BASE_RID, SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE } } },
+    /* MyOS: the built-in capability SIDs S-1-15-3-n (sandbox brokers build their AppContainer
+     * capabilities with CreateWellKnownSid) */
+    { WinCapabilityInternetClientSid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 1 } } },
+    { WinCapabilityInternetClientServerSid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 2 } } },
+    { WinCapabilityPrivateNetworkClientServerSid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 3 } } },
+    { WinCapabilityPicturesLibrarySid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 4 } } },
+    { WinCapabilityVideosLibrarySid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 5 } } },
+    { WinCapabilityMusicLibrarySid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 6 } } },
+    { WinCapabilityDocumentsLibrarySid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 7 } } },
+    { WinCapabilityEnterpriseAuthenticationSid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 8 } } },
+    { WinCapabilitySharedUserCertificatesSid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 9 } } },
+    { WinCapabilityRemovableStorageSid, { SID_REVISION, 2, { SECURITY_APP_PACKAGE_AUTHORITY }, { SECURITY_CAPABILITY_BASE_RID, 10 } } },
 };
 
 /* these SIDs must be constructed as relative to some domain - only the RID is well-known */
@@ -1561,4 +1573,102 @@ done:
         RtlFreeHeap( GetProcessHeap(), 0, *cap_sids );
     }
     return set_ntstatus( status );
+}
+
+/******************************************************************************
+ * CreateAppContainerToken   (kernelbase.@)
+ *
+ * MyOS: undocumented, but sandbox brokers call it by name (Adobe Reader's Protected Mode, the
+ * Chromium sandbox on older systems): the AppContainer ("lowbox") token of a token - the same
+ * identity plus the container's SID and its capabilities.  A NULL token means the process token.
+ * Windows also gives the token the container's named-object directory; nothing here depends on it.
+ */
+struct myos_security_capabilities   /* SECURITY_CAPABILITIES */
+{
+    PSID                app_container_sid;
+    SID_AND_ATTRIBUTES *capabilities;
+    DWORD               capability_count;
+    DWORD               reserved;
+};
+
+BOOL WINAPI CreateAppContainerToken( HANDLE token, struct myos_security_capabilities *caps, HANDLE *out )
+{
+    HANDLE own = NULL;
+    NTSTATUS status;
+
+    TRACE( "(%p, %p, %p)\n", token, caps, out );
+
+    if (!out || !caps || !caps->app_container_sid || (caps->capability_count && !caps->capabilities))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    *out = NULL;
+    if (!token)
+    {
+        if (!OpenProcessToken( GetCurrentProcess(), TOKEN_ALL_ACCESS, &own )) return FALSE;
+        token = own;
+    }
+    status = NtCreateLowBoxToken( out, token, TOKEN_ALL_ACCESS, NULL, caps->app_container_sid,
+                                  caps->capability_count, caps->capabilities, 0, NULL );
+    if (own) NtClose( own );
+    return set_ntstatus( status );
+}
+
+/******************************************************************************
+ * GetAppContainerNamedObjectPath   (kernelbase.@)
+ *
+ * MyOS: the object directory of an AppContainer below \\Sessions\\<n>:
+ * "AppContainerNamedObjects\\<container SID>".  The SID is the given one, else the token's
+ * (NULL = the calling thread's or process's token).
+ */
+BOOL WINAPI GetAppContainerNamedObjectPath( HANDLE token, PSID sid, ULONG len, WCHAR *path, ULONG *ret_len )
+{
+    static const WCHAR prefix[] = L"AppContainerNamedObjects\\";
+    char buffer[sizeof(TOKEN_APPCONTAINER_INFORMATION) + SECURITY_MAX_SID_SIZE];
+    UNICODE_STRING str;
+    HANDLE own = NULL;
+    ULONG need;
+
+    TRACE( "(%p, %p, %lu, %p, %p)\n", token, sid, len, path, ret_len );
+
+    if (!ret_len || (len && !path))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (!sid)
+    {
+        NTSTATUS status;
+        ULONG size;
+
+        if (!token)
+        {
+            if (!OpenThreadToken( GetCurrentThread(), TOKEN_QUERY, TRUE, &own ) &&
+                !OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &own )) return FALSE;
+            token = own;
+        }
+        status = NtQueryInformationToken( token, TokenAppContainerSid, buffer, sizeof(buffer), &size );
+        if (own) NtClose( own );
+        if (status) return set_ntstatus( status );
+        if (!(sid = ((TOKEN_APPCONTAINER_INFORMATION *)buffer)->TokenAppContainer))
+        {
+            SetLastError( ERROR_INVALID_PARAMETER );
+            return FALSE;
+        }
+    }
+    if (!set_ntstatus( RtlConvertSidToUnicodeString( &str, sid, TRUE ))) return FALSE;
+    need = ARRAY_SIZE(prefix) + str.Length / sizeof(WCHAR);      /* with the terminating null */
+    *ret_len = need;
+    if (len < need)
+    {
+        RtlFreeUnicodeString( &str );
+        SetLastError( ERROR_INSUFFICIENT_BUFFER );
+        return FALSE;
+    }
+    memcpy( path, prefix, sizeof(prefix) - sizeof(WCHAR) );
+    memcpy( path + ARRAY_SIZE(prefix) - 1, str.Buffer, str.Length );
+    path[need - 1] = 0;
+    RtlFreeUnicodeString( &str );
+    return TRUE;
 }
