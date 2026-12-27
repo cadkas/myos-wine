@@ -715,6 +715,14 @@ NTSTATUS WINAPI wow64_NtRaiseHardError( UINT *args )
     HARDERROR_RESPONSE_OPTION option = get_ulong( &args );
     HARDERROR_RESPONSE *response = get_ptr( &args );
 
+    if (!params_mask && count <= 4)  /* MyOS (0183): numbers only */
+    {
+        ULONG_PTR params64[4];
+        ULONG i;
+
+        for (i = 0; i < count; i++) params64[i] = params[i];
+        return NtRaiseHardError( status, count, 0, (void **)params64, option, response );
+    }
     FIXME( "%08lx %lu %lx %p %u %p: stub\n", status, count, params_mask, params, option, response );
     return STATUS_NOT_IMPLEMENTED;
 }

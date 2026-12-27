@@ -543,7 +543,7 @@ static BOOL start_debugger( EXCEPTION_POINTERS *epointers, HANDLE event )
     char buffer[256];
 
     format_exception_msg( epointers, buffer, sizeof(buffer) );
-    MESSAGE( "wine: %s (thread %04lx), starting debugger...\n", buffer, GetCurrentThreadId() );
+    MESSAGE( "wine: %s (thread %04lx)\n", buffer, GetCurrentThreadId() );
 
     InitializeObjectAttributes( &attr, &nameW, 0, 0, NULL );
     if (!NtOpenKey( &dbg_key, KEY_READ, &attr ))
@@ -591,6 +591,18 @@ static BOOL start_debugger( EXCEPTION_POINTERS *epointers, HANDLE event )
        }
 
        NtClose( dbg_key );
+    }
+
+    if (!format || wcsstr( format, L"winedbg" ))  /* MyOS (0183): no debugger was chosen - the desktop tells the user */
+    {
+        ULONG_PTR params[2] = { epointers->ExceptionRecord->ExceptionCode, (ULONG_PTR)epointers->ExceptionRecord->ExceptionAddress };
+        HARDERROR_RESPONSE response;
+
+        if (!NtRaiseHardError( STATUS_UNHANDLED_EXCEPTION, 2, 0, (void **)params, OptionOk, &response ))
+        {
+            HeapFree( GetProcessHeap(), 0, format );
+            return FALSE;
+        }
     }
 
     if (format)
