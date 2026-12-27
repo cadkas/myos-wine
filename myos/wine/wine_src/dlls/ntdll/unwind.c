@@ -51,6 +51,24 @@ extern LONG __C_ExecuteExceptionFilter( EXCEPTION_POINTERS *ptrs, void *frame,
                    (char *)base + table->ScopeRecord[i].JumpTarget );   \
     } while(0)
 
+#if defined(__aarch64__) || defined(__arm64ec__) || defined(__arm__)
+/* Does the unwinding end inside this scope (or in its __except block)?  Compilers cut a scope into pieces, a __try .. __finally around a __try .. __except has one for
+ * the inner body and one for the handler's: they belong together when their handlers are the same.  (Until 2026-12-27 only the piece with the same number counted: the
+ * __finally was called when the inner __except began, and once more at its end.  Wine's own C++ runtime is built that way: LibreOffice ended at its start.) */
+static BOOL is_unwind_target( const SCOPE_TABLE *table, ULONG scope, ULONG_PTR target )
+{
+    const ULONG handler = table->ScopeRecord[scope].HandlerAddress, jump = table->ScopeRecord[scope].JumpTarget;
+    ULONG i;
+
+    if (jump && target == jump) return TRUE;
+    for (i = 0; i < table->Count; i++)
+        if (target >= table->ScopeRecord[i].BeginAddress && target < table->ScopeRecord[i].EndAddress &&
+            table->ScopeRecord[i].HandlerAddress == handler && table->ScopeRecord[i].JumpTarget == jump)
+            return TRUE;
+    return FALSE;
+}
+#endif
+
 
 /***********************************************************************
  * Dynamic unwind tables
@@ -860,14 +878,9 @@ EXCEPTION_DISPOSITION WINAPI __C_specific_handler( EXCEPTION_RECORD *rec, void *
         {
             if (pc < base + table->ScopeRecord[i].BeginAddress) continue;
             if (pc >= base + table->ScopeRecord[i].EndAddress) continue;
+            if (rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND && is_unwind_target( table, i, dispatch->TargetPc - base )) break;
             if (table->ScopeRecord[i].JumpTarget) continue;
 
-            if (rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND &&
-                dispatch->TargetPc >= base + table->ScopeRecord[i].BeginAddress &&
-                dispatch->TargetPc < base + table->ScopeRecord[i].EndAddress)
-            {
-                break;
-            }
             handler = (void *)(base + table->ScopeRecord[i].HandlerAddress);
             dispatch->ScopeIndex = i + 1;
             TRACE( "scope %u calling __finally %p frame %p\n", i, handler, frame );
@@ -1552,14 +1565,9 @@ EXCEPTION_DISPOSITION WINAPI __C_specific_handler( EXCEPTION_RECORD *rec, void *
         {
             if (pc < base + table->ScopeRecord[i].BeginAddress) continue;
             if (pc >= base + table->ScopeRecord[i].EndAddress) continue;
+            if (rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND && is_unwind_target( table, i, dispatch->TargetPc - base )) break;
             if (table->ScopeRecord[i].JumpTarget) continue;
 
-            if (rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND &&
-                dispatch->TargetPc >= base + table->ScopeRecord[i].BeginAddress &&
-                dispatch->TargetPc < base + table->ScopeRecord[i].EndAddress)
-            {
-                break;
-            }
             handler = (void *)(base + table->ScopeRecord[i].HandlerAddress);
             dispatch->ScopeIndex = i + 1;
             TRACE( "scope %u calling __finally %p frame %p\n", i, handler, frame );

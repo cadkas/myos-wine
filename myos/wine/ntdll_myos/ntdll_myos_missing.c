@@ -400,6 +400,22 @@ extern void __attribute__((stdcall)) RtlUnwindEx(
 typedef LONG (__attribute__((ms_abi)) *filter_func_t)(void *arg, void *frame,
                                                        void *handler, void *nv_regs);
 
+/* Does the unwinding end inside this scope (or in its __except block)?  Compilers cut a scope into pieces, a __try .. __finally around a __try .. __except has one for
+ * the inner body and one for the handler's: they belong together when their handlers are the same.  (Until 2026-12-27 only the piece with the same number counted: the
+ * __finally was called when the inner __except began, and once more at its end.  Wine's own C++ runtime is built that way: LibreOffice ended at its start.) */
+static BOOL is_unwind_target( const SCOPE_TABLE *table, ULONG scope, ULONG_PTR target )
+{
+    const ULONG handler = table->ScopeRecord[scope].HandlerAddress, jump = table->ScopeRecord[scope].JumpTarget;
+    ULONG i;
+
+    if (jump && target == jump) return TRUE;
+    for (i = 0; i < table->Count; i++)
+        if (target >= table->ScopeRecord[i].BeginAddress && target < table->ScopeRecord[i].EndAddress &&
+            table->ScopeRecord[i].HandlerAddress == handler && table->ScopeRecord[i].JumpTarget == jump)
+            return TRUE;
+    return FALSE;
+}
+
 LONG __attribute__((cdecl)) __C_specific_handler(
     EXCEPTION_RECORD *rec, void *frame,
     CONTEXT *context, DISPATCHER_CONTEXT *dispatch)
@@ -425,12 +441,8 @@ LONG __attribute__((cdecl)) __C_specific_handler(
         for (i = dispatch->ScopeIndex; i < table->Count; i++) {
             if (pc < base + table->ScopeRecord[i].BeginAddress) continue;
             if (pc >= base + table->ScopeRecord[i].EndAddress) continue;
+            if ((rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND) && is_unwind_target(table, i, dispatch->TargetPc - base)) break;
             if (table->ScopeRecord[i].JumpTarget) continue; /* skip __except during unwind */
-
-            if ((rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND) &&
-                dispatch->TargetPc >= base + table->ScopeRecord[i].BeginAddress &&
-                dispatch->TargetPc < base + table->ScopeRecord[i].EndAddress)
-                break;
 
             /* Call __finally handler */
             dispatch->ScopeIndex = i + 1;
