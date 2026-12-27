@@ -185,6 +185,7 @@ static RTL_BITMAP tls_bitmap;
 static RTL_BITMAP tls_expansion_bitmap;
 
 static WINE_MODREF *cached_modref;
+static NTSTATUS unload_dll( HMODULE hModule, BOOL own );
 static WINE_MODREF *last_failed_modref;
 
 static LDR_DDAG_NODE *node_ntdll, *node_kernel32;
@@ -1077,7 +1078,7 @@ static FARPROC find_forwarded_export( HMODULE module, const char *forward, LPCWS
         {
             ERR( "process_attach failed for forward '%s' used by %s\n",
                  forward, debugstr_w(get_modref( module )->ldr.FullDllName.Buffer) );
-            LdrUnloadDll( wm->ldr.DllBase );
+            unload_dll( wm->ldr.DllBase, FALSE );
             return NULL;
         }
     }
@@ -4202,17 +4203,28 @@ static NTSTATUS MODULE_DecRefCount( LDR_DDAG_NODE *node, void *context )
     return STATUS_SUCCESS;
 }
 
-/******************************************************************
- *		LdrUnloadDll (NTDLL.@)
- *
- *
- */
-NTSTATUS WINAPI LdrUnloadDll( HMODULE hModule )
+/* how many of the module's references are those of modules that import it */
+static int count_importers( const WINE_MODREF *wm )
+{
+    const SINGLE_LIST_ENTRY *entry, *mark = wm->ldr.DdagNode->IncomingDependencies.Tail;
+    int count = 0;
+
+    if (!(entry = mark)) return 0;
+    do
+    {
+        const LDR_DEPENDENCY *dep = CONTAINING_RECORD( entry, LDR_DEPENDENCY, dependency_from_entry );
+        const LDR_DATA_TABLE_ENTRY *mod = CONTAINING_RECORD( dep->dependency_from->Modules.Flink, LDR_DATA_TABLE_ENTRY, NodeModuleLink );
+        if (mod->LoadCount) count++;  /* one that goes away has let go already */
+        entry = entry->Next;
+    } while (entry != mark);
+    return count;
+}
+
+/* own: somebody frees a library.  When all that is left are the references of those that import it, nothing happens. */
+static NTSTATUS unload_dll( HMODULE hModule, BOOL own )
 {
     WINE_MODREF *wm;
     NTSTATUS retv = STATUS_SUCCESS;
-
-    if (process_detaching) return retv;
 
     TRACE("(%p)\n", hModule);
 
@@ -4224,7 +4236,7 @@ NTSTATUS WINAPI LdrUnloadDll( HMODULE hModule )
         TRACE("(%s) - START\n", debugstr_w(wm->ldr.BaseDllName.Buffer));
 
         /* Recursively decrement reference counts */
-        MODULE_DecRefCount( wm->ldr.DdagNode, NULL );
+        if (!own || wm->ldr.LoadCount > count_importers( wm )) MODULE_DecRefCount( wm->ldr.DdagNode, NULL );
 
         /* Call process detach notifications */
         if ( free_lib_count <= 1 )
@@ -4243,6 +4255,17 @@ NTSTATUS WINAPI LdrUnloadDll( HMODULE hModule )
     RtlLeaveCriticalSection( &loader_section );
 
     return retv;
+}
+
+/******************************************************************
+ *		LdrUnloadDll (NTDLL.@)
+ *
+ *
+ */
+NTSTATUS WINAPI LdrUnloadDll( HMODULE hModule )
+{
+    if (process_detaching) return STATUS_SUCCESS;
+    return unload_dll( hModule, TRUE );
 }
 
 /***********************************************************************
