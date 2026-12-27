@@ -33,7 +33,7 @@ ARCH ?= x86_64
 # x64 program code runs in FEX's xtajit64.dll).  Outputs under build-arm64ec/ and
 # ../diskfiles/ARM64/X64/WINDOWS/SYSTEM32.
 ifeq ($(ARCH),arm64ec)
-LLVM_MINGW ?= $(HOME)/llvm-mingw-20261006-ucrt-ubuntu-22.04-aarch64/bin
+LLVM_MINGW ?= $(lastword $(sort $(wildcard $(HOME)/llvm-mingw-*/bin)))
 CC = $(LLVM_MINGW)/arm64ec-w64-mingw32-clang
 DLLTOOL = $(LLVM_MINGW)/arm64ec-w64-mingw32-dlltool
 STRIP = $(LLVM_MINGW)/arm64ec-w64-mingw32-strip
@@ -45,7 +45,7 @@ MYOS_SIGNAL_SRC = ntdll_myos/ntdll_myos_signal_arm64ec.c
 ZW_ALIASES_SRC = ntdll_myos/ntdll_myos_zw_aliases_arm64ec.S
 ARCH_CFLAGS = -DMYOS_ARM64EC -DLTC_NO_ASM -DLTC_NO_BSWAP -fno-math-errno -funwind-tables -fasynchronous-unwind-tables -Wno-incompatible-function-pointer-types -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-unused-but-set-variable -Wimplicit-function-declaration
 else ifeq ($(ARCH),arm64)
-LLVM_MINGW ?= $(HOME)/llvm-mingw-20261006-ucrt-ubuntu-22.04-aarch64/bin
+LLVM_MINGW ?= $(lastword $(sort $(wildcard $(HOME)/llvm-mingw-*/bin)))
 CC = $(LLVM_MINGW)/aarch64-w64-mingw32-gcc
 DLLTOOL = $(LLVM_MINGW)/aarch64-w64-mingw32-dlltool
 STRIP = $(LLVM_MINGW)/aarch64-w64-mingw32-strip
