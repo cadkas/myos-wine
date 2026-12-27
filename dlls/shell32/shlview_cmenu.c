@@ -217,6 +217,26 @@ static UINT max_menu_id(HMENU hmenu, UINT offset, UINT last)
     return max_id;
 }
 
+/* MyOS: default verb.  The verb named by the default value of the type's "shell" key, else
+ * "open", else the first one - the order Windows uses. */
+static size_t default_verb_index(ContextMenu *menu)
+{
+    WCHAR key[MAX_PATH + 8], name[64];
+    DWORD size = sizeof(name);
+    size_t i;
+
+    swprintf(key, ARRAY_SIZE(key), L"%s\\shell", menu->filetype);
+    name[0] = 0;
+    if (!RegGetValueW(HKEY_CLASSES_ROOT, key, NULL, RRF_RT_REG_SZ, NULL, name, &size) && name[0])
+    {
+        for (i = 0; i < menu->verb_count; ++i)
+            if (!wcsicmp(menu->verbs[i].verb, name)) return i;
+    }
+    for (i = 0; i < menu->verb_count; ++i)
+        if (!wcsicmp(menu->verbs[i].verb, L"open")) return i;
+    return 0;
+}
+
 static HRESULT WINAPI ItemMenu_QueryContextMenu(
 	IContextMenu3 *iface,
 	HMENU hmenu,
@@ -288,6 +308,24 @@ static HRESULT WINAPI ItemMenu_QueryContextMenu(
 
         return MAKE_HRESULT(SEVERITY_SUCCESS, 0, uIDMax-idCmdFirst);
     }
+    /* MyOS: default verb.  With CMF_DEFAULTONLY Windows adds the default verb of the items'
+     * file type as the menu's default item; a caller takes it with GetMenuDefaultItem and
+     * hands it to InvokeCommand to open the item. */
+    if ((uFlags & CMF_DEFAULTONLY) && This->cidl > 0 && This->verb_count)
+    {
+        size_t def = default_verb_index(This);
+
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize = sizeof(mi);
+        mi.fMask = MIIM_ID | MIIM_FTYPE | MIIM_STATE | MIIM_STRING;
+        mi.dwTypeData = This->verbs[def].desc;
+        mi.fState = MFS_ENABLED | MFS_DEFAULT;
+        mi.wID = idCmdFirst + VERB_ID_OFFSET + def;
+        mi.fType = MFT_STRING;
+        InsertMenuItemW(hmenu, indexMenu, TRUE, &mi);
+        SetMenuDefaultItem(hmenu, mi.wID, FALSE);
+        return MAKE_HRESULT(SEVERITY_SUCCESS, 0, VERB_ID_OFFSET + This->verb_count);
+    }
     return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
 }
 
@@ -297,6 +335,14 @@ static void execute_verb(ContextMenu *menu, HWND hwnd, const WCHAR *verb)
     {
         LPITEMIDLIST abs_pidl = ILCombine(menu->pidl, menu->apidl[i]);
         SHELLEXECUTEINFOW info = {0};
+        WCHAR dir[MAX_PATH], *slash;
+
+        /* MyOS: default verb.  The item's own folder is the working directory. */
+        if (SHGetPathFromIDListW(abs_pidl, dir) && (slash = wcsrchr(dir, '\\')) && slash > dir + 2)
+        {
+            *slash = 0;
+            info.lpDirectory = dir;
+        }
 
         info.cbSize = sizeof(info);
         info.fMask = SEE_MASK_IDLIST | SEE_MASK_CLASSNAME;
