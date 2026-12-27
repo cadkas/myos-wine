@@ -286,6 +286,9 @@ static LSTATUS open_classes_key(HKEY hkey, const WCHAR *name, REGSAM access, HKE
     OBJECT_ATTRIBUTES attr;
     UNICODE_STRING nameW;
 
+    /* MyOS: classes that are registered for the account only come first (kernelbase knows both places) */
+    if (hkey == HKEY_CLASSES_ROOT && !RegOpenKeyExW(hkey, name, 0, access, retkey)) return ERROR_SUCCESS;
+
     if (!(hkey = get_classes_root_hkey(hkey, access)))
         return ERROR_INVALID_HANDLE;
 
