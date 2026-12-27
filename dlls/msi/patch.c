@@ -767,8 +767,14 @@ static UINT patch_set_offsets( MSIDATABASE *db, MSIPATCHINFO *patch )
         UINT offset, last_sequence = MSI_RecordGetInteger( rec, 2 );
         struct patch_offset_list *pos;
 
-        /* FIXME: set/check Source field instead? */
-        if (last_sequence >= MSI_INITIAL_MEDIA_TRANSFORM_OFFSET)
+        /* MyOS: a media row of an earlier patch is known by its disk id (patch_add_media gave it
+         * one from MSI_INITIAL_MEDIA_TRANSFORM_DISKID on), not by a large LastSequence.  A patch
+         * whose own media row ends at 10000 or more (Adobe Reader's update: files 8007..15197)
+         * was taken for one already moved and kept its sequence numbers; they lay inside the
+         * range of a base cabinet with a higher disk id, and since the patch's disk id becomes
+         * the highest, every lookup by sequence found the base cabinet: PatchFiles took the old
+         * file of the same name out of it and handed it to mspatcha as the patch. */
+        if (MSI_RecordGetInteger( rec, 1 ) >= MSI_INITIAL_MEDIA_TRANSFORM_DISKID)
         {
             msiobj_release( &rec->hdr );
             continue;
