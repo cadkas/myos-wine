@@ -198,25 +198,63 @@ static DWORD get_security_service( const WCHAR *full_service_name, DWORD access,
     return GetLastError();
 }
 
-/* helper function for SE_REGISTRY_KEY objects in [Get|Set]NamedSecurityInfo */
-static DWORD get_security_regkey( const WCHAR *full_key_name, DWORD access, HANDLE *key )
+static BOOL is_registry_type( SE_OBJECT_TYPE type )
 {
-    const WCHAR *p = wcschr(full_key_name, '\\');
-    int len = p-full_key_name;
-    HKEY hParent;
+    return type == SE_REGISTRY_KEY || type == SE_REGISTRY_WOW64_32KEY || type == SE_REGISTRY_WOW64_64KEY;
+}
 
-    if (!p) return ERROR_INVALID_PARAMETER;
-    if (!wcsncmp( full_key_name, L"CLASSES_ROOT", len ))
-        hParent = HKEY_CLASSES_ROOT;
-    else if (!wcsncmp( full_key_name, L"CURRENT_USER", len ))
-        hParent = HKEY_CURRENT_USER;
-    else if (!wcsncmp( full_key_name, L"MACHINE", len ))
-        hParent = HKEY_LOCAL_MACHINE;
-    else if (!wcsncmp( full_key_name, L"USERS", len ))
-        hParent = HKEY_USERS;
-    else
-        return ERROR_INVALID_PARAMETER;
-    return RegOpenKeyExW( hParent, p+1, 0, access, (HKEY *)key );
+static BOOL is_special_root( HANDLE handle )
+{
+    return HandleToUlong(handle) >= HandleToUlong(HKEY_CLASSES_ROOT) &&
+           HandleToUlong(handle) <= HandleToUlong(HKEY_DYN_DATA);
+}
+
+/* helper function for registry objects in [Get|Set]NamedSecurityInfo: the type says which view is meant */
+static DWORD get_security_regkey( const WCHAR *full_key_name, SE_OBJECT_TYPE type, DWORD access, HANDLE *key )
+{
+    static const struct { const WCHAR *name; HKEY key; } roots[] =
+    {
+        { L"CLASSES_ROOT", HKEY_CLASSES_ROOT },
+        { L"CURRENT_USER", HKEY_CURRENT_USER },
+        { L"MACHINE",      HKEY_LOCAL_MACHINE },
+        { L"USERS",        HKEY_USERS },
+    };
+    const WCHAR *p = wcschr( full_key_name, '\\' );
+    size_t len = p ? p - full_key_name : wcslen( full_key_name );
+    unsigned int i;
+
+    if (type == SE_REGISTRY_WOW64_32KEY) access |= KEY_WOW64_32KEY;
+    if (type == SE_REGISTRY_WOW64_64KEY) access |= KEY_WOW64_64KEY;
+    for (i = 0; i < ARRAY_SIZE(roots); i++)
+        if (wcslen( roots[i].name ) == len && !wcsnicmp( full_key_name, roots[i].name, len ))
+            return RegOpenKeyExW( roots[i].key, p ? p + 1 : NULL, 0, access, (HKEY *)key );
+    return ERROR_INVALID_PARAMETER;
+}
+
+/* helper function for SE_KERNEL_OBJECT objects in [Get|Set]NamedSecurityInfo */
+static DWORD get_security_named_object( const WCHAR *name, DWORD access, HANDLE *handle )
+{
+    if ((*handle = OpenEventW( access, FALSE, name ))) return ERROR_SUCCESS;
+    if ((*handle = OpenMutexW( access, FALSE, name ))) return ERROR_SUCCESS;
+    if ((*handle = OpenSemaphoreW( access, FALSE, name ))) return ERROR_SUCCESS;
+    if ((*handle = OpenFileMappingW( access, FALSE, name ))) return ERROR_SUCCESS;
+    if ((*handle = OpenWaitableTimerW( access, FALSE, name ))) return ERROR_SUCCESS;
+    if ((*handle = OpenJobObjectW( access, FALSE, name ))) return ERROR_SUCCESS;
+    return GetLastError();
+}
+
+/* [Get|Set]NamedSecurityInfo of a type that is not supported: what Windows says when there is no such object */
+static DWORD no_such_named_object( SE_OBJECT_TYPE type )
+{
+    switch (type)
+    {
+    case SE_PRINTER:       return ERROR_INVALID_PRINTER_NAME;
+    case SE_LMSHARE:       return 2310; /* NERR_NetNameNotFound */
+    case SE_WINDOW_OBJECT: return ERROR_FILE_NOT_FOUND;
+    case SE_DS_OBJECT:
+    case SE_DS_OBJECT_ALL: return ERROR_DEV_NOT_EXIST;
+    default:               return ERROR_INVALID_PARAMETER;
+    }
 }
 
 
@@ -1614,8 +1652,9 @@ DWORD WINAPI GetSecurityInfo( HANDLE handle, SE_OBJECT_TYPE type, SECURITY_INFOR
     case SE_FILE_OBJECT:
     case SE_WMIGUID_OBJECT:
     case SE_REGISTRY_KEY:
-        if (type == SE_REGISTRY_KEY && (HandleToUlong(handle) >= HandleToUlong(HKEY_SPECIAL_ROOT_FIRST))
-                && (HandleToUlong(handle) <= HandleToUlong(HKEY_SPECIAL_ROOT_LAST)))
+    case SE_REGISTRY_WOW64_32KEY:
+    case SE_REGISTRY_WOW64_64KEY:
+        if (is_registry_type( type ) && is_special_root( handle ))
         {
             REGSAM access = READ_CONTROL;
             DWORD ret;
@@ -1656,22 +1695,22 @@ DWORD WINAPI GetSecurityInfo( HANDLE handle, SE_OBJECT_TYPE type, SECURITY_INFOR
         return ERROR_CALL_NOT_IMPLEMENTED;
     }
 
-    if (ppsidOwner)
+    if (ppsidOwner && (SecurityInfo & OWNER_SECURITY_INFORMATION))
     {
         *ppsidOwner = NULL;
         GetSecurityDescriptorOwner(sd, ppsidOwner, &defaulted);
     }
-    if (ppsidGroup)
+    if (ppsidGroup && (SecurityInfo & GROUP_SECURITY_INFORMATION))
     {
         *ppsidGroup = NULL;
         GetSecurityDescriptorGroup(sd, ppsidGroup, &defaulted);
     }
-    if (ppDacl)
+    if (ppDacl && (SecurityInfo & DACL_SECURITY_INFORMATION))
     {
         *ppDacl = NULL;
         GetSecurityDescriptorDacl(sd, &present, ppDacl, &defaulted);
     }
-    if (ppSacl)
+    if (ppSacl && (SecurityInfo & (SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION)))
     {
         *ppSacl = NULL;
         GetSecurityDescriptorSacl(sd, &present, ppSacl, &defaulted);
@@ -2495,10 +2534,19 @@ DWORD WINAPI SetNamedSecurityInfoW(LPWSTR pObjectName,
         }
         break;
     case SE_REGISTRY_KEY:
-        if (!(err = get_security_regkey( pObjectName, access, &handle )))
+    case SE_REGISTRY_WOW64_32KEY:
+    case SE_REGISTRY_WOW64_64KEY:
+        if (!(err = get_security_regkey( pObjectName, ObjectType, access, &handle )))
         {
             err = SetSecurityInfo( handle, ObjectType, SecurityInfo, psidOwner, psidGroup, pDacl, pSacl );
             RegCloseKey( handle );
+        }
+        break;
+    case SE_KERNEL_OBJECT:
+        if (!(err = get_security_named_object( pObjectName, access, &handle )))
+        {
+            err = SetSecurityInfo( handle, ObjectType, SecurityInfo, psidOwner, psidGroup, pDacl, pSacl );
+            CloseHandle( handle );
         }
         break;
     case SE_FILE_OBJECT:
@@ -2512,7 +2560,7 @@ DWORD WINAPI SetNamedSecurityInfoW(LPWSTR pObjectName,
         break;
     default:
         FIXME( "Object type %d is not currently supported.\n", ObjectType );
-        return ERROR_SUCCESS;
+        return no_such_named_object( ObjectType );
     }
     return err;
 }
@@ -2543,6 +2591,13 @@ DWORD WINAPI GetExplicitEntriesFromAclW( PACL pacl, PULONG count, PEXPLICIT_ACCE
 
     if (!count || !list)
         return ERROR_INVALID_PARAMETER;
+
+    if (!pacl)  /* no list has no entries */
+    {
+        *count = 0;
+        *list = NULL;
+        return ERROR_SUCCESS;
+    }
 
     status = RtlQueryInformationAcl(pacl, &sizeinfo, sizeof(sizeinfo), AclSizeInformation);
     if (status) return RtlNtStatusToDosError(status);
@@ -2840,6 +2895,12 @@ DWORD WINAPI GetNamedSecurityInfoW( const WCHAR *name, SE_OBJECT_TYPE type,
     ||  ((info & SACL_SECURITY_INFORMATION)  && !sacl)  ))
         return ERROR_INVALID_PARAMETER;
 
+    if (owner && (info & OWNER_SECURITY_INFORMATION)) *owner = NULL;
+    if (group && (info & GROUP_SECURITY_INFORMATION)) *group = NULL;
+    if (dacl && (info & DACL_SECURITY_INFORMATION)) *dacl = NULL;
+    if (sacl && (info & (SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION))) *sacl = NULL;
+    if (descriptor) *descriptor = NULL;
+
     if (info & (OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION))
         access |= READ_CONTROL;
     if (info & SACL_SECURITY_INFORMATION)
@@ -2855,10 +2916,19 @@ DWORD WINAPI GetNamedSecurityInfoW( const WCHAR *name, SE_OBJECT_TYPE type,
         }
         break;
     case SE_REGISTRY_KEY:
-        if (!(err = get_security_regkey( name, access, &handle )))
+    case SE_REGISTRY_WOW64_32KEY:
+    case SE_REGISTRY_WOW64_64KEY:
+        if (!(err = get_security_regkey( name, type, access, &handle )))
         {
             err = GetSecurityInfo( handle, type, info, owner, group, dacl, sacl, descriptor );
             RegCloseKey( handle );
+        }
+        break;
+    case SE_KERNEL_OBJECT:
+        if (!(err = get_security_named_object( name, access, &handle )))
+        {
+            err = GetSecurityInfo( handle, type, info, owner, group, dacl, sacl, descriptor );
+            CloseHandle( handle );
         }
         break;
     case SE_FILE_OBJECT:
@@ -2870,12 +2940,7 @@ DWORD WINAPI GetNamedSecurityInfoW( const WCHAR *name, SE_OBJECT_TYPE type,
         break;
     default:
         FIXME( "Object type %d is not currently supported.\n", type );
-        if (owner) *owner = NULL;
-        if (group) *group = NULL;
-        if (dacl) *dacl = NULL;
-        if (sacl) *sacl = NULL;
-        if (descriptor) *descriptor = NULL;
-        return ERROR_SUCCESS;
+        return no_such_named_object( type );
     }
     return err;
 }
@@ -3032,6 +3097,7 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
     SECURITY_DESCRIPTOR sd;
     PACL dacl = pDacl;
     NTSTATUS status;
+    HKEY key = NULL;
 
     if (!handle)
         return ERROR_INVALID_HANDLE;
@@ -3151,12 +3217,25 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
     case SE_KERNEL_OBJECT:
     case SE_WMIGUID_OBJECT:
     case SE_REGISTRY_KEY:
+    case SE_REGISTRY_WOW64_32KEY:
+    case SE_REGISTRY_WOW64_64KEY:
+        if (is_registry_type( ObjectType ) && is_special_root( handle ))
+        {
+            DWORD ret, access = 0;
+
+            if (SecurityInfo & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION)) access |= WRITE_OWNER;
+            if (SecurityInfo & DACL_SECURITY_INFORMATION) access |= WRITE_DAC;
+            if (SecurityInfo & SACL_SECURITY_INFORMATION) access |= ACCESS_SYSTEM_SECURITY;
+            if ((ret = RegCreateKeyExW( handle, NULL, 0, NULL, 0, access, NULL, &key, NULL ))) return ret;
+            handle = key;
+        }
         status = NtSetSecurityObject(handle, SecurityInfo, &sd);
+        if (key) RegCloseKey( key );
         break;
 
     default:
-        FIXME("unimplemented type %u, returning success\n", ObjectType);
-        status = STATUS_SUCCESS;
+        FIXME("unimplemented type %u\n", ObjectType);
+        status = STATUS_INVALID_PARAMETER;
         break;
 
     }
