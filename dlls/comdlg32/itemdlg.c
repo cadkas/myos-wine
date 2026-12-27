@@ -2183,6 +2183,33 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
     update_control_text(This);
     update_layout(This);
 
+    /* MyOS: the dialog opens centred over its owner (over the work area without one), kept inside
+     * the work area - where the item dialog of Windows opens the first time.  The dialog template
+     * has no position, so the dialog sat at the owner's client origin: for a maximized program
+     * the top left corner of the screen.  (Under X11 the window manager places it.) */
+    {
+        HWND owner = GetWindow(hwnd, GW_OWNER);
+        MONITORINFO mi;
+        RECT rc, orc, work;
+        int x, y;
+
+        mi.cbSize = sizeof(mi);
+        if (GetWindowRect(hwnd, &rc))
+        {
+            if (!owner || IsIconic(owner) || !GetWindowRect(owner, &orc))
+                SystemParametersInfoW(SPI_GETWORKAREA, 0, &orc, 0);
+            if (GetMonitorInfoW(MonitorFromRect(&orc, MONITOR_DEFAULTTONEAREST), &mi)) work = mi.rcWork;
+            else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+            x = orc.left + ((orc.right - orc.left) - (rc.right - rc.left)) / 2;
+            y = orc.top + ((orc.bottom - orc.top) - (rc.bottom - rc.top)) / 2;
+            if (x + (rc.right - rc.left) > work.right) x = work.right - (rc.right - rc.left);
+            if (y + (rc.bottom - rc.top) > work.bottom) y = work.bottom - (rc.bottom - rc.top);
+            if (x < work.left) x = work.left;
+            if (y < work.top) y = work.top;
+            SetWindowPos(hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
     if(This->filterspec_count)
         events_OnTypeChange(This);
 
