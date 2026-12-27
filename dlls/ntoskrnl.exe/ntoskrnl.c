@@ -2897,27 +2897,7 @@ PVOID WINAPI MmAllocateNonCachedMemory( SIZE_T size )
     return VirtualAlloc( NULL, size, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE|PAGE_NOCACHE );
 }
 
-/***********************************************************************
- *           MmAllocateContiguousMemory   (NTOSKRNL.EXE.@)
- */
-PVOID WINAPI MmAllocateContiguousMemory( SIZE_T size, PHYSICAL_ADDRESS highest_valid_address )
-{
-    FIXME( "%Iu, %s stub\n", size, wine_dbgstr_longlong(highest_valid_address.QuadPart) );
-    return NULL;
-}
 
-/***********************************************************************
- *           MmAllocateContiguousMemorySpecifyCache   (NTOSKRNL.EXE.@)
- */
-PVOID WINAPI MmAllocateContiguousMemorySpecifyCache( SIZE_T size,
-                                                     PHYSICAL_ADDRESS lowest_valid_address,
-                                                     PHYSICAL_ADDRESS highest_valid_address,
-                                                     PHYSICAL_ADDRESS BoundaryAddressMultiple,
-                                                     MEMORY_CACHING_TYPE CacheType )
-{
-    FIXME(": stub\n");
-    return NULL;
-}
 
 /***********************************************************************
  *           MmAllocatePagesForMdl   (NTOSKRNL.EXE.@)
@@ -2978,25 +2958,7 @@ BOOLEAN WINAPI MmIsAddressValid(PVOID VirtualAddress)
     return !IsBadReadPtr(VirtualAddress, 1);
 }
 
-/***********************************************************************
- *           MmGetPhysicalAddress   (NTOSKRNL.EXE.@)
- */
-PHYSICAL_ADDRESS WINAPI MmGetPhysicalAddress(void *virtual_address)
-{
-    PHYSICAL_ADDRESS ret;
-    FIXME("(%p): semi-stub\n", virtual_address);
-    ret.QuadPart = (ULONG_PTR)virtual_address;
-    return ret;
-}
 
-/***********************************************************************
- *           MmMapIoSpace   (NTOSKRNL.EXE.@)
- */
-PVOID WINAPI MmMapIoSpace( PHYSICAL_ADDRESS PhysicalAddress, DWORD NumberOfBytes, DWORD CacheType )
-{
-    FIXME( "stub: 0x%08lx%08lx, %ld, %ld\n", PhysicalAddress.HighPart, PhysicalAddress.LowPart, NumberOfBytes, CacheType );
-    return NULL;
-}
 
 
 /***********************************************************************
@@ -3083,13 +3045,6 @@ void WINAPI  MmUnlockPages(PMDLX MemoryDescriptorList)
 }
 
 
-/***********************************************************************
- *           MmUnmapIoSpace   (NTOSKRNL.EXE.@)
- */
-VOID WINAPI MmUnmapIoSpace( PVOID BaseAddress, SIZE_T NumberOfBytes )
-{
-    FIXME( "stub: %p, %Iu\n", BaseAddress, NumberOfBytes );
-}
 
 
  /***********************************************************************

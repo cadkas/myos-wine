@@ -36,7 +36,7 @@
 @ stdcall HalGetBusData(long long long ptr long)
 @ stdcall HalGetBusDataByOffset(long long long ptr long long)
 @ stub HalGetEnvironmentVariable
-@ stub HalGetInterruptVector
+@ stdcall HalGetInterruptVector(long long long long ptr ptr)
 @ stub HalHandleNMI
 @ stub HalInitSystem
 @ stub HalInitializeProcessor
@@ -48,8 +48,8 @@
 @ stub HalReportResourceUsage
 @ stub HalRequestIpi
 @ stub HalReturnToFirmware
-@ stub HalSetBusData
-@ stub HalSetBusDataByOffset
+@ stdcall HalSetBusData(long long long ptr long)
+@ stdcall HalSetBusDataByOffset(long long long ptr long long)
 @ stub HalSetDisplayParameters
 @ stub HalSetEnvironmentVariable
 @ stub HalSetProfileInterval

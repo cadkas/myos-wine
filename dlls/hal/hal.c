@@ -173,14 +173,49 @@ ULONG WINAPI HalGetBusData(BUS_DATA_TYPE BusDataType, ULONG BusNumber, ULONG Slo
 
 ULONG WINAPI HalGetBusDataByOffset(BUS_DATA_TYPE BusDataType, ULONG BusNumber, ULONG SlotNumber, PVOID Buffer, ULONG Offset, ULONG Length)
 {
+    /* MyOS: PCI configuration space through the kernel's driver host (ntoskrnl myos_hw.c) */
+    extern ULONG WINAPI MyosHwPciConfig( ULONG bus, ULONG slot, void *buffer, ULONG offset, ULONG length, BOOL write );
+
+    if (BusDataType == PCIConfiguration) return MyosHwPciConfig( BusNumber, SlotNumber, Buffer, Offset, Length, FALSE );
     FIXME("(%u %lu %lu %p %lu %lu) stub!\n", BusDataType, BusNumber, SlotNumber, Buffer, Offset, Length);
     /* Claim that there is no such bus */
     return 0;
 }
 
+ULONG WINAPI HalSetBusDataByOffset(BUS_DATA_TYPE BusDataType, ULONG BusNumber, ULONG SlotNumber, PVOID Buffer, ULONG Offset, ULONG Length)
+{
+    extern ULONG WINAPI MyosHwPciConfig( ULONG bus, ULONG slot, void *buffer, ULONG offset, ULONG length, BOOL write );
+
+    if (BusDataType == PCIConfiguration) return MyosHwPciConfig( BusNumber, SlotNumber, Buffer, Offset, Length, TRUE );
+    FIXME("(%u %lu %lu %p %lu %lu) stub!\n", BusDataType, BusNumber, SlotNumber, Buffer, Offset, Length);
+    return 0;
+}
+
+ULONG WINAPI HalSetBusData(BUS_DATA_TYPE BusDataType, ULONG BusNumber, ULONG SlotNumber, PVOID Buffer, ULONG Length)
+{
+    return HalSetBusDataByOffset(BusDataType, BusNumber, SlotNumber, Buffer, 0, Length);
+}
+
+/* MyOS: the value IoConnectInterrupt takes as its vector; 0 = no device with that line was looked at */
+ULONG WINAPI HalGetInterruptVector(INTERFACE_TYPE InterfaceType, ULONG BusNumber, ULONG BusInterruptLevel,
+                                   ULONG BusInterruptVector, PKIRQL Irql, PKAFFINITY Affinity)
+{
+    extern ULONG WINAPI MyosHwInterruptVector( ULONG bus, ULONG line );
+
+    if (Irql) *Irql = 5;
+    if (Affinity) *Affinity = 1;
+    return MyosHwInterruptVector( BusNumber, BusInterruptLevel );
+}
+
 BOOLEAN WINAPI HalTranslateBusAddress(INTERFACE_TYPE InterfaceType, ULONG BusNumber, PHYSICAL_ADDRESS BusAddress,
 		                              PULONG AddressSpace, PPHYSICAL_ADDRESS TranslatedAddress)
 {
+    /* MyOS: memory addresses of a bus are physical addresses (I/O ports: not available to drivers yet) */
+    if (AddressSpace && *AddressSpace == 0 && TranslatedAddress)
+    {
+        *TranslatedAddress = BusAddress;
+        return TRUE;
+    }
     FIXME("(%d %ld %s %p %p) stub!\n", InterfaceType, BusNumber,
 		wine_dbgstr_longlong(BusAddress.QuadPart), AddressSpace, TranslatedAddress);
     return FALSE;

@@ -358,7 +358,7 @@
 @ stub IoCheckQuotaBufferValidity
 @ stub IoCheckShareAccess
 @ stdcall IoCompleteRequest(ptr long)
-@ stub IoConnectInterrupt
+@ stdcall IoConnectInterrupt(ptr ptr ptr ptr long long long long long ptr long)
 @ stub IoCreateController
 @ stdcall IoCreateDevice(ptr long ptr long long long ptr)
 @ stdcall IoCreateDeviceSecure(ptr long ptr long long long ptr ptr ptr)
@@ -386,7 +386,7 @@
 @ stub IoDeviceHandlerObjectSize
 @ stub IoDeviceHandlerObjectType
 @ extern IoDeviceObjectType
-@ stub IoDisconnectInterrupt
+@ stdcall IoDisconnectInterrupt(ptr)
 @ extern IoDriverObjectType
 @ stub IoEnqueueIrp
 @ stub IoEnumerateDeviceObjectList
@@ -671,7 +671,7 @@
 @ stdcall KeSetTimer(ptr int64 ptr)
 @ stdcall KeSetTimerEx(ptr int64 long ptr)
 @ stdcall KeStackAttachProcess(ptr ptr)
-@ stub KeSynchronizeExecution
+@ stdcall KeSynchronizeExecution(ptr ptr ptr)
 @ stub KeTerminateThread
 @ stdcall KeTestAlertThread(long)
 @ extern KeTickCount
@@ -722,8 +722,8 @@
 @ stub MmDisableModifiedWriteOfSection
 @ stub MmFlushImageSection
 @ stub MmForceSectionClosed
-@ stub MmFreeContiguousMemory
-@ stub MmFreeContiguousMemorySpecifyCache
+@ stdcall MmFreeContiguousMemory(ptr)
+@ stdcall MmFreeContiguousMemorySpecifyCache(ptr long long)
 @ stub MmFreeMappingAddress
 @ stdcall MmFreeNonCachedMemory(ptr long)
 @ stub MmFreePagesFromMdl
@@ -743,6 +743,8 @@
 @ stub MmLockPagableImageSection
 @ stdcall MmLockPagableSectionByHandle(ptr)
 @ stdcall MmMapIoSpace(int64 long long)
+@ stdcall MyosHwInterruptVector(long long)
+@ stdcall MyosHwPciConfig(long long ptr long long long)
 @ stdcall MmMapLockedPages(ptr long)
 @ stdcall MmMapLockedPagesSpecifyCache(ptr long long ptr long long)
 @ stub MmMapLockedPagesWithReservedMapping

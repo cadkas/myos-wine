@@ -7,6 +7,7 @@ VER_PRODUCTVERSION = 6,1,7601,21863
 
 SOURCES = \
 	instr.c \
+	myos_hw.c \
 	ntoskrnl.c \
 	plugplay.idl \
 	pnp.c \
