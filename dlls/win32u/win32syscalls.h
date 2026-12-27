@@ -221,17 +221,17 @@
     SYSCALL_ENTRY( 0x10d9, NtGdiDdDDICreateAllocation, 4 ) \
     SYSCALL_ENTRY( 0x10da, NtGdiDdDDICreateAllocation2, 4 ) \
     SYSCALL_ENTRY( 0x10db, NtGdiDdDDICreateBundleObject, 0 ) \
-    SYSCALL_ENTRY( 0x10dc, NtGdiDdDDICreateContext, 0 ) \
-    SYSCALL_ENTRY( 0x10dd, NtGdiDdDDICreateContextVirtual, 0 ) \
+    SYSCALL_ENTRY( 0x10dc, NtGdiDdDDICreateContext, 4 ) \
+    SYSCALL_ENTRY( 0x10dd, NtGdiDdDDICreateContextVirtual, 4 ) \
     SYSCALL_ENTRY( 0x10de, NtGdiDdDDICreateDCFromMemory, 4 ) \
     SYSCALL_ENTRY( 0x10df, NtGdiDdDDICreateDevice, 4 ) \
     SYSCALL_ENTRY( 0x10e0, NtGdiDdDDICreateHwContext, 0 ) \
-    SYSCALL_ENTRY( 0x10e1, NtGdiDdDDICreateHwQueue, 0 ) \
+    SYSCALL_ENTRY( 0x10e1, NtGdiDdDDICreateHwQueue, 4 ) \
     SYSCALL_ENTRY( 0x10e2, NtGdiDdDDICreateKeyedMutex, 4 ) \
     SYSCALL_ENTRY( 0x10e3, NtGdiDdDDICreateKeyedMutex2, 4 ) \
     SYSCALL_ENTRY( 0x10e4, NtGdiDdDDICreateOutputDupl, 0 ) \
     SYSCALL_ENTRY( 0x10e5, NtGdiDdDDICreateOverlay, 0 ) \
-    SYSCALL_ENTRY( 0x10e6, NtGdiDdDDICreatePagingQueue, 0 ) \
+    SYSCALL_ENTRY( 0x10e6, NtGdiDdDDICreatePagingQueue, 4 ) \
     SYSCALL_ENTRY( 0x10e7, NtGdiDdDDICreateProtectedSession, 0 ) \
     SYSCALL_ENTRY( 0x10e8, NtGdiDdDDICreateSwapChain, 0 ) \
     SYSCALL_ENTRY( 0x10e9, NtGdiDdDDICreateSynchronizationObject, 4 ) \
@@ -239,15 +239,15 @@
     SYSCALL_ENTRY( 0x10eb, NtGdiDdDDIDDisplayEnum, 0 ) \
     SYSCALL_ENTRY( 0x10ec, NtGdiDdDDIDestroyAllocation, 4 ) \
     SYSCALL_ENTRY( 0x10ed, NtGdiDdDDIDestroyAllocation2, 4 ) \
-    SYSCALL_ENTRY( 0x10ee, NtGdiDdDDIDestroyContext, 0 ) \
+    SYSCALL_ENTRY( 0x10ee, NtGdiDdDDIDestroyContext, 4 ) \
     SYSCALL_ENTRY( 0x10ef, NtGdiDdDDIDestroyDCFromMemory, 4 ) \
     SYSCALL_ENTRY( 0x10f0, NtGdiDdDDIDestroyDevice, 4 ) \
     SYSCALL_ENTRY( 0x10f1, NtGdiDdDDIDestroyHwContext, 0 ) \
-    SYSCALL_ENTRY( 0x10f2, NtGdiDdDDIDestroyHwQueue, 0 ) \
+    SYSCALL_ENTRY( 0x10f2, NtGdiDdDDIDestroyHwQueue, 4 ) \
     SYSCALL_ENTRY( 0x10f3, NtGdiDdDDIDestroyKeyedMutex, 4 ) \
     SYSCALL_ENTRY( 0x10f4, NtGdiDdDDIDestroyOutputDupl, 0 ) \
     SYSCALL_ENTRY( 0x10f5, NtGdiDdDDIDestroyOverlay, 0 ) \
-    SYSCALL_ENTRY( 0x10f6, NtGdiDdDDIDestroyPagingQueue, 0 ) \
+    SYSCALL_ENTRY( 0x10f6, NtGdiDdDDIDestroyPagingQueue, 4 ) \
     SYSCALL_ENTRY( 0x10f7, NtGdiDdDDIDestroyProtectedSession, 0 ) \
     SYSCALL_ENTRY( 0x10f8, NtGdiDdDDIDestroySynchronizationObject, 4 ) \
     SYSCALL_ENTRY( 0x10f9, NtGdiDdDDIDispMgrCreate, 0 ) \
@@ -256,18 +256,18 @@
     SYSCALL_ENTRY( 0x10fc, NtGdiDdDDIEnumAdapters, 4 ) \
     SYSCALL_ENTRY( 0x10fd, NtGdiDdDDIEnumAdapters2, 4 ) \
     SYSCALL_ENTRY( 0x10fe, NtGdiDdDDIEscape, 4 ) \
-    SYSCALL_ENTRY( 0x10ff, NtGdiDdDDIEvict, 0 ) \
+    SYSCALL_ENTRY( 0x10ff, NtGdiDdDDIEvict, 4 ) \
     SYSCALL_ENTRY( 0x1100, NtGdiDdDDIExtractBundleObject, 0 ) \
     SYSCALL_ENTRY( 0x1101, NtGdiDdDDIFlipOverlay, 0 ) \
     SYSCALL_ENTRY( 0x1102, NtGdiDdDDIFlushHeapTransitions, 0 ) \
-    SYSCALL_ENTRY( 0x1103, NtGdiDdDDIFreeGpuVirtualAddress, 0 ) \
+    SYSCALL_ENTRY( 0x1103, NtGdiDdDDIFreeGpuVirtualAddress, 4 ) \
     SYSCALL_ENTRY( 0x1104, NtGdiDdDDIGetAllocationPriority, 0 ) \
     SYSCALL_ENTRY( 0x1105, NtGdiDdDDIGetCachedHybridQueryValue, 0 ) \
     SYSCALL_ENTRY( 0x1106, NtGdiDdDDIGetContextInProcessSchedulingPriority, 0 ) \
     SYSCALL_ENTRY( 0x1107, NtGdiDdDDIGetContextSchedulingPriority, 0 ) \
     SYSCALL_ENTRY( 0x1108, NtGdiDdDDIGetDWMVerticalBlankEvent, 0 ) \
-    SYSCALL_ENTRY( 0x1109, NtGdiDdDDIGetDeviceState, 0 ) \
-    SYSCALL_ENTRY( 0x110a, NtGdiDdDDIGetDisplayModeList, 0 ) \
+    SYSCALL_ENTRY( 0x1109, NtGdiDdDDIGetDeviceState, 4 ) \
+    SYSCALL_ENTRY( 0x110a, NtGdiDdDDIGetDisplayModeList, 4 ) \
     SYSCALL_ENTRY( 0x110b, NtGdiDdDDIGetMemoryBudgetTarget, 0 ) \
     SYSCALL_ENTRY( 0x110c, NtGdiDdDDIGetMultiPlaneOverlayCaps, 0 ) \
     SYSCALL_ENTRY( 0x110d, NtGdiDdDDIGetMultisampleMethodList, 0 ) \
@@ -280,19 +280,19 @@
     SYSCALL_ENTRY( 0x1114, NtGdiDdDDIGetProcessSchedulingPriorityClass, 0 ) \
     SYSCALL_ENTRY( 0x1115, NtGdiDdDDIGetResourcePresentPrivateDriverData, 0 ) \
     SYSCALL_ENTRY( 0x1116, NtGdiDdDDIGetRuntimeData, 0 ) \
-    SYSCALL_ENTRY( 0x1117, NtGdiDdDDIGetScanLine, 0 ) \
+    SYSCALL_ENTRY( 0x1117, NtGdiDdDDIGetScanLine, 4 ) \
     SYSCALL_ENTRY( 0x1118, NtGdiDdDDIGetSetSwapChainMetadata, 0 ) \
-    SYSCALL_ENTRY( 0x1119, NtGdiDdDDIGetSharedPrimaryHandle, 0 ) \
+    SYSCALL_ENTRY( 0x1119, NtGdiDdDDIGetSharedPrimaryHandle, 4 ) \
     SYSCALL_ENTRY( 0x111a, NtGdiDdDDIGetSharedResourceAdapterLuid, 0 ) \
     SYSCALL_ENTRY( 0x111b, NtGdiDdDDIGetSharedResourceAdapterLuidFlipManager, 0 ) \
     SYSCALL_ENTRY( 0x111c, NtGdiDdDDIGetSwapChainSurfacePhysicalAddress, 0 ) \
     SYSCALL_ENTRY( 0x111d, NtGdiDdDDIGetYieldPercentage, 0 ) \
     SYSCALL_ENTRY( 0x111e, NtGdiDdDDIInvalidateActiveVidPn, 0 ) \
     SYSCALL_ENTRY( 0x111f, NtGdiDdDDIInvalidateCache, 0 ) \
-    SYSCALL_ENTRY( 0x1120, NtGdiDdDDILock, 0 ) \
-    SYSCALL_ENTRY( 0x1121, NtGdiDdDDILock2, 0 ) \
-    SYSCALL_ENTRY( 0x1122, NtGdiDdDDIMakeResident, 0 ) \
-    SYSCALL_ENTRY( 0x1123, NtGdiDdDDIMapGpuVirtualAddress, 0 ) \
+    SYSCALL_ENTRY( 0x1120, NtGdiDdDDILock, 4 ) \
+    SYSCALL_ENTRY( 0x1121, NtGdiDdDDILock2, 4 ) \
+    SYSCALL_ENTRY( 0x1122, NtGdiDdDDIMakeResident, 4 ) \
+    SYSCALL_ENTRY( 0x1123, NtGdiDdDDIMapGpuVirtualAddress, 4 ) \
     SYSCALL_ENTRY( 0x1124, NtGdiDdDDIMarkDeviceAsError, 0 ) \
     SYSCALL_ENTRY( 0x1125, NtGdiDdDDINetDispGetNextChunkInfo, 0 ) \
     SYSCALL_ENTRY( 0x1126, NtGdiDdDDINetDispQueryMiracastDisplayDeviceStatus, 0 ) \
@@ -323,13 +323,13 @@
     SYSCALL_ENTRY( 0x113f, NtGdiDdDDIOutputDuplPresent, 0 ) \
     SYSCALL_ENTRY( 0x1140, NtGdiDdDDIOutputDuplReleaseFrame, 0 ) \
     SYSCALL_ENTRY( 0x1141, NtGdiDdDDIPollDisplayChildren, 0 ) \
-    SYSCALL_ENTRY( 0x1142, NtGdiDdDDIPresent, 0 ) \
+    SYSCALL_ENTRY( 0x1142, NtGdiDdDDIPresent, 4 ) \
     SYSCALL_ENTRY( 0x1143, NtGdiDdDDIPresentMultiPlaneOverlay, 0 ) \
     SYSCALL_ENTRY( 0x1144, NtGdiDdDDIPresentMultiPlaneOverlay2, 0 ) \
     SYSCALL_ENTRY( 0x1145, NtGdiDdDDIPresentMultiPlaneOverlay3, 0 ) \
     SYSCALL_ENTRY( 0x1146, NtGdiDdDDIPresentRedirected, 0 ) \
     SYSCALL_ENTRY( 0x1147, NtGdiDdDDIQueryAdapterInfo, 4 ) \
-    SYSCALL_ENTRY( 0x1148, NtGdiDdDDIQueryAllocationResidency, 0 ) \
+    SYSCALL_ENTRY( 0x1148, NtGdiDdDDIQueryAllocationResidency, 4 ) \
     SYSCALL_ENTRY( 0x1149, NtGdiDdDDIQueryClockCalibration, 0 ) \
     SYSCALL_ENTRY( 0x114a, NtGdiDdDDIQueryFSEBlock, 0 ) \
     SYSCALL_ENTRY( 0x114b, NtGdiDdDDIQueryProcessOfferInfo, 0 ) \
@@ -348,15 +348,15 @@
     SYSCALL_ENTRY( 0x1158, NtGdiDdDDIReleaseProcessVidPnSourceOwners, 0 ) \
     SYSCALL_ENTRY( 0x1159, NtGdiDdDDIReleaseSwapChain, 0 ) \
     SYSCALL_ENTRY( 0x115a, NtGdiDdDDIRemoveSurfaceFromSwapChain, 0 ) \
-    SYSCALL_ENTRY( 0x115b, NtGdiDdDDIRender, 0 ) \
-    SYSCALL_ENTRY( 0x115c, NtGdiDdDDIReserveGpuVirtualAddress, 0 ) \
-    SYSCALL_ENTRY( 0x115d, NtGdiDdDDISetAllocationPriority, 0 ) \
+    SYSCALL_ENTRY( 0x115b, NtGdiDdDDIRender, 4 ) \
+    SYSCALL_ENTRY( 0x115c, NtGdiDdDDIReserveGpuVirtualAddress, 4 ) \
+    SYSCALL_ENTRY( 0x115d, NtGdiDdDDISetAllocationPriority, 4 ) \
     SYSCALL_ENTRY( 0x115e, NtGdiDdDDISetContextInProcessSchedulingPriority, 0 ) \
-    SYSCALL_ENTRY( 0x115f, NtGdiDdDDISetContextSchedulingPriority, 0 ) \
-    SYSCALL_ENTRY( 0x1160, NtGdiDdDDISetDisplayMode, 0 ) \
+    SYSCALL_ENTRY( 0x115f, NtGdiDdDDISetContextSchedulingPriority, 4 ) \
+    SYSCALL_ENTRY( 0x1160, NtGdiDdDDISetDisplayMode, 4 ) \
     SYSCALL_ENTRY( 0x1161, NtGdiDdDDISetDodIndirectSwapchain, 0 ) \
     SYSCALL_ENTRY( 0x1162, NtGdiDdDDISetFSEBlock, 0 ) \
-    SYSCALL_ENTRY( 0x1163, NtGdiDdDDISetGammaRamp, 0 ) \
+    SYSCALL_ENTRY( 0x1163, NtGdiDdDDISetGammaRamp, 4 ) \
     SYSCALL_ENTRY( 0x1164, NtGdiDdDDISetHwProtectionTeardownRecovery, 0 ) \
     SYSCALL_ENTRY( 0x1165, NtGdiDdDDISetMemoryBudgetTarget, 0 ) \
     SYSCALL_ENTRY( 0x1166, NtGdiDdDDISetMonitorColorSpaceTransform, 0 ) \
@@ -373,26 +373,26 @@
     SYSCALL_ENTRY( 0x1171, NtGdiDdDDIShareObjects, 20 ) \
     SYSCALL_ENTRY( 0x1172, NtGdiDdDDISharedPrimaryLockNotification, 0 ) \
     SYSCALL_ENTRY( 0x1173, NtGdiDdDDISharedPrimaryUnLockNotification, 0 ) \
-    SYSCALL_ENTRY( 0x1174, NtGdiDdDDISignalSynchronizationObject, 0 ) \
+    SYSCALL_ENTRY( 0x1174, NtGdiDdDDISignalSynchronizationObject, 4 ) \
     SYSCALL_ENTRY( 0x1175, NtGdiDdDDISignalSynchronizationObjectFromCpu, 4 ) \
-    SYSCALL_ENTRY( 0x1176, NtGdiDdDDISignalSynchronizationObjectFromGpu, 0 ) \
-    SYSCALL_ENTRY( 0x1177, NtGdiDdDDISignalSynchronizationObjectFromGpu2, 0 ) \
-    SYSCALL_ENTRY( 0x1178, NtGdiDdDDISubmitCommand, 0 ) \
-    SYSCALL_ENTRY( 0x1179, NtGdiDdDDISubmitCommandToHwQueue, 0 ) \
-    SYSCALL_ENTRY( 0x117a, NtGdiDdDDISubmitSignalSyncObjectsToHwQueue, 0 ) \
-    SYSCALL_ENTRY( 0x117b, NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue, 0 ) \
+    SYSCALL_ENTRY( 0x1176, NtGdiDdDDISignalSynchronizationObjectFromGpu, 4 ) \
+    SYSCALL_ENTRY( 0x1177, NtGdiDdDDISignalSynchronizationObjectFromGpu2, 4 ) \
+    SYSCALL_ENTRY( 0x1178, NtGdiDdDDISubmitCommand, 4 ) \
+    SYSCALL_ENTRY( 0x1179, NtGdiDdDDISubmitCommandToHwQueue, 4 ) \
+    SYSCALL_ENTRY( 0x117a, NtGdiDdDDISubmitSignalSyncObjectsToHwQueue, 4 ) \
+    SYSCALL_ENTRY( 0x117b, NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue, 4 ) \
     SYSCALL_ENTRY( 0x117c, NtGdiDdDDITrimProcessCommitment, 0 ) \
     SYSCALL_ENTRY( 0x117d, NtGdiDdDDIUnOrderedPresentSwapChain, 0 ) \
-    SYSCALL_ENTRY( 0x117e, NtGdiDdDDIUnlock, 0 ) \
-    SYSCALL_ENTRY( 0x117f, NtGdiDdDDIUnlock2, 0 ) \
+    SYSCALL_ENTRY( 0x117e, NtGdiDdDDIUnlock, 4 ) \
+    SYSCALL_ENTRY( 0x117f, NtGdiDdDDIUnlock2, 4 ) \
     SYSCALL_ENTRY( 0x1180, NtGdiDdDDIUpdateAllocationProperty, 0 ) \
-    SYSCALL_ENTRY( 0x1181, NtGdiDdDDIUpdateGpuVirtualAddress, 0 ) \
+    SYSCALL_ENTRY( 0x1181, NtGdiDdDDIUpdateGpuVirtualAddress, 4 ) \
     SYSCALL_ENTRY( 0x1182, NtGdiDdDDIUpdateOverlay, 0 ) \
-    SYSCALL_ENTRY( 0x1183, NtGdiDdDDIWaitForIdle, 0 ) \
-    SYSCALL_ENTRY( 0x1184, NtGdiDdDDIWaitForSynchronizationObject, 0 ) \
+    SYSCALL_ENTRY( 0x1183, NtGdiDdDDIWaitForIdle, 4 ) \
+    SYSCALL_ENTRY( 0x1184, NtGdiDdDDIWaitForSynchronizationObject, 4 ) \
     SYSCALL_ENTRY( 0x1185, NtGdiDdDDIWaitForSynchronizationObjectFromCpu, 4 ) \
-    SYSCALL_ENTRY( 0x1186, NtGdiDdDDIWaitForSynchronizationObjectFromGpu, 0 ) \
-    SYSCALL_ENTRY( 0x1187, NtGdiDdDDIWaitForVerticalBlankEvent, 0 ) \
+    SYSCALL_ENTRY( 0x1186, NtGdiDdDDIWaitForSynchronizationObjectFromGpu, 4 ) \
+    SYSCALL_ENTRY( 0x1187, NtGdiDdDDIWaitForVerticalBlankEvent, 4 ) \
     SYSCALL_ENTRY( 0x1188, NtGdiDdDDIWaitForVerticalBlankEvent2, 0 ) \
     SYSCALL_ENTRY( 0x1189, NtGdiDdDestroyFullscreenSprite, 0 ) \
     SYSCALL_ENTRY( 0x118a, NtGdiDdNotifyFullscreenSpriteUpdate, 0 ) \
@@ -1763,17 +1763,17 @@
     SYSCALL_ENTRY( 0x10d9, NtGdiDdDDICreateAllocation, 8 ) \
     SYSCALL_ENTRY( 0x10da, NtGdiDdDDICreateAllocation2, 8 ) \
     SYSCALL_ENTRY( 0x10db, NtGdiDdDDICreateBundleObject, 0 ) \
-    SYSCALL_ENTRY( 0x10dc, NtGdiDdDDICreateContext, 0 ) \
-    SYSCALL_ENTRY( 0x10dd, NtGdiDdDDICreateContextVirtual, 0 ) \
+    SYSCALL_ENTRY( 0x10dc, NtGdiDdDDICreateContext, 4 ) \
+    SYSCALL_ENTRY( 0x10dd, NtGdiDdDDICreateContextVirtual, 4 ) \
     SYSCALL_ENTRY( 0x10de, NtGdiDdDDICreateDCFromMemory, 8 ) \
     SYSCALL_ENTRY( 0x10df, NtGdiDdDDICreateDevice, 8 ) \
     SYSCALL_ENTRY( 0x10e0, NtGdiDdDDICreateHwContext, 0 ) \
-    SYSCALL_ENTRY( 0x10e1, NtGdiDdDDICreateHwQueue, 0 ) \
+    SYSCALL_ENTRY( 0x10e1, NtGdiDdDDICreateHwQueue, 4 ) \
     SYSCALL_ENTRY( 0x10e2, NtGdiDdDDICreateKeyedMutex, 8 ) \
     SYSCALL_ENTRY( 0x10e3, NtGdiDdDDICreateKeyedMutex2, 8 ) \
     SYSCALL_ENTRY( 0x10e4, NtGdiDdDDICreateOutputDupl, 0 ) \
     SYSCALL_ENTRY( 0x10e5, NtGdiDdDDICreateOverlay, 0 ) \
-    SYSCALL_ENTRY( 0x10e6, NtGdiDdDDICreatePagingQueue, 0 ) \
+    SYSCALL_ENTRY( 0x10e6, NtGdiDdDDICreatePagingQueue, 4 ) \
     SYSCALL_ENTRY( 0x10e7, NtGdiDdDDICreateProtectedSession, 0 ) \
     SYSCALL_ENTRY( 0x10e8, NtGdiDdDDICreateSwapChain, 0 ) \
     SYSCALL_ENTRY( 0x10e9, NtGdiDdDDICreateSynchronizationObject, 8 ) \
@@ -1781,15 +1781,15 @@
     SYSCALL_ENTRY( 0x10eb, NtGdiDdDDIDDisplayEnum, 0 ) \
     SYSCALL_ENTRY( 0x10ec, NtGdiDdDDIDestroyAllocation, 8 ) \
     SYSCALL_ENTRY( 0x10ed, NtGdiDdDDIDestroyAllocation2, 8 ) \
-    SYSCALL_ENTRY( 0x10ee, NtGdiDdDDIDestroyContext, 0 ) \
+    SYSCALL_ENTRY( 0x10ee, NtGdiDdDDIDestroyContext, 4 ) \
     SYSCALL_ENTRY( 0x10ef, NtGdiDdDDIDestroyDCFromMemory, 8 ) \
     SYSCALL_ENTRY( 0x10f0, NtGdiDdDDIDestroyDevice, 8 ) \
     SYSCALL_ENTRY( 0x10f1, NtGdiDdDDIDestroyHwContext, 0 ) \
-    SYSCALL_ENTRY( 0x10f2, NtGdiDdDDIDestroyHwQueue, 0 ) \
+    SYSCALL_ENTRY( 0x10f2, NtGdiDdDDIDestroyHwQueue, 4 ) \
     SYSCALL_ENTRY( 0x10f3, NtGdiDdDDIDestroyKeyedMutex, 8 ) \
     SYSCALL_ENTRY( 0x10f4, NtGdiDdDDIDestroyOutputDupl, 0 ) \
     SYSCALL_ENTRY( 0x10f5, NtGdiDdDDIDestroyOverlay, 0 ) \
-    SYSCALL_ENTRY( 0x10f6, NtGdiDdDDIDestroyPagingQueue, 0 ) \
+    SYSCALL_ENTRY( 0x10f6, NtGdiDdDDIDestroyPagingQueue, 4 ) \
     SYSCALL_ENTRY( 0x10f7, NtGdiDdDDIDestroyProtectedSession, 0 ) \
     SYSCALL_ENTRY( 0x10f8, NtGdiDdDDIDestroySynchronizationObject, 8 ) \
     SYSCALL_ENTRY( 0x10f9, NtGdiDdDDIDispMgrCreate, 0 ) \
@@ -1798,18 +1798,18 @@
     SYSCALL_ENTRY( 0x10fc, NtGdiDdDDIEnumAdapters, 8 ) \
     SYSCALL_ENTRY( 0x10fd, NtGdiDdDDIEnumAdapters2, 8 ) \
     SYSCALL_ENTRY( 0x10fe, NtGdiDdDDIEscape, 8 ) \
-    SYSCALL_ENTRY( 0x10ff, NtGdiDdDDIEvict, 0 ) \
+    SYSCALL_ENTRY( 0x10ff, NtGdiDdDDIEvict, 4 ) \
     SYSCALL_ENTRY( 0x1100, NtGdiDdDDIExtractBundleObject, 0 ) \
     SYSCALL_ENTRY( 0x1101, NtGdiDdDDIFlipOverlay, 0 ) \
     SYSCALL_ENTRY( 0x1102, NtGdiDdDDIFlushHeapTransitions, 0 ) \
-    SYSCALL_ENTRY( 0x1103, NtGdiDdDDIFreeGpuVirtualAddress, 0 ) \
+    SYSCALL_ENTRY( 0x1103, NtGdiDdDDIFreeGpuVirtualAddress, 4 ) \
     SYSCALL_ENTRY( 0x1104, NtGdiDdDDIGetAllocationPriority, 0 ) \
     SYSCALL_ENTRY( 0x1105, NtGdiDdDDIGetCachedHybridQueryValue, 0 ) \
     SYSCALL_ENTRY( 0x1106, NtGdiDdDDIGetContextInProcessSchedulingPriority, 0 ) \
     SYSCALL_ENTRY( 0x1107, NtGdiDdDDIGetContextSchedulingPriority, 0 ) \
     SYSCALL_ENTRY( 0x1108, NtGdiDdDDIGetDWMVerticalBlankEvent, 0 ) \
-    SYSCALL_ENTRY( 0x1109, NtGdiDdDDIGetDeviceState, 0 ) \
-    SYSCALL_ENTRY( 0x110a, NtGdiDdDDIGetDisplayModeList, 0 ) \
+    SYSCALL_ENTRY( 0x1109, NtGdiDdDDIGetDeviceState, 4 ) \
+    SYSCALL_ENTRY( 0x110a, NtGdiDdDDIGetDisplayModeList, 4 ) \
     SYSCALL_ENTRY( 0x110b, NtGdiDdDDIGetMemoryBudgetTarget, 0 ) \
     SYSCALL_ENTRY( 0x110c, NtGdiDdDDIGetMultiPlaneOverlayCaps, 0 ) \
     SYSCALL_ENTRY( 0x110d, NtGdiDdDDIGetMultisampleMethodList, 0 ) \
@@ -1822,19 +1822,19 @@
     SYSCALL_ENTRY( 0x1114, NtGdiDdDDIGetProcessSchedulingPriorityClass, 0 ) \
     SYSCALL_ENTRY( 0x1115, NtGdiDdDDIGetResourcePresentPrivateDriverData, 0 ) \
     SYSCALL_ENTRY( 0x1116, NtGdiDdDDIGetRuntimeData, 0 ) \
-    SYSCALL_ENTRY( 0x1117, NtGdiDdDDIGetScanLine, 0 ) \
+    SYSCALL_ENTRY( 0x1117, NtGdiDdDDIGetScanLine, 4 ) \
     SYSCALL_ENTRY( 0x1118, NtGdiDdDDIGetSetSwapChainMetadata, 0 ) \
-    SYSCALL_ENTRY( 0x1119, NtGdiDdDDIGetSharedPrimaryHandle, 0 ) \
+    SYSCALL_ENTRY( 0x1119, NtGdiDdDDIGetSharedPrimaryHandle, 4 ) \
     SYSCALL_ENTRY( 0x111a, NtGdiDdDDIGetSharedResourceAdapterLuid, 0 ) \
     SYSCALL_ENTRY( 0x111b, NtGdiDdDDIGetSharedResourceAdapterLuidFlipManager, 0 ) \
     SYSCALL_ENTRY( 0x111c, NtGdiDdDDIGetSwapChainSurfacePhysicalAddress, 0 ) \
     SYSCALL_ENTRY( 0x111d, NtGdiDdDDIGetYieldPercentage, 0 ) \
     SYSCALL_ENTRY( 0x111e, NtGdiDdDDIInvalidateActiveVidPn, 0 ) \
     SYSCALL_ENTRY( 0x111f, NtGdiDdDDIInvalidateCache, 0 ) \
-    SYSCALL_ENTRY( 0x1120, NtGdiDdDDILock, 0 ) \
-    SYSCALL_ENTRY( 0x1121, NtGdiDdDDILock2, 0 ) \
-    SYSCALL_ENTRY( 0x1122, NtGdiDdDDIMakeResident, 0 ) \
-    SYSCALL_ENTRY( 0x1123, NtGdiDdDDIMapGpuVirtualAddress, 0 ) \
+    SYSCALL_ENTRY( 0x1120, NtGdiDdDDILock, 4 ) \
+    SYSCALL_ENTRY( 0x1121, NtGdiDdDDILock2, 4 ) \
+    SYSCALL_ENTRY( 0x1122, NtGdiDdDDIMakeResident, 4 ) \
+    SYSCALL_ENTRY( 0x1123, NtGdiDdDDIMapGpuVirtualAddress, 4 ) \
     SYSCALL_ENTRY( 0x1124, NtGdiDdDDIMarkDeviceAsError, 0 ) \
     SYSCALL_ENTRY( 0x1125, NtGdiDdDDINetDispGetNextChunkInfo, 0 ) \
     SYSCALL_ENTRY( 0x1126, NtGdiDdDDINetDispQueryMiracastDisplayDeviceStatus, 0 ) \
@@ -1865,13 +1865,13 @@
     SYSCALL_ENTRY( 0x113f, NtGdiDdDDIOutputDuplPresent, 0 ) \
     SYSCALL_ENTRY( 0x1140, NtGdiDdDDIOutputDuplReleaseFrame, 0 ) \
     SYSCALL_ENTRY( 0x1141, NtGdiDdDDIPollDisplayChildren, 0 ) \
-    SYSCALL_ENTRY( 0x1142, NtGdiDdDDIPresent, 0 ) \
+    SYSCALL_ENTRY( 0x1142, NtGdiDdDDIPresent, 4 ) \
     SYSCALL_ENTRY( 0x1143, NtGdiDdDDIPresentMultiPlaneOverlay, 0 ) \
     SYSCALL_ENTRY( 0x1144, NtGdiDdDDIPresentMultiPlaneOverlay2, 0 ) \
     SYSCALL_ENTRY( 0x1145, NtGdiDdDDIPresentMultiPlaneOverlay3, 0 ) \
     SYSCALL_ENTRY( 0x1146, NtGdiDdDDIPresentRedirected, 0 ) \
     SYSCALL_ENTRY( 0x1147, NtGdiDdDDIQueryAdapterInfo, 8 ) \
-    SYSCALL_ENTRY( 0x1148, NtGdiDdDDIQueryAllocationResidency, 0 ) \
+    SYSCALL_ENTRY( 0x1148, NtGdiDdDDIQueryAllocationResidency, 4 ) \
     SYSCALL_ENTRY( 0x1149, NtGdiDdDDIQueryClockCalibration, 0 ) \
     SYSCALL_ENTRY( 0x114a, NtGdiDdDDIQueryFSEBlock, 0 ) \
     SYSCALL_ENTRY( 0x114b, NtGdiDdDDIQueryProcessOfferInfo, 0 ) \
@@ -1890,15 +1890,15 @@
     SYSCALL_ENTRY( 0x1158, NtGdiDdDDIReleaseProcessVidPnSourceOwners, 0 ) \
     SYSCALL_ENTRY( 0x1159, NtGdiDdDDIReleaseSwapChain, 0 ) \
     SYSCALL_ENTRY( 0x115a, NtGdiDdDDIRemoveSurfaceFromSwapChain, 0 ) \
-    SYSCALL_ENTRY( 0x115b, NtGdiDdDDIRender, 0 ) \
-    SYSCALL_ENTRY( 0x115c, NtGdiDdDDIReserveGpuVirtualAddress, 0 ) \
-    SYSCALL_ENTRY( 0x115d, NtGdiDdDDISetAllocationPriority, 0 ) \
+    SYSCALL_ENTRY( 0x115b, NtGdiDdDDIRender, 4 ) \
+    SYSCALL_ENTRY( 0x115c, NtGdiDdDDIReserveGpuVirtualAddress, 4 ) \
+    SYSCALL_ENTRY( 0x115d, NtGdiDdDDISetAllocationPriority, 4 ) \
     SYSCALL_ENTRY( 0x115e, NtGdiDdDDISetContextInProcessSchedulingPriority, 0 ) \
-    SYSCALL_ENTRY( 0x115f, NtGdiDdDDISetContextSchedulingPriority, 0 ) \
-    SYSCALL_ENTRY( 0x1160, NtGdiDdDDISetDisplayMode, 0 ) \
+    SYSCALL_ENTRY( 0x115f, NtGdiDdDDISetContextSchedulingPriority, 4 ) \
+    SYSCALL_ENTRY( 0x1160, NtGdiDdDDISetDisplayMode, 4 ) \
     SYSCALL_ENTRY( 0x1161, NtGdiDdDDISetDodIndirectSwapchain, 0 ) \
     SYSCALL_ENTRY( 0x1162, NtGdiDdDDISetFSEBlock, 0 ) \
-    SYSCALL_ENTRY( 0x1163, NtGdiDdDDISetGammaRamp, 0 ) \
+    SYSCALL_ENTRY( 0x1163, NtGdiDdDDISetGammaRamp, 4 ) \
     SYSCALL_ENTRY( 0x1164, NtGdiDdDDISetHwProtectionTeardownRecovery, 0 ) \
     SYSCALL_ENTRY( 0x1165, NtGdiDdDDISetMemoryBudgetTarget, 0 ) \
     SYSCALL_ENTRY( 0x1166, NtGdiDdDDISetMonitorColorSpaceTransform, 0 ) \
@@ -1915,26 +1915,26 @@
     SYSCALL_ENTRY( 0x1171, NtGdiDdDDIShareObjects, 40 ) \
     SYSCALL_ENTRY( 0x1172, NtGdiDdDDISharedPrimaryLockNotification, 0 ) \
     SYSCALL_ENTRY( 0x1173, NtGdiDdDDISharedPrimaryUnLockNotification, 0 ) \
-    SYSCALL_ENTRY( 0x1174, NtGdiDdDDISignalSynchronizationObject, 0 ) \
+    SYSCALL_ENTRY( 0x1174, NtGdiDdDDISignalSynchronizationObject, 4 ) \
     SYSCALL_ENTRY( 0x1175, NtGdiDdDDISignalSynchronizationObjectFromCpu, 8 ) \
-    SYSCALL_ENTRY( 0x1176, NtGdiDdDDISignalSynchronizationObjectFromGpu, 0 ) \
-    SYSCALL_ENTRY( 0x1177, NtGdiDdDDISignalSynchronizationObjectFromGpu2, 0 ) \
-    SYSCALL_ENTRY( 0x1178, NtGdiDdDDISubmitCommand, 0 ) \
-    SYSCALL_ENTRY( 0x1179, NtGdiDdDDISubmitCommandToHwQueue, 0 ) \
-    SYSCALL_ENTRY( 0x117a, NtGdiDdDDISubmitSignalSyncObjectsToHwQueue, 0 ) \
-    SYSCALL_ENTRY( 0x117b, NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue, 0 ) \
+    SYSCALL_ENTRY( 0x1176, NtGdiDdDDISignalSynchronizationObjectFromGpu, 4 ) \
+    SYSCALL_ENTRY( 0x1177, NtGdiDdDDISignalSynchronizationObjectFromGpu2, 4 ) \
+    SYSCALL_ENTRY( 0x1178, NtGdiDdDDISubmitCommand, 4 ) \
+    SYSCALL_ENTRY( 0x1179, NtGdiDdDDISubmitCommandToHwQueue, 4 ) \
+    SYSCALL_ENTRY( 0x117a, NtGdiDdDDISubmitSignalSyncObjectsToHwQueue, 4 ) \
+    SYSCALL_ENTRY( 0x117b, NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue, 4 ) \
     SYSCALL_ENTRY( 0x117c, NtGdiDdDDITrimProcessCommitment, 0 ) \
     SYSCALL_ENTRY( 0x117d, NtGdiDdDDIUnOrderedPresentSwapChain, 0 ) \
-    SYSCALL_ENTRY( 0x117e, NtGdiDdDDIUnlock, 0 ) \
-    SYSCALL_ENTRY( 0x117f, NtGdiDdDDIUnlock2, 0 ) \
+    SYSCALL_ENTRY( 0x117e, NtGdiDdDDIUnlock, 4 ) \
+    SYSCALL_ENTRY( 0x117f, NtGdiDdDDIUnlock2, 4 ) \
     SYSCALL_ENTRY( 0x1180, NtGdiDdDDIUpdateAllocationProperty, 0 ) \
-    SYSCALL_ENTRY( 0x1181, NtGdiDdDDIUpdateGpuVirtualAddress, 0 ) \
+    SYSCALL_ENTRY( 0x1181, NtGdiDdDDIUpdateGpuVirtualAddress, 4 ) \
     SYSCALL_ENTRY( 0x1182, NtGdiDdDDIUpdateOverlay, 0 ) \
-    SYSCALL_ENTRY( 0x1183, NtGdiDdDDIWaitForIdle, 0 ) \
-    SYSCALL_ENTRY( 0x1184, NtGdiDdDDIWaitForSynchronizationObject, 0 ) \
+    SYSCALL_ENTRY( 0x1183, NtGdiDdDDIWaitForIdle, 4 ) \
+    SYSCALL_ENTRY( 0x1184, NtGdiDdDDIWaitForSynchronizationObject, 4 ) \
     SYSCALL_ENTRY( 0x1185, NtGdiDdDDIWaitForSynchronizationObjectFromCpu, 8 ) \
-    SYSCALL_ENTRY( 0x1186, NtGdiDdDDIWaitForSynchronizationObjectFromGpu, 0 ) \
-    SYSCALL_ENTRY( 0x1187, NtGdiDdDDIWaitForVerticalBlankEvent, 0 ) \
+    SYSCALL_ENTRY( 0x1186, NtGdiDdDDIWaitForSynchronizationObjectFromGpu, 4 ) \
+    SYSCALL_ENTRY( 0x1187, NtGdiDdDDIWaitForVerticalBlankEvent, 4 ) \
     SYSCALL_ENTRY( 0x1188, NtGdiDdDDIWaitForVerticalBlankEvent2, 0 ) \
     SYSCALL_ENTRY( 0x1189, NtGdiDdDestroyFullscreenSprite, 0 ) \
     SYSCALL_ENTRY( 0x118a, NtGdiDdNotifyFullscreenSpriteUpdate, 0 ) \
@@ -3270,38 +3270,27 @@
     SYSCALL_STUB( NtGdiDdDDICheckSharedResourceAccess ) \
     SYSCALL_STUB( NtGdiDdDDIConfigureSharedResource ) \
     SYSCALL_STUB( NtGdiDdDDICreateBundleObject ) \
-    SYSCALL_STUB( NtGdiDdDDICreateContext ) \
-    SYSCALL_STUB( NtGdiDdDDICreateContextVirtual ) \
     SYSCALL_STUB( NtGdiDdDDICreateHwContext ) \
-    SYSCALL_STUB( NtGdiDdDDICreateHwQueue ) \
     SYSCALL_STUB( NtGdiDdDDICreateOutputDupl ) \
     SYSCALL_STUB( NtGdiDdDDICreateOverlay ) \
-    SYSCALL_STUB( NtGdiDdDDICreatePagingQueue ) \
     SYSCALL_STUB( NtGdiDdDDICreateProtectedSession ) \
     SYSCALL_STUB( NtGdiDdDDICreateSwapChain ) \
     SYSCALL_STUB( NtGdiDdDDIDDisplayEnum ) \
-    SYSCALL_STUB( NtGdiDdDDIDestroyContext ) \
     SYSCALL_STUB( NtGdiDdDDIDestroyHwContext ) \
-    SYSCALL_STUB( NtGdiDdDDIDestroyHwQueue ) \
     SYSCALL_STUB( NtGdiDdDDIDestroyOutputDupl ) \
     SYSCALL_STUB( NtGdiDdDDIDestroyOverlay ) \
-    SYSCALL_STUB( NtGdiDdDDIDestroyPagingQueue ) \
     SYSCALL_STUB( NtGdiDdDDIDestroyProtectedSession ) \
     SYSCALL_STUB( NtGdiDdDDIDispMgrCreate ) \
     SYSCALL_STUB( NtGdiDdDDIDispMgrSourceOperation ) \
     SYSCALL_STUB( NtGdiDdDDIDispMgrTargetOperation ) \
-    SYSCALL_STUB( NtGdiDdDDIEvict ) \
     SYSCALL_STUB( NtGdiDdDDIExtractBundleObject ) \
     SYSCALL_STUB( NtGdiDdDDIFlipOverlay ) \
     SYSCALL_STUB( NtGdiDdDDIFlushHeapTransitions ) \
-    SYSCALL_STUB( NtGdiDdDDIFreeGpuVirtualAddress ) \
     SYSCALL_STUB( NtGdiDdDDIGetAllocationPriority ) \
     SYSCALL_STUB( NtGdiDdDDIGetCachedHybridQueryValue ) \
     SYSCALL_STUB( NtGdiDdDDIGetContextInProcessSchedulingPriority ) \
     SYSCALL_STUB( NtGdiDdDDIGetContextSchedulingPriority ) \
     SYSCALL_STUB( NtGdiDdDDIGetDWMVerticalBlankEvent ) \
-    SYSCALL_STUB( NtGdiDdDDIGetDeviceState ) \
-    SYSCALL_STUB( NtGdiDdDDIGetDisplayModeList ) \
     SYSCALL_STUB( NtGdiDdDDIGetMemoryBudgetTarget ) \
     SYSCALL_STUB( NtGdiDdDDIGetMultiPlaneOverlayCaps ) \
     SYSCALL_STUB( NtGdiDdDDIGetMultisampleMethodList ) \
@@ -3314,19 +3303,13 @@
     SYSCALL_STUB( NtGdiDdDDIGetProcessSchedulingPriorityClass ) \
     SYSCALL_STUB( NtGdiDdDDIGetResourcePresentPrivateDriverData ) \
     SYSCALL_STUB( NtGdiDdDDIGetRuntimeData ) \
-    SYSCALL_STUB( NtGdiDdDDIGetScanLine ) \
     SYSCALL_STUB( NtGdiDdDDIGetSetSwapChainMetadata ) \
-    SYSCALL_STUB( NtGdiDdDDIGetSharedPrimaryHandle ) \
     SYSCALL_STUB( NtGdiDdDDIGetSharedResourceAdapterLuid ) \
     SYSCALL_STUB( NtGdiDdDDIGetSharedResourceAdapterLuidFlipManager ) \
     SYSCALL_STUB( NtGdiDdDDIGetSwapChainSurfacePhysicalAddress ) \
     SYSCALL_STUB( NtGdiDdDDIGetYieldPercentage ) \
     SYSCALL_STUB( NtGdiDdDDIInvalidateActiveVidPn ) \
     SYSCALL_STUB( NtGdiDdDDIInvalidateCache ) \
-    SYSCALL_STUB( NtGdiDdDDILock ) \
-    SYSCALL_STUB( NtGdiDdDDILock2 ) \
-    SYSCALL_STUB( NtGdiDdDDIMakeResident ) \
-    SYSCALL_STUB( NtGdiDdDDIMapGpuVirtualAddress ) \
     SYSCALL_STUB( NtGdiDdDDIMarkDeviceAsError ) \
     SYSCALL_STUB( NtGdiDdDDINetDispGetNextChunkInfo ) \
     SYSCALL_STUB( NtGdiDdDDINetDispQueryMiracastDisplayDeviceStatus ) \
@@ -3343,12 +3326,10 @@
     SYSCALL_STUB( NtGdiDdDDIOutputDuplPresent ) \
     SYSCALL_STUB( NtGdiDdDDIOutputDuplReleaseFrame ) \
     SYSCALL_STUB( NtGdiDdDDIPollDisplayChildren ) \
-    SYSCALL_STUB( NtGdiDdDDIPresent ) \
     SYSCALL_STUB( NtGdiDdDDIPresentMultiPlaneOverlay ) \
     SYSCALL_STUB( NtGdiDdDDIPresentMultiPlaneOverlay2 ) \
     SYSCALL_STUB( NtGdiDdDDIPresentMultiPlaneOverlay3 ) \
     SYSCALL_STUB( NtGdiDdDDIPresentRedirected ) \
-    SYSCALL_STUB( NtGdiDdDDIQueryAllocationResidency ) \
     SYSCALL_STUB( NtGdiDdDDIQueryClockCalibration ) \
     SYSCALL_STUB( NtGdiDdDDIQueryFSEBlock ) \
     SYSCALL_STUB( NtGdiDdDDIQueryProcessOfferInfo ) \
@@ -3361,15 +3342,9 @@
     SYSCALL_STUB( NtGdiDdDDIReleaseProcessVidPnSourceOwners ) \
     SYSCALL_STUB( NtGdiDdDDIReleaseSwapChain ) \
     SYSCALL_STUB( NtGdiDdDDIRemoveSurfaceFromSwapChain ) \
-    SYSCALL_STUB( NtGdiDdDDIRender ) \
-    SYSCALL_STUB( NtGdiDdDDIReserveGpuVirtualAddress ) \
-    SYSCALL_STUB( NtGdiDdDDISetAllocationPriority ) \
     SYSCALL_STUB( NtGdiDdDDISetContextInProcessSchedulingPriority ) \
-    SYSCALL_STUB( NtGdiDdDDISetContextSchedulingPriority ) \
-    SYSCALL_STUB( NtGdiDdDDISetDisplayMode ) \
     SYSCALL_STUB( NtGdiDdDDISetDodIndirectSwapchain ) \
     SYSCALL_STUB( NtGdiDdDDISetFSEBlock ) \
-    SYSCALL_STUB( NtGdiDdDDISetGammaRamp ) \
     SYSCALL_STUB( NtGdiDdDDISetHwProtectionTeardownRecovery ) \
     SYSCALL_STUB( NtGdiDdDDISetMemoryBudgetTarget ) \
     SYSCALL_STUB( NtGdiDdDDISetMonitorColorSpaceTransform ) \
@@ -3383,24 +3358,10 @@
     SYSCALL_STUB( NtGdiDdDDISetYieldPercentage ) \
     SYSCALL_STUB( NtGdiDdDDISharedPrimaryLockNotification ) \
     SYSCALL_STUB( NtGdiDdDDISharedPrimaryUnLockNotification ) \
-    SYSCALL_STUB( NtGdiDdDDISignalSynchronizationObject ) \
-    SYSCALL_STUB( NtGdiDdDDISignalSynchronizationObjectFromGpu ) \
-    SYSCALL_STUB( NtGdiDdDDISignalSynchronizationObjectFromGpu2 ) \
-    SYSCALL_STUB( NtGdiDdDDISubmitCommand ) \
-    SYSCALL_STUB( NtGdiDdDDISubmitCommandToHwQueue ) \
-    SYSCALL_STUB( NtGdiDdDDISubmitSignalSyncObjectsToHwQueue ) \
-    SYSCALL_STUB( NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue ) \
     SYSCALL_STUB( NtGdiDdDDITrimProcessCommitment ) \
     SYSCALL_STUB( NtGdiDdDDIUnOrderedPresentSwapChain ) \
-    SYSCALL_STUB( NtGdiDdDDIUnlock ) \
-    SYSCALL_STUB( NtGdiDdDDIUnlock2 ) \
     SYSCALL_STUB( NtGdiDdDDIUpdateAllocationProperty ) \
-    SYSCALL_STUB( NtGdiDdDDIUpdateGpuVirtualAddress ) \
     SYSCALL_STUB( NtGdiDdDDIUpdateOverlay ) \
-    SYSCALL_STUB( NtGdiDdDDIWaitForIdle ) \
-    SYSCALL_STUB( NtGdiDdDDIWaitForSynchronizationObject ) \
-    SYSCALL_STUB( NtGdiDdDDIWaitForSynchronizationObjectFromGpu ) \
-    SYSCALL_STUB( NtGdiDdDDIWaitForVerticalBlankEvent ) \
     SYSCALL_STUB( NtGdiDdDDIWaitForVerticalBlankEvent2 ) \
     SYSCALL_STUB( NtGdiDdDestroyFullscreenSprite ) \
     SYSCALL_STUB( NtGdiDdNotifyFullscreenSpriteUpdate ) \

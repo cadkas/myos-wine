@@ -1102,14 +1102,14 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIOpenResource( UINT *args )
     desc.pOpenAllocationInfo = NULL;
     if (desc32->pOpenAllocationInfo && desc32->NumAllocations)
     {
-        if (!(desc.pOpenAllocationInfo = Wow64AllocateTemp( desc32->NumAllocations + sizeof(*desc.pOpenAllocationInfo) )))
+        if (!(desc.pOpenAllocationInfo = Wow64AllocateTemp( desc32->NumAllocations * sizeof(*desc.pOpenAllocationInfo) )))
             return STATUS_NO_MEMORY;
 
         for (i = 0; i < desc32->NumAllocations; i++)
         {
-            desc.pOpenAllocationInfo[i].hAllocation = allocs32->hAllocation;
-            desc.pOpenAllocationInfo[i].pPrivateDriverData = UlongToPtr( allocs32->pPrivateDriverData );
-            desc.pOpenAllocationInfo[i].PrivateDriverDataSize = allocs32->PrivateDriverDataSize;
+            desc.pOpenAllocationInfo[i].hAllocation = allocs32[i].hAllocation;
+            desc.pOpenAllocationInfo[i].pPrivateDriverData = UlongToPtr( allocs32[i].pPrivateDriverData );
+            desc.pOpenAllocationInfo[i].PrivateDriverDataSize = allocs32[i].PrivateDriverDataSize;
         }
     }
     desc.PrivateRuntimeDataSize = desc32->PrivateRuntimeDataSize;
@@ -1125,8 +1125,9 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIOpenResource( UINT *args )
     desc32->hResource = desc.hResource;
     for (i = 0; desc32->pOpenAllocationInfo && i < desc32->NumAllocations; i++)
     {
-        allocs32->hAllocation = desc.pOpenAllocationInfo[i].hAllocation;
-        allocs32->PrivateDriverDataSize = desc.pOpenAllocationInfo[i].PrivateDriverDataSize;
+        allocs32[i].hAllocation = desc.pOpenAllocationInfo[i].hAllocation;
+        allocs32[i].pPrivateDriverData = PtrToUlong( desc.pOpenAllocationInfo[i].pPrivateDriverData );
+        allocs32[i].PrivateDriverDataSize = desc.pOpenAllocationInfo[i].PrivateDriverDataSize;
     }
     return status;
 }
@@ -1166,15 +1167,15 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIOpenResource2( UINT *args )
     desc.pOpenAllocationInfo2 = NULL;
     if (desc32->pOpenAllocationInfo2 && desc32->NumAllocations)
     {
-        if (!(desc.pOpenAllocationInfo2 = Wow64AllocateTemp( desc32->NumAllocations + sizeof(*desc.pOpenAllocationInfo2) )))
+        if (!(desc.pOpenAllocationInfo2 = Wow64AllocateTemp( desc32->NumAllocations * sizeof(*desc.pOpenAllocationInfo2) )))
             return STATUS_NO_MEMORY;
 
         for (i = 0; i < desc32->NumAllocations; i++)
         {
-            desc.pOpenAllocationInfo2[i].hAllocation = allocs32->hAllocation;
-            desc.pOpenAllocationInfo2[i].pPrivateDriverData = UlongToPtr( allocs32->pPrivateDriverData );
-            desc.pOpenAllocationInfo2[i].PrivateDriverDataSize = allocs32->PrivateDriverDataSize;
-            desc.pOpenAllocationInfo2[i].GpuVirtualAddress = allocs32->GpuVirtualAddress;
+            desc.pOpenAllocationInfo2[i].hAllocation = allocs32[i].hAllocation;
+            desc.pOpenAllocationInfo2[i].pPrivateDriverData = UlongToPtr( allocs32[i].pPrivateDriverData );
+            desc.pOpenAllocationInfo2[i].PrivateDriverDataSize = allocs32[i].PrivateDriverDataSize;
+            desc.pOpenAllocationInfo2[i].GpuVirtualAddress = allocs32[i].GpuVirtualAddress;
         }
     }
     desc.PrivateRuntimeDataSize = desc32->PrivateRuntimeDataSize;
@@ -1190,9 +1191,10 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIOpenResource2( UINT *args )
     desc32->hResource = desc.hResource;
     for (i = 0; desc32->pOpenAllocationInfo2 && i < desc32->NumAllocations; i++)
     {
-        allocs32->hAllocation = desc.pOpenAllocationInfo2[i].hAllocation;
-        allocs32->PrivateDriverDataSize = desc.pOpenAllocationInfo2[i].PrivateDriverDataSize;
-        allocs32->GpuVirtualAddress = desc.pOpenAllocationInfo2[i].GpuVirtualAddress;
+        allocs32[i].hAllocation = desc.pOpenAllocationInfo2[i].hAllocation;
+        allocs32[i].pPrivateDriverData = PtrToUlong( desc.pOpenAllocationInfo2[i].pPrivateDriverData );
+        allocs32[i].PrivateDriverDataSize = desc.pOpenAllocationInfo2[i].PrivateDriverDataSize;
+        allocs32[i].GpuVirtualAddress = desc.pOpenAllocationInfo2[i].GpuVirtualAddress;
     }
     return status;
 }
@@ -1236,15 +1238,15 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIOpenResourceFromNtHandle( UINT *args )
     desc.pOpenAllocationInfo2 = NULL;
     if (desc32->pOpenAllocationInfo2 && desc32->NumAllocations)
     {
-        if (!(desc.pOpenAllocationInfo2 = Wow64AllocateTemp( desc32->NumAllocations + sizeof(*desc.pOpenAllocationInfo2) )))
+        if (!(desc.pOpenAllocationInfo2 = Wow64AllocateTemp( desc32->NumAllocations * sizeof(*desc.pOpenAllocationInfo2) )))
             return STATUS_NO_MEMORY;
 
         for (i = 0; i < desc32->NumAllocations; i++)
         {
-            desc.pOpenAllocationInfo2[i].hAllocation = allocs32->hAllocation;
-            desc.pOpenAllocationInfo2[i].pPrivateDriverData = UlongToPtr( allocs32->pPrivateDriverData );
-            desc.pOpenAllocationInfo2[i].PrivateDriverDataSize = allocs32->PrivateDriverDataSize;
-            desc.pOpenAllocationInfo2[i].GpuVirtualAddress = allocs32->GpuVirtualAddress;
+            desc.pOpenAllocationInfo2[i].hAllocation = allocs32[i].hAllocation;
+            desc.pOpenAllocationInfo2[i].pPrivateDriverData = UlongToPtr( allocs32[i].pPrivateDriverData );
+            desc.pOpenAllocationInfo2[i].PrivateDriverDataSize = allocs32[i].PrivateDriverDataSize;
+            desc.pOpenAllocationInfo2[i].GpuVirtualAddress = allocs32[i].GpuVirtualAddress;
         }
     }
     desc.PrivateRuntimeDataSize = desc32->PrivateRuntimeDataSize;
@@ -1268,9 +1270,10 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIOpenResourceFromNtHandle( UINT *args )
     desc32->hSyncObject = desc.hSyncObject;
     for (i = 0; desc32->pOpenAllocationInfo2 && i < desc32->NumAllocations; i++)
     {
-        allocs32->hAllocation = desc.pOpenAllocationInfo2[i].hAllocation;
-        allocs32->PrivateDriverDataSize = desc.pOpenAllocationInfo2[i].PrivateDriverDataSize;
-        allocs32->GpuVirtualAddress = desc.pOpenAllocationInfo2[i].GpuVirtualAddress;
+        allocs32[i].hAllocation = desc.pOpenAllocationInfo2[i].hAllocation;
+        allocs32[i].pPrivateDriverData = PtrToUlong( desc.pOpenAllocationInfo2[i].pPrivateDriverData );
+        allocs32[i].PrivateDriverDataSize = desc.pOpenAllocationInfo2[i].PrivateDriverDataSize;
+        allocs32[i].GpuVirtualAddress = desc.pOpenAllocationInfo2[i].GpuVirtualAddress;
     }
     return status;
 }
@@ -1597,6 +1600,780 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIWaitForSynchronizationObjectFromCpu( UINT *args 
     desc.Flags = desc32->Flags;
 
     return NtGdiDdDDIWaitForSynchronizationObjectFromCpu( &desc );
+}
+
+/* MyOS (0094): WoW64 thunks for WDDM 2.0 / OpenGL D3DKMT syscalls */
+extern NTSTATUS WINAPI NtGdiDdDDICreateContext( void * );
+extern NTSTATUS WINAPI NtGdiDdDDICreateContextVirtual( void * );
+extern NTSTATUS WINAPI NtGdiDdDDICreateHwQueue( void * );
+extern NTSTATUS WINAPI NtGdiDdDDICreatePagingQueue( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIDestroyContext( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIDestroyHwQueue( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIDestroyPagingQueue( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIEvict( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIFreeGpuVirtualAddress( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIGetDeviceState( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIGetDisplayModeList( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIGetScanLine( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIGetSharedPrimaryHandle( void * );
+extern NTSTATUS WINAPI NtGdiDdDDILock( void * );
+extern NTSTATUS WINAPI NtGdiDdDDILock2( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIMakeResident( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIMapGpuVirtualAddress( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIPresent( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIQueryAllocationResidency( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIRender( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIReserveGpuVirtualAddress( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISetAllocationPriority( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISetContextSchedulingPriority( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISetDisplayMode( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISetGammaRamp( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISignalSynchronizationObject( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISignalSynchronizationObjectFromGpu( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISignalSynchronizationObjectFromGpu2( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISubmitCommand( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISubmitCommandToHwQueue( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISubmitSignalSyncObjectsToHwQueue( void * );
+extern NTSTATUS WINAPI NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIUnlock( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIUnlock2( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIUpdateGpuVirtualAddress( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIWaitForIdle( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIWaitForSynchronizationObject( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIWaitForSynchronizationObjectFromGpu( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIWaitForVerticalBlankEvent( void * );
+
+NTSTATUS WINAPI wow64_NtGdiDdDDICreateContext( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT NodeOrdinal, EngineAffinity, Flags;
+        ULONG pPrivateDriverData;
+        UINT PrivateDriverDataSize, ClientHint;
+        D3DKMT_HANDLE hContext;
+        ULONG pCommandBuffer;
+        UINT CommandBufferSize;
+        ULONG pAllocationList;
+        UINT AllocationListSize;
+        ULONG pPatchLocationList;
+        UINT PatchLocationListSize;
+        ULONG CommandBuffer;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT NodeOrdinal, EngineAffinity, Flags;
+        void *pPrivateDriverData;
+        UINT PrivateDriverDataSize, ClientHint;
+        D3DKMT_HANDLE hContext;
+        void *pCommandBuffer;
+        UINT CommandBufferSize;
+        void *pAllocationList;
+        UINT AllocationListSize;
+        void *pPatchLocationList;
+        UINT PatchLocationListSize;
+        void *CommandBuffer;
+    } d64;
+    NTSTATUS st;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.hDevice = d32->hDevice;
+    d64.NodeOrdinal = d32->NodeOrdinal;
+    d64.EngineAffinity = d32->EngineAffinity;
+    d64.Flags = d32->Flags;
+    d64.pPrivateDriverData = UlongToPtr( d32->pPrivateDriverData );
+    d64.PrivateDriverDataSize = d32->PrivateDriverDataSize;
+    d64.ClientHint = d32->ClientHint;
+    st = NtGdiDdDDICreateContext( &d64 );
+    if (!st)
+    {
+        d32->hContext = d64.hContext;
+        d32->pCommandBuffer = PtrToUlong( d64.pCommandBuffer );
+        d32->CommandBufferSize = d64.CommandBufferSize;
+        d32->pAllocationList = PtrToUlong( d64.pAllocationList );
+        d32->AllocationListSize = d64.AllocationListSize;
+        d32->pPatchLocationList = PtrToUlong( d64.pPatchLocationList );
+        d32->PatchLocationListSize = d64.PatchLocationListSize;
+        d32->CommandBuffer = PtrToUlong( d64.CommandBuffer );
+    }
+    return st;
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDICreateContextVirtual( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT NodeOrdinal;
+        UINT EngineAffinity;
+        UINT Flags;
+        ULONG pPrivateDriverData;
+        UINT PrivateDriverDataSize;
+        UINT ClientHint;
+        D3DKMT_HANDLE hContext;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT NodeOrdinal;
+        UINT EngineAffinity;
+        UINT Flags;
+        void *pPrivateDriverData;
+        UINT PrivateDriverDataSize;
+        UINT ClientHint;
+        D3DKMT_HANDLE hContext;
+        UINT pad;
+    } d64;
+    NTSTATUS st;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.hDevice = d32->hDevice;
+    d64.NodeOrdinal = d32->NodeOrdinal;
+    d64.EngineAffinity = d32->EngineAffinity;
+    d64.Flags = d32->Flags;
+    d64.pPrivateDriverData = UlongToPtr( d32->pPrivateDriverData );
+    d64.PrivateDriverDataSize = d32->PrivateDriverDataSize;
+    d64.ClientHint = d32->ClientHint;
+    st = NtGdiDdDDICreateContextVirtual( &d64 );
+    if (!st) d32->hContext = d64.hContext;
+    return st;
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDICreateHwQueue( UINT *args )
+{
+    return NtGdiDdDDICreateHwQueue( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDICreatePagingQueue( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT Priority;
+        D3DKMT_HANDLE hPagingQueue;
+        D3DKMT_HANDLE hSyncObject;
+        ULONG FenceValueCPUVirtualAddress;
+        UINT PhysicalAdapterIndex;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT Priority;
+        D3DKMT_HANDLE hPagingQueue;
+        D3DKMT_HANDLE hSyncObject;
+        void *FenceValueCPUVirtualAddress;
+        UINT PhysicalAdapterIndex;
+        UINT pad;
+    } d64;
+    NTSTATUS st;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.hDevice = d32->hDevice;
+    d64.Priority = d32->Priority;
+    d64.PhysicalAdapterIndex = d32->PhysicalAdapterIndex;
+    st = NtGdiDdDDICreatePagingQueue( &d64 );
+    if (!st)
+    {
+        d32->hPagingQueue = d64.hPagingQueue;
+        d32->hSyncObject = d64.hSyncObject;
+        d32->FenceValueCPUVirtualAddress = PtrToUlong( d64.FenceValueCPUVirtualAddress );
+    }
+    return st;
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIDestroyContext( UINT *args )
+{
+    return NtGdiDdDDIDestroyContext( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIDestroyHwQueue( UINT *args )
+{
+    return NtGdiDdDDIDestroyHwQueue( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIDestroyPagingQueue( UINT *args )
+{
+    return NtGdiDdDDIDestroyPagingQueue( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIEvict( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT NumAllocations;
+        ULONG AllocationList;
+        UINT Flags;
+        UINT64 NumBytesToTrim;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT NumAllocations;
+        const D3DKMT_HANDLE *AllocationList;
+        UINT Flags;
+        UINT pad;
+        UINT64 NumBytesToTrim;
+    } d64;
+    NTSTATUS st;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.hDevice = d32->hDevice;
+    d64.NumAllocations = d32->NumAllocations;
+    d64.AllocationList = UlongToPtr( d32->AllocationList );
+    d64.Flags = d32->Flags;
+    st = NtGdiDdDDIEvict( &d64 );
+    if (!st) d32->NumBytesToTrim = d64.NumBytesToTrim;
+    return st;
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIFreeGpuVirtualAddress( UINT *args )
+{
+    return NtGdiDdDDIFreeGpuVirtualAddress( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIGetDeviceState( UINT *args )
+{
+    return NtGdiDdDDIGetDeviceState( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIGetDisplayModeList( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hAdapter;
+        UINT VidPnSourceId;
+        ULONG pModeList;
+        UINT ModeCount;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hAdapter;
+        UINT VidPnSourceId;
+        void *pModeList;
+        UINT ModeCount;
+    } d64;
+    NTSTATUS st;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    d64.hAdapter = d32->hAdapter;
+    d64.VidPnSourceId = d32->VidPnSourceId;
+    d64.pModeList = UlongToPtr( d32->pModeList );
+    d64.ModeCount = d32->ModeCount;
+    st = NtGdiDdDDIGetDisplayModeList( &d64 );
+    if (!st) d32->ModeCount = d64.ModeCount;
+    return st;
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIGetScanLine( UINT *args )
+{
+    return NtGdiDdDDIGetScanLine( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIGetSharedPrimaryHandle( UINT *args )
+{
+    return NtGdiDdDDIGetSharedPrimaryHandle( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDILock( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hDevice, hAllocation;
+        UINT PrivateDriverData, NumPages;
+        ULONG pPages;
+        ULONG pData;
+        UINT Flags;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hDevice, hAllocation;
+        UINT PrivateDriverData, NumPages;
+        const UINT *pPages;
+        void *pData;
+        UINT Flags;
+    } d64;
+    NTSTATUS st;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    d64.hDevice = d32->hDevice;
+    d64.hAllocation = d32->hAllocation;
+    d64.PrivateDriverData = d32->PrivateDriverData;
+    d64.NumPages = d32->NumPages;
+    d64.pPages = UlongToPtr( d32->pPages );
+    d64.pData = UlongToPtr( d32->pData );
+    d64.Flags = d32->Flags;
+    st = NtGdiDdDDILock( &d64 );
+    if (!st) d32->pData = PtrToUlong( d64.pData );
+    return st;
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDILock2( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        D3DKMT_HANDLE hAllocation;
+        UINT Flags;
+        ULONG pData;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        D3DKMT_HANDLE hAllocation;
+        UINT Flags;
+        UINT pad;
+        void *pData;
+    } d64;
+    NTSTATUS st;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    d64.hDevice = d32->hDevice;
+    d64.hAllocation = d32->hAllocation;
+    d64.Flags = d32->Flags;
+    d64.pad = 0;
+    d64.pData = UlongToPtr( d32->pData );
+    st = NtGdiDdDDILock2( &d64 );
+    if (!st) d32->pData = PtrToUlong( d64.pData );
+    return st;
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIMakeResident( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hPagingQueue;
+        UINT NumAllocations;
+        ULONG AllocationList;
+        ULONG PriorityList;
+        UINT Flags;
+        UINT pad;
+        UINT64 PagingFenceValue;
+        UINT64 NumBytesToTrim;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hPagingQueue;
+        UINT NumAllocations;
+        const D3DKMT_HANDLE *AllocationList;
+        const UINT *PriorityList;
+        UINT Flags;
+        UINT pad;
+        UINT64 PagingFenceValue;
+        UINT64 NumBytesToTrim;
+    } d64;
+    NTSTATUS st;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.hPagingQueue = d32->hPagingQueue;
+    d64.NumAllocations = d32->NumAllocations;
+    d64.AllocationList = UlongToPtr( d32->AllocationList );
+    d64.PriorityList = UlongToPtr( d32->PriorityList );
+    d64.Flags = d32->Flags;
+    st = NtGdiDdDDIMakeResident( &d64 );
+    if (!st)
+    {
+        d32->PagingFenceValue = d64.PagingFenceValue;
+        d32->NumBytesToTrim = d64.NumBytesToTrim;
+    }
+    return st;
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIMapGpuVirtualAddress( UINT *args )
+{
+    return NtGdiDdDDIMapGpuVirtualAddress( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIPresent( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hContext;
+        ULONG hWindow;
+        UINT VidPnSourceId;
+        D3DKMT_HANDLE hSource;
+        D3DKMT_HANDLE hDestination;
+        UINT Color;
+        RECT DstRect;
+        RECT SrcRect;
+        UINT SubRectCnt;
+        ULONG pSrcSubRects;
+        UINT PresentCount;
+        UINT FlipInterval;
+        UINT Flags;
+        UINT BroadcastContextCount;
+        D3DKMT_HANDLE BroadcastContext[64];
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hContext;
+        UINT pad0;
+        HWND hWindow;
+        UINT VidPnSourceId;
+        D3DKMT_HANDLE hSource;
+        D3DKMT_HANDLE hDestination;
+        UINT Color;
+        RECT DstRect;
+        RECT SrcRect;
+        UINT SubRectCnt;
+        UINT pad1;
+        const RECT *pSrcSubRects;
+        UINT PresentCount;
+        UINT FlipInterval;
+        UINT Flags;
+        UINT BroadcastContextCount;
+        D3DKMT_HANDLE BroadcastContext[64];
+    } d64;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.hContext = d32->hContext;
+    d64.hWindow = UlongToHandle( d32->hWindow );
+    d64.VidPnSourceId = d32->VidPnSourceId;
+    d64.hSource = d32->hSource;
+    d64.hDestination = d32->hDestination;
+    d64.Color = d32->Color;
+    d64.DstRect = d32->DstRect;
+    d64.SrcRect = d32->SrcRect;
+    d64.SubRectCnt = d32->SubRectCnt;
+    d64.pSrcSubRects = UlongToPtr( d32->pSrcSubRects );
+    d64.PresentCount = d32->PresentCount;
+    d64.FlipInterval = d32->FlipInterval;
+    d64.Flags = d32->Flags;
+    d64.BroadcastContextCount = d32->BroadcastContextCount;
+    if (d32->BroadcastContextCount <= 64)
+        memcpy( d64.BroadcastContext, d32->BroadcastContext, d32->BroadcastContextCount * sizeof(D3DKMT_HANDLE) );
+    return NtGdiDdDDIPresent( &d64 );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIQueryAllocationResidency( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hDevice, hResource;
+        ULONG phAllocationList;
+        UINT AllocationCount;
+        ULONG pResidencyStatus;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hDevice, hResource;
+        const D3DKMT_HANDLE *phAllocationList;
+        UINT AllocationCount;
+        UINT *pResidencyStatus;
+    } d64;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    d64.hDevice = d32->hDevice;
+    d64.hResource = d32->hResource;
+    d64.phAllocationList = UlongToPtr( d32->phAllocationList );
+    d64.AllocationCount = d32->AllocationCount;
+    d64.pResidencyStatus = UlongToPtr( d32->pResidencyStatus );
+    return NtGdiDdDDIQueryAllocationResidency( &d64 );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIRender( UINT *args )
+{
+    return NtGdiDdDDIRender( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIReserveGpuVirtualAddress( UINT *args )
+{
+    return NtGdiDdDDIReserveGpuVirtualAddress( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISetAllocationPriority( UINT *args )
+{
+    return NtGdiDdDDISetAllocationPriority( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISetContextSchedulingPriority( UINT *args )
+{
+    return NtGdiDdDDISetContextSchedulingPriority( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISetDisplayMode( UINT *args )
+{
+    return NtGdiDdDDISetDisplayMode( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISetGammaRamp( UINT *args )
+{
+    return NtGdiDdDDISetGammaRamp( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISignalSynchronizationObject( UINT *args )
+{
+    return NtGdiDdDDISignalSynchronizationObject( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISignalSynchronizationObjectFromGpu( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hContext;
+        UINT ObjectCount;
+        ULONG ObjectHandleArray;
+        UINT pad_u;
+        union {
+            ULONG MonitoredFenceValueArray;
+            UINT64 FenceValue;
+            UINT64 Reserved[8];
+        };
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hContext;
+        UINT ObjectCount;
+        const D3DKMT_HANDLE *ObjectHandleArray;
+        union {
+            const UINT64 *MonitoredFenceValueArray;
+            UINT64 Reserved[8];
+        };
+    } d64;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.hContext = d32->hContext;
+    d64.ObjectCount = d32->ObjectCount;
+    d64.ObjectHandleArray = UlongToPtr( d32->ObjectHandleArray );
+    d64.MonitoredFenceValueArray = UlongToPtr( d32->MonitoredFenceValueArray );
+    return NtGdiDdDDISignalSynchronizationObjectFromGpu( &d64 );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISignalSynchronizationObjectFromGpu2( UINT *args )
+{
+    struct
+    {
+        UINT ObjectCount;
+        ULONG ObjectHandleArray;
+        UINT Flags;
+        UINT BroadcastContextCount;
+        ULONG BroadcastContextArray;
+        UINT pad_u;
+        union {
+            UINT64 FenceValue;
+            ULONG CpuEventHandle;
+            ULONG MonitoredFenceValueArray;
+            UINT64 Reserved[8];
+        };
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        UINT ObjectCount;
+        UINT pad0;
+        const D3DKMT_HANDLE *ObjectHandleArray;
+        UINT Flags;
+        UINT BroadcastContextCount;
+        const D3DKMT_HANDLE *BroadcastContextArray;
+        union {
+            UINT64 FenceValue;
+            HANDLE CpuEventHandle;
+            const UINT64 *MonitoredFenceValueArray;
+            UINT64 Reserved[8];
+        };
+    } d64;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.ObjectCount = d32->ObjectCount;
+    d64.ObjectHandleArray = UlongToPtr( d32->ObjectHandleArray );
+    d64.Flags = d32->Flags;
+    d64.BroadcastContextCount = d32->BroadcastContextCount;
+    d64.BroadcastContextArray = UlongToPtr( d32->BroadcastContextArray );
+    if (d32->Flags & 2u) d64.CpuEventHandle = UlongToHandle( d32->CpuEventHandle );
+    else d64.MonitoredFenceValueArray = UlongToPtr( d32->MonitoredFenceValueArray );
+    return NtGdiDdDDISignalSynchronizationObjectFromGpu2( &d64 );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISubmitCommand( UINT *args )
+{
+    struct
+    {
+        UINT64 Commands;
+        UINT CommandLength;
+        UINT Flags;
+        UINT64 PresentHistoryToken;
+        UINT BroadcastContextCount;
+        D3DKMT_HANDLE BroadcastContext[64];
+        ULONG pPrivateDriverData;
+        UINT PrivateDriverDataSize;
+        UINT NumPrimaries;
+        D3DKMT_HANDLE WrittenPrimaries[16];
+        UINT NumHistoryBuffers;
+        ULONG HistoryBufferArray;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        UINT64 Commands;
+        UINT CommandLength;
+        UINT Flags;
+        UINT64 PresentHistoryToken;
+        UINT BroadcastContextCount;
+        D3DKMT_HANDLE BroadcastContext[64];
+        UINT pad0;
+        void *pPrivateDriverData;
+        UINT PrivateDriverDataSize;
+        UINT NumPrimaries;
+        D3DKMT_HANDLE WrittenPrimaries[16];
+        UINT NumHistoryBuffers;
+        UINT pad1;
+        D3DKMT_HANDLE *HistoryBufferArray;
+    } d64;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.Commands = d32->Commands;
+    d64.CommandLength = d32->CommandLength;
+    d64.Flags = d32->Flags;
+    d64.PresentHistoryToken = d32->PresentHistoryToken;
+    d64.BroadcastContextCount = d32->BroadcastContextCount;
+    if (d32->BroadcastContextCount <= 64)
+        memcpy( d64.BroadcastContext, d32->BroadcastContext, d32->BroadcastContextCount * sizeof(D3DKMT_HANDLE) );
+    d64.pPrivateDriverData = UlongToPtr( d32->pPrivateDriverData );
+    d64.PrivateDriverDataSize = d32->PrivateDriverDataSize;
+    d64.NumPrimaries = d32->NumPrimaries;
+    if (d32->NumPrimaries <= 16)
+        memcpy( d64.WrittenPrimaries, d32->WrittenPrimaries, d32->NumPrimaries * sizeof(D3DKMT_HANDLE) );
+    d64.NumHistoryBuffers = d32->NumHistoryBuffers;
+    d64.HistoryBufferArray = UlongToPtr( d32->HistoryBufferArray );
+    return NtGdiDdDDISubmitCommand( &d64 );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISubmitCommandToHwQueue( UINT *args )
+{
+    return NtGdiDdDDISubmitCommandToHwQueue( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISubmitSignalSyncObjectsToHwQueue( UINT *args )
+{
+    return NtGdiDdDDISubmitSignalSyncObjectsToHwQueue( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue( UINT *args )
+{
+    return NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIUnlock( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT NumAllocations;
+        ULONG phAllocations;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        UINT NumAllocations;
+        const D3DKMT_HANDLE *phAllocations;
+    } d64;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    d64.hDevice = d32->hDevice;
+    d64.NumAllocations = d32->NumAllocations;
+    d64.phAllocations = UlongToPtr( d32->phAllocations );
+    return NtGdiDdDDIUnlock( &d64 );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIUnlock2( UINT *args )
+{
+    return NtGdiDdDDIUnlock2( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIUpdateGpuVirtualAddress( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        D3DKMT_HANDLE hContext;
+        D3DKMT_HANDLE hFenceObject;
+        UINT NumOperations;
+        ULONG Operations;
+        UINT Reserved0;
+        UINT64 Reserved1;
+        UINT64 FenceValue;
+        UINT Flags;
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hDevice;
+        D3DKMT_HANDLE hContext;
+        D3DKMT_HANDLE hFenceObject;
+        UINT NumOperations;
+        const void *Operations;
+        UINT Reserved0;
+        UINT pad0;
+        UINT64 Reserved1;
+        UINT64 FenceValue;
+        UINT Flags;
+        UINT pad1;
+    } d64;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    memset( &d64, 0, sizeof(d64) );
+    d64.hDevice = d32->hDevice;
+    d64.hContext = d32->hContext;
+    d64.hFenceObject = d32->hFenceObject;
+    d64.NumOperations = d32->NumOperations;
+    d64.Operations = UlongToPtr( d32->Operations );
+    d64.Reserved0 = d32->Reserved0;
+    d64.Reserved1 = d32->Reserved1;
+    d64.FenceValue = d32->FenceValue;
+    d64.Flags = d32->Flags;
+    return NtGdiDdDDIUpdateGpuVirtualAddress( &d64 );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIWaitForIdle( UINT *args )
+{
+    return NtGdiDdDDIWaitForIdle( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIWaitForSynchronizationObject( UINT *args )
+{
+    return NtGdiDdDDIWaitForSynchronizationObject( get_ptr( &args ) );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIWaitForSynchronizationObjectFromGpu( UINT *args )
+{
+    struct
+    {
+        D3DKMT_HANDLE hContext;
+        UINT ObjectCount;
+        ULONG ObjectHandleArray;
+        UINT pad_u;
+        union {
+            ULONG MonitoredFenceValueArray;
+            UINT64 FenceValue;
+            UINT64 Reserved[8];
+        };
+    } *d32 = get_ptr( &args );
+    struct
+    {
+        D3DKMT_HANDLE hContext;
+        UINT ObjectCount;
+        const D3DKMT_HANDLE *ObjectHandleArray;
+        const UINT64 *MonitoredFenceValueArray;
+    } d64;
+
+    if (!d32) return STATUS_INVALID_PARAMETER;
+    d64.hContext = d32->hContext;
+    d64.ObjectCount = d32->ObjectCount;
+    d64.ObjectHandleArray = UlongToPtr( d32->ObjectHandleArray );
+    d64.MonitoredFenceValueArray = UlongToPtr( d32->MonitoredFenceValueArray );
+    return NtGdiDdDDIWaitForSynchronizationObjectFromGpu( &d64 );
+}
+
+NTSTATUS WINAPI wow64_NtGdiDdDDIWaitForVerticalBlankEvent( UINT *args )
+{
+    return NtGdiDdDDIWaitForVerticalBlankEvent( get_ptr( &args ) );
 }
 
 NTSTATUS WINAPI wow64_NtGdiDeleteClientObj( UINT *args )
