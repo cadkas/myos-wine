@@ -1817,13 +1817,71 @@ HRESULT WINAPI RoResolveNamespace(HSTRING name, HSTRING windowsMetaDataDir,
                                   DWORD *metaDataFilePathsCount, HSTRING **metaDataFilePaths,
                                   DWORD *subNamespacesCount, HSTRING **subNamespaces)
 {
-    FIXME("name %s, windowsMetaDataDir %s, metaDataFilePaths %p, subNamespaces %p stub!\n",
+    /* MyOS: the metadata file of a namespace.  Windows keeps the types of a namespace in the file
+     * named after it or after one of its parents ("Windows.Networking.Connectivity" lies in
+     * Windows.Networking.winmd); the files are looked for from the longest name to the shortest
+     * in windowsMetaDataDir or <system directory>\WinMetadata, and the first that exists is the
+     * answer.  A 32-bit process is given its own system directory (Windows answers with the
+     * 64-bit one through "sysnative"; the files are the same).  Sub-namespaces are not listed.
+     * The stub answered "not found" for everything: .NET's Windows Runtime projection could not
+     * resolve any type ("Could not find Windows Runtime type ..."). */
+    const WCHAR *ns = WindowsGetStringRawBuffer(name, NULL);
+    const WCHAR *dir = WindowsGetStringRawBuffer(windowsMetaDataDir, NULL);
+    WCHAR path[MAX_PATH + 64], base[MAX_PATH];
+    unsigned int len, base_len;
+    HSTRING *paths;
+    HRESULT hr;
+
+    TRACE("name %s, windowsMetaDataDir %s, metaDataFilePaths %p, subNamespaces %p\n",
             debugstr_hstring(name), debugstr_hstring(windowsMetaDataDir),
             metaDataFilePaths, subNamespaces);
 
     if (!metaDataFilePaths && !subNamespaces)
         return E_INVALIDARG;
+    if (metaDataFilePathsCount) *metaDataFilePathsCount = 0;
+    if (metaDataFilePaths) *metaDataFilePaths = NULL;
+    if (subNamespacesCount) *subNamespacesCount = 0;
+    if (subNamespaces) *subNamespaces = NULL;
+    if (!ns || !*ns) return RO_E_METADATA_NAME_NOT_FOUND;
 
+    if (dir && *dir)
+    {
+        if (wcslen(dir) >= MAX_PATH - 1) return E_INVALIDARG;
+        wcscpy(base, dir);
+    }
+    else
+    {
+        if (!GetSystemDirectoryW(base, MAX_PATH - 16)) return RO_E_METADATA_NAME_NOT_FOUND;
+        wcscat(base, L"\\WinMetadata");
+    }
+    base_len = wcslen(base);
+    if (base_len && base[base_len - 1] != '\\') base[base_len++] = '\\';
+    base[base_len] = 0;
+
+    for (len = wcslen(ns); len; )
+    {
+        if (base_len + len + 7 < ARRAY_SIZE(path))
+        {
+            memcpy(path, base, base_len * sizeof(WCHAR));
+            memcpy(path + base_len, ns, len * sizeof(WCHAR));
+            wcscpy(path + base_len + len, L".winmd");
+            if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
+            {
+                if (!metaDataFilePaths) return S_OK;
+                if (!(paths = CoTaskMemAlloc(sizeof(*paths)))) return E_OUTOFMEMORY;
+                if (FAILED(hr = WindowsCreateString(path, wcslen(path), &paths[0])))
+                {
+                    CoTaskMemFree(paths);
+                    return hr;
+                }
+                *metaDataFilePaths = paths;
+                if (metaDataFilePathsCount) *metaDataFilePathsCount = 1;
+                return S_OK;
+            }
+        }
+        while (len && ns[len - 1] != '.') len--;       /* the parent namespace */
+        if (len) len--;
+    }
     return RO_E_METADATA_NAME_NOT_FOUND;
 }
 
