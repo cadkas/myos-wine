@@ -1516,6 +1516,18 @@ done:
 }
 
 /******************************************************************************
+ * WcsCreateIccProfile                [MSCMS.@]
+ *
+ * MyOS: profiles of the Windows Color System cannot be converted; the caller goes on with its standard colours.
+ */
+HPROFILE WINAPI WcsCreateIccProfile( HPROFILE profile, DWORD options )
+{
+    FIXME( "%p, %#lx: not supported\n", profile, options );
+    SetLastError( ERROR_NOT_SUPPORTED );
+    return NULL;
+}
+
+/******************************************************************************
  * WcsOpenColorProfileW               [MSCMS.@]
  */
 HPROFILE WINAPI WcsOpenColorProfileW( PROFILE *cdm, PROFILE *camp, PROFILE *gmmp, DWORD access, DWORD sharing,
