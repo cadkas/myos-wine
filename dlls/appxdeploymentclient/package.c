@@ -28,6 +28,8 @@ struct package_manager
     IPackageManager2 IPackageManager2_iface;
 #ifdef _WIN64
     struct { const void *lpVtbl; } IPackageManager6_iface;   /* MyOS, see package_manager6_vtbl */
+    /* MyOS: IPackageManager3, 4, 5, 7 and 8, see package_manager_more_vtbl */
+    struct package_manager_more { const void *lpVtbl; IPackageManager *owner; } more[5];
 #endif
     LONG ref;
 };
@@ -72,6 +74,28 @@ static HRESULT WINAPI package_manager_QueryInterface( IPackageManager *iface, RE
     }
 
 #ifdef _WIN64
+    {
+        /* MyOS: the later versions of the interface.  A program built for Windows 10 asks for the
+         * one it needs and calls through the result without a check (Dropbox's client read a
+         * NULL interface pointer for IPackageManager3 and died at its start).  They are not in
+         * Wine's IDL; every method answers E_NOTIMPL, which callers turn into the error they
+         * handle (see IPackageManager6 above). */
+        static const GUID more_iids[5] =
+        {
+            { 0xdaad9948, 0x36f1, 0x41a7, { 0x91, 0x88, 0xbc, 0x26, 0x3e, 0x0d, 0xcb, 0x72 } },   /* IPackageManager3 */
+            { 0x3c719963, 0xbab6, 0x46bf, { 0x8f, 0xf7, 0xda, 0x47, 0x19, 0x23, 0x0a, 0xe6 } },   /* IPackageManager4 */
+            { 0x711f3117, 0x1afd, 0x4313, { 0x97, 0x8c, 0x9b, 0xb6, 0xe1, 0xb8, 0x64, 0xa7 } },   /* IPackageManager5 */
+            { 0xf28654f4, 0x2ba7, 0x4b80, { 0x88, 0xd6, 0xbe, 0x15, 0xf9, 0xa2, 0x3f, 0xba } },   /* IPackageManager7 */
+            { 0xb8575330, 0x1298, 0x4ee2, { 0x80, 0xee, 0x7f, 0x65, 0x9c, 0x5d, 0x27, 0x82 } },   /* IPackageManager8 */
+        };
+        for (int i = 0; i < 5; i++)
+        {
+            if (!IsEqualGUID( iid, &more_iids[i] )) continue;
+            *out = &impl->more[i];
+            IInspectable_AddRef( (IInspectable *)&impl->IPackageManager_iface );
+            return S_OK;
+        }
+    }
     if (IsEqualGUID( iid, &IID_myos_IPackageManager6 ))
     {
         *out = &impl->IPackageManager6_iface;
@@ -398,6 +422,61 @@ static HRESULT WINAPI package_manager6_not_implemented( void *iface )
     return E_NOTIMPL;
 }
 
+static HRESULT WINAPI package_manager_more_QueryInterface( void *iface, REFIID iid, void **out )
+{
+    return IPackageManager_QueryInterface( ((struct package_manager_more *)iface)->owner, iid, out );
+}
+
+static ULONG WINAPI package_manager_more_AddRef( void *iface )
+{
+    return IPackageManager_AddRef( ((struct package_manager_more *)iface)->owner );
+}
+
+static ULONG WINAPI package_manager_more_Release( void *iface )
+{
+    return IPackageManager_Release( ((struct package_manager_more *)iface)->owner );
+}
+
+static HRESULT WINAPI package_manager_more_GetIids( void *iface, ULONG *count, IID **iids )
+{
+    return IPackageManager_GetIids( ((struct package_manager_more *)iface)->owner, count, iids );
+}
+
+static HRESULT WINAPI package_manager_more_GetRuntimeClassName( void *iface, HSTRING *name )
+{
+    return IPackageManager_GetRuntimeClassName( ((struct package_manager_more *)iface)->owner, name );
+}
+
+static HRESULT WINAPI package_manager_more_GetTrustLevel( void *iface, TrustLevel *level )
+{
+    return IPackageManager_GetTrustLevel( ((struct package_manager_more *)iface)->owner, level );
+}
+
+static HRESULT WINAPI package_manager_more_not_implemented( void *iface )
+{
+    FIXME( "iface %p: a method of IPackageManager3 / 4 / 5 / 7 / 8, stub!\n", iface );
+    return E_NOTIMPL;
+}
+
+/* IInspectable, then room for the longest of them (IPackageManager3 has 16 methods) */
+static const void *const package_manager_more_vtbl[] =
+{
+    package_manager_more_QueryInterface,
+    package_manager_more_AddRef,
+    package_manager_more_Release,
+    package_manager_more_GetIids,
+    package_manager_more_GetRuntimeClassName,
+    package_manager_more_GetTrustLevel,
+    package_manager_more_not_implemented, package_manager_more_not_implemented, package_manager_more_not_implemented,
+    package_manager_more_not_implemented, package_manager_more_not_implemented, package_manager_more_not_implemented,
+    package_manager_more_not_implemented, package_manager_more_not_implemented, package_manager_more_not_implemented,
+    package_manager_more_not_implemented, package_manager_more_not_implemented, package_manager_more_not_implemented,
+    package_manager_more_not_implemented, package_manager_more_not_implemented, package_manager_more_not_implemented,
+    package_manager_more_not_implemented, package_manager_more_not_implemented, package_manager_more_not_implemented,
+    package_manager_more_not_implemented, package_manager_more_not_implemented, package_manager_more_not_implemented,
+    package_manager_more_not_implemented, package_manager_more_not_implemented, package_manager_more_not_implemented,
+};
+
 static const void *const package_manager6_vtbl[] =
 {
     package_manager6_QueryInterface,
@@ -498,6 +577,11 @@ static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInsp
     impl->IPackageManager2_iface.lpVtbl = &package_manager2_vtbl;
 #ifdef _WIN64
     impl->IPackageManager6_iface.lpVtbl = package_manager6_vtbl;
+    for (int i = 0; i < 5; i++)
+    {
+        impl->more[i].lpVtbl = package_manager_more_vtbl;
+        impl->more[i].owner = &impl->IPackageManager_iface;
+    }
 #endif
     impl->ref = 1;
 
