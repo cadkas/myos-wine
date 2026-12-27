@@ -757,6 +757,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationThread( UINT *args )
     case ThreadTimes:  /* KERNEL_USER_TIMES */
     case ThreadEnableAlignmentFaultFixup:  /* set only */
     case ThreadAmILastThread:  /* ULONG */
+    case ThreadCycleTime:  /* THREAD_CYCLE_TIME_INFORMATION (MyOS, 0160) */
     case ThreadIsIoPending:  /* ULONG */
     case ThreadIsTerminated: /* ULONG */
     case ThreadHideFromDebugger:  /* BOOLEAN */
