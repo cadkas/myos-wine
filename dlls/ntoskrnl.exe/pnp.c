@@ -719,6 +719,8 @@ NTSTATUS WINAPI IoGetDevicePropertyData( DEVICE_OBJECT *device, const DEVPROPKEY
     return STATUS_SUCCESS;
 }
 
+extern BOOL myos_device_bus_address( DEVICE_OBJECT *device, ULONG *bus, ULONG *address );   /* MyOS (0098), myos_hw.c */
+
 /***********************************************************************
  *           IoGetDeviceProperty   (NTOSKRNL.EXE.@)
  */
@@ -825,11 +827,16 @@ NTSTATUS WINAPI IoGetDeviceProperty( DEVICE_OBJECT *device, DEVICE_REGISTRY_PROP
             sp_property = SPDRP_LEGACYBUSTYPE;
             break;
         case DevicePropertyBusNumber:
-            sp_property = SPDRP_BUSNUMBER;
-            break;
         case DevicePropertyAddress:
-            sp_property = SPDRP_ADDRESS;
-            break;
+        {
+            /* MyOS (0098): from the bus driver, as Windows' PnP manager does */
+            ULONG bus, address;
+            *needed = sizeof(ULONG);
+            if (!myos_device_bus_address( device, &bus, &address )) return STATUS_NOT_FOUND;
+            if (length < sizeof(ULONG)) return STATUS_BUFFER_TOO_SMALL;
+            *(ULONG *)buffer = property == DevicePropertyBusNumber ? bus : address;
+            return STATUS_SUCCESS;
+        }
         case DevicePropertyUINumber:
             sp_property = SPDRP_UI_NUMBER;
             break;

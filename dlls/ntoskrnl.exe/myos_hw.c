@@ -539,6 +539,18 @@ static BOOL pdo_location( DEVICE_OBJECT *pdo, struct drv_req *r )
     return TRUE;
 }
 
+/* MyOS (0098): bus number and address (device << 16 | function) of a PCI device for
+ * IoGetDeviceProperty, asked from the bus driver like pdo_location */
+BOOL myos_device_bus_address( DEVICE_OBJECT *device, ULONG *bus, ULONG *address )
+{
+    struct drv_req r;
+    memset( &r, 0, sizeof(r) );
+    if (!pdo_location( device, &r )) return FALSE;
+    if (bus) *bus = r.bus;
+    if (address) *address = (r.dev << 16) | r.fn;
+    return TRUE;
+}
+
 typedef BOOLEAN (WINAPI *message_routine)( void *interrupt, void *context, ULONG message );
 
 struct interrupt_ex
