@@ -301,6 +301,11 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDevice(IDXGISwapChain4 *ifac
 
 /* IDXGISwapChain1 methods */
 
+/* MyOS: private data of a swap chain made by CreateSwapChainForComposition - the window DirectComposition
+ * shows it in (set by dcomp.dll when the swap chain becomes the content of a target's visual) */
+static const GUID WINE_DXGI_COMPOSITION_TARGET_WINDOW =
+        {0xa1c6e2f0, 0x5d3b, 0x4f6e, {0x9a, 0x27, 0x4d, 0x59, 0x4f, 0x53, 0x00, 0x01}};
+
 static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
         unsigned int sync_interval, unsigned int flags)
 {
@@ -323,8 +328,21 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
         return S_OK;
     }
 
-    if (SUCCEEDED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, NULL, sync_interval, 0)))
-        InterlockedIncrement(&swapchain->present_count);
+    {
+        /* MyOS: a composition swap chain is shown in the window of its composition target */
+        struct wined3d_private_data *data;
+        HWND target = NULL;
+
+        wined3d_mutex_lock();
+        if ((data = wined3d_private_store_get_private_data(&swapchain->private_store, &WINE_DXGI_COMPOSITION_TARGET_WINDOW))
+                && data->size == sizeof(target))
+            memcpy(&target, data->content.data, sizeof(target));
+        wined3d_mutex_unlock();
+        if (target && !IsWindow(target)) target = NULL;
+
+        if (SUCCEEDED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, target, sync_interval, 0)))
+            InterlockedIncrement(&swapchain->present_count);
+    }
     return hr;
 }
 

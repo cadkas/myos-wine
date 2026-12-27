@@ -378,13 +378,52 @@ static void STDMETHODCALLTYPE dxgi_factory_UnregisterOcclusionStatus(IWineDXGIFa
     FIXME("iface %p, cookie %#lx stub!\n", iface, cookie);
 }
 
+/* MyOS: a swap chain for DirectComposition.  It has no window of its own on Windows; here it is an
+ * ordinary swap chain on a hidden window, and its presents go to the window of the composition
+ * target it is the content of (dcomp.dll names that window in the swap chain's private data,
+ * d3d11_swapchain_present passes it on as the destination window).  Enough for a program that shows
+ * one swap chain in one window - Chromium's software compositor (WebView2 presents every frame
+ * this way); no visual tree, transforms or effects.  The hidden window stays until the process
+ * ends. */
+static LRESULT CALLBACK dxgi_composition_window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
 static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWineDXGIFactory *iface,
         IUnknown *device, const DXGI_SWAP_CHAIN_DESC1 *desc, IDXGIOutput *output, IDXGISwapChain1 **swapchain)
 {
-    FIXME("iface %p, device %p, desc %p, output %p, swapchain %p stub!\n",
+    static const WCHAR class_name[] = L"WineDXGICompositionSwapChain";
+    DXGI_SWAP_CHAIN_DESC1 hwnd_desc;
+    WNDCLASSW wc = {0};
+    HWND window;
+    HRESULT hr;
+
+    TRACE("iface %p, device %p, desc %p, output %p, swapchain %p.\n",
             iface, device, desc, output, swapchain);
 
-    return E_NOTIMPL;
+    if (!device || !desc || !swapchain || !desc->Width || !desc->Height)
+        return DXGI_ERROR_INVALID_CALL;
+
+    wc.lpfnWndProc = dxgi_composition_window_proc;
+    wc.lpszClassName = class_name;
+    RegisterClassW(&wc);        /* fails harmlessly once registered */
+    if (!(window = CreateWindowExW(0, class_name, NULL, WS_POPUP, 0, 0, desc->Width, desc->Height,
+            NULL, NULL, NULL, NULL)))
+    {
+        ERR("Failed to create the hidden window, error %lu.\n", GetLastError());
+        return E_FAIL;
+    }
+
+    hwnd_desc = *desc;
+    if (hwnd_desc.AlphaMode == DXGI_ALPHA_MODE_PREMULTIPLIED || hwnd_desc.AlphaMode == DXGI_ALPHA_MODE_STRAIGHT)
+        hwnd_desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;      /* a window swap chain takes no alpha mode */
+    if (FAILED(hr = IWineDXGIFactory_CreateSwapChainForHwnd(iface, device, window, &hwnd_desc, NULL, output, swapchain)))
+    {
+        WARN("Failed to create the swap chain, hr %#lx.\n", hr);
+        DestroyWindow(window);
+    }
+    return hr;
 }
 
 static UINT STDMETHODCALLTYPE dxgi_factory_GetCreationFlags(IWineDXGIFactory *iface)
