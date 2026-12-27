@@ -6,7 +6,6 @@ EXTRAINCL = $(ZLIB_PE_CFLAGS)
 DELAYIMPORTS = oleaut32 crypt32 secur32 iphlpapi dhcpcsvc
 
 VER_FILEDESCRIPTION_STR = "Wine HTTP Library"
-VER_PRODUCTVERSION      = 5,1,2600,2180
 
 SOURCES = \
 	cookie.c \

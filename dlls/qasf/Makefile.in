@@ -1,7 +1,7 @@
 MODULE    = qasf.dll
 IMPORTS   = strmbase dmoguids strmiids uuid ole32 oleaut32 wmvcore msvcrt
 
-VER_PRODUCTVERSION = 9,0,0,4503
+VER_PRODUCTVERSION = 12,0,26100,9711
 
 SOURCES = \
 	asfreader.c \

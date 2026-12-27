@@ -3,7 +3,6 @@ IMPORTS   = dmoguids strmiids uuid ole32 oleaut32 avicap32 winmm user32 advapi32
 DELAYIMPORTS = msvfw32
 
 VER_FILEDESCRIPTION_STR = "Wine Device Enumerator Library"
-VER_PRODUCTVERSION      = 6,5,1,902
 
 SOURCES = \
 	createdevenum.c \

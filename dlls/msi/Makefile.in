@@ -4,7 +4,7 @@ IMPORTS   = uuid urlmon wininet comctl32 shell32 shlwapi cabinet oleaut32 ole32 
 
 EXTRAIDLFLAGS = --prefix-server=s_
 
-VER_PRODUCTVERSION = 4,5,6001,22308
+VER_PRODUCTVERSION = 5,0,26100,9711
 
 SOURCES = \
 	action.c \

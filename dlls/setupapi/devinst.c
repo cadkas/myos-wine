@@ -1769,7 +1769,7 @@ BOOL WINAPI SetupDiGetActualModelsSectionW(PINFCONTEXT context, PSP_ALTPLATFORM_
         /* In V2/V3 SP_ALTPLATFORM_INFO, Windows build may be left 0; keep OsVersionInfo.dwBuildNumber */
     }
     if (!tgt_maj) { tgt_maj = 10; tgt_min = 0; }
-    if (!tgt_bld) tgt_bld = 19045;
+    if (!tgt_bld) tgt_bld = 26200;
 
     fcnt = SetupGetFieldCount(context);
     for (j = 2; j <= fcnt && SetupGetStringFieldW(context, j, deco, ARRAY_SIZE(deco), NULL); ++j)

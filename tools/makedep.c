@@ -1933,7 +1933,15 @@ static void add_generated_version_resource( struct makefile *make )
     if (!common_ver) return;
 
     for (i = 0; i < ARRAY_SIZE(version_vars); i++) if (get_make_variable( make, version_vars[i] )) break;
-    if (i == ARRAY_SIZE(version_vars)) return;
+    if (i == ARRAY_SIZE(version_vars))
+    {
+        /* MyOS (0190): every file of Windows has a version, and so has every one of ours - but for the api sets and the libraries of Visual C++, whose
+         * setup looks at the version to see whether its own files are newer */
+        static const char * const none[] = { "api-ms-", "ext-ms-", "msvc", "vcruntime", "vcomp", "vccorlib", "concrt", "atl", "mfc" };
+
+        for (i = 0; i < ARRAY_SIZE(none); i++) if (!strncmp( make->module, none[i], strlen( none[i] ))) return;
+        if (strendswith( make->module, ".tlb" ) || strendswith( make->module, "16" ) || strendswith( make->module, ".vxd" )) return;
+    }
 
     file = add_generated_source( make, "version.ver", NULL, 0 );
     file->filename = common_ver->filename;
