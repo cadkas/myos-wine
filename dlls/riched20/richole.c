@@ -3674,11 +3674,56 @@ static HRESULT WINAPI TextPara_SetStyle(ITextPara *iface, LONG value)
     return E_NOTIMPL;
 }
 
+/* MyOS: implemented.  The alignment of the paragraphs the range touches, tomUndefined when they
+ * differ.  The stub returned E_NOTIMPL and left *value alone; a program that compares the
+ * alignment of two ranges without looking at the result compared two uninitialized values
+ * (Acrobat Reader splits a range in halves until its properties are uniform - with the stub it
+ * never was, and opening any PDF ended in a stack overflow). */
 static HRESULT WINAPI TextPara_GetAlignment(ITextPara *iface, LONG *value)
 {
     ITextParaImpl *This = impl_from_ITextPara(iface);
-    FIXME("(%p)->(%p)\n", This, value);
-    return E_NOTIMPL;
+    const struct text_services *services;
+    ME_Paragraph *para, *last;
+    ME_Cursor from, to;
+    LONG start, end, align = tomUndefined;
+    BOOL first = TRUE;
+
+    TRACE("(%p)->(%p)\n", This, value);
+
+    if (!value)
+        return E_INVALIDARG;
+    *value = tomUndefined;
+    if (!This->range || !(services = get_range_reole(This->range)))
+        return CO_E_RELEASED;
+
+    ITextRange_GetStart(This->range, &start);
+    ITextRange_GetEnd(This->range, &end);
+    cursor_from_char_ofs(services->editor, start, &from);
+    cursor_from_char_ofs(services->editor, end, &to);
+    last = to.para;
+    for (para = from.para; para; para = para_next(para))
+    {
+        LONG cur;
+
+        switch (para->fmt.wAlignment)
+        {
+        case PFA_RIGHT:   cur = tomAlignRight; break;
+        case PFA_CENTER:  cur = tomAlignCenter; break;
+        case PFA_JUSTIFY: cur = tomAlignJustify; break;
+        default:          cur = tomAlignLeft; break;
+        }
+        if (first)
+        {
+            align = cur;
+            first = FALSE;
+        }
+        else if (cur != align)
+            return S_OK;                 /* mixed: tomUndefined */
+        if (para == last)
+            break;
+    }
+    *value = align;
+    return S_OK;
 }
 
 static HRESULT WINAPI TextPara_SetAlignment(ITextPara *iface, LONG value)
