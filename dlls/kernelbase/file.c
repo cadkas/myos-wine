@@ -3878,8 +3878,10 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetFileInformationByHandle( HANDLE file, FILE_INFO
 
     switch (class)
     {
+    case FileAllocationInfo:       /* MyOS: room for the file */
+        status = NtSetInformationFile( file, &io, info, size, FileAllocationInformation );
+        break;
     case FileNameInfo:
-    case FileAllocationInfo:
     case FileStreamInfo:
     case FileIdBothDirectoryInfo:
     case FileIdBothDirectoryRestartInfo:
