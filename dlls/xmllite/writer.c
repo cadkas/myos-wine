@@ -1094,8 +1094,12 @@ static HRESULT WINAPI xmlwriter_WriteAttributeString(IXmlWriter *iface, LPCWSTR 
         if (prefix_len && !is_empty_string(uri))
             return WR_E_XMLNSPREFIXDECLARATION;
 
-        /* Look for exact match defined in current element, and write it out. */
-        if (!(ns = writer_find_ns_current(writer, prefix, value)))
+        /* Look for exact match defined in current element, and write it out.
+         * The declared prefix is the local name ("xmlns:s" declares "s"): looking
+         * the attribute's own prefix ("xmlns") up never found the declaration the
+         * element start had made, and the namespace was written twice
+         * (<s:Envelope xmlns:s="u" xmlns:s="u">, not well-formed). */
+        if (!(ns = writer_find_ns_current(writer, is_xmlns_prefix ? local : prefix, value)))
             ns = writer_push_ns(writer, local, local_len, value);
         ns->emitted = TRUE;
 
