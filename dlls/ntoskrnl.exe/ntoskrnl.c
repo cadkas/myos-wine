@@ -3688,9 +3688,14 @@ MM_SYSTEMSIZE WINAPI MmQuerySystemSize(void)
  */
 void WINAPI KeInitializeDpc(KDPC *dpc, PKDEFERRED_ROUTINE deferred_routine, void *deferred_context)
 {
-    FIXME("dpc %p, deferred_routine %p, deferred_context %p semi-stub.\n",
-            dpc, deferred_routine, deferred_context);
+    TRACE("dpc %p, deferred_routine %p, deferred_context %p\n", dpc, deferred_routine, deferred_context);
 
+    /* MyOS (0140): the whole object is set, as on Windows.  DpcData says "queued" (KeInsertQueueDpc); drivers
+     * initialize DPCs in memory that was never cleared, and a leftover value there meant that the DPC was
+     * taken for queued for ever and never ran (Nvidia's StartDevice waited for its interrupt's DPC). */
+    memset( dpc, 0, sizeof(*dpc) );
+    dpc->Type = 19;        /* DpcObject */
+    dpc->Importance = 1;   /* MediumImportance */
     dpc->DeferredRoutine = deferred_routine;
     dpc->DeferredContext = deferred_context;
 }
