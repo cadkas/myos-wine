@@ -1339,6 +1339,22 @@ void WINAPI IoQueueWorkItem( PIO_WORKITEM work_item, PIO_WORKITEM_ROUTINE worker
     TrySubmitThreadpoolCallback( run_work_item_worker, work_item, NULL );
 }
 
+/* MyOS (0095): work items in memory the driver allocates itself */
+ULONG WINAPI IoSizeofWorkItem(void)
+{
+    return sizeof(struct _IO_WORKITEM);
+}
+
+void WINAPI IoInitializeWorkItem( void *io_object, PIO_WORKITEM work_item )
+{
+    memset( work_item, 0, sizeof(*work_item) );
+    work_item->device = io_object;
+}
+
+void WINAPI IoUninitializeWorkItem( PIO_WORKITEM work_item )
+{
+}
+
 /***********************************************************************
  *           IoGetAttachedDevice   (NTOSKRNL.EXE.@)
  */
@@ -1366,9 +1382,11 @@ PDEVICE_OBJECT WINAPI IoAttachDeviceToDeviceStack( DEVICE_OBJECT *source,
                                                    DEVICE_OBJECT *target )
 {
     TRACE( "%p, %p\n", source, target );
+    extern void myos_note_attach( DEVICE_OBJECT *upper, DEVICE_OBJECT *lower );
     target = IoGetAttachedDevice( target );
     target->AttachedDevice = source;
     source->StackSize = target->StackSize + 1;
+    myos_note_attach( source, target );          /* MyOS (0095): IoGetLowerDeviceObject */
     return target;
 }
 
@@ -4893,6 +4911,7 @@ BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, LPVOID reserved )
 #endif
         KeQueryTickCount( &count );  /* initialize the global KeTickCount */
         NtBuildNumber = NtCurrentTeb()->Peb->OSBuildNumber;
+        { extern void myos_kmd_init(void); myos_kmd_init(); }   /* MyOS (0095): KeNumberProcessors */
         ntoskrnl_heap = HeapCreate( HEAP_CREATE_ENABLE_EXECUTE, 0, 0 );
         dpc_call_tls_index = TlsAlloc();
         LdrRegisterDllNotification( 0, ldr_notify_callback, NULL, &ldr_notify_cookie );

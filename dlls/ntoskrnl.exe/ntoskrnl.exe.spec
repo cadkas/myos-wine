@@ -2,22 +2,22 @@
 @ stdcall EtwUnregister(int64)
 @ stdcall -arch=!i386 ExAcquireFastMutex(ptr)
 @ stdcall -fastcall ExAcquireFastMutexUnsafe(ptr)
-@ stub ExAcquireRundownProtection
+@ stdcall ExAcquireRundownProtection(ptr)
 @ stub ExAcquireRundownProtectionEx
-@ stub ExInitializeRundownProtection
+@ stdcall ExInitializeRundownProtection(ptr)
 @ stub ExInterlockedAddLargeStatistic
 @ stub ExInterlockedCompareExchange64
 @ stdcall -fastcall -arch=i386 ExInterlockedFlushSList(ptr) NTOSKRNL_ExInterlockedFlushSList
 @ stdcall -fastcall -arch=i386 ExInterlockedPopEntrySList(ptr ptr) NTOSKRNL_ExInterlockedPopEntrySList
 @ stdcall -fastcall -arch=i386 ExInterlockedPushEntrySList (ptr ptr ptr) NTOSKRNL_ExInterlockedPushEntrySList
-@ stub ExReInitializeRundownProtection
+@ stdcall ExReInitializeRundownProtection(ptr)
 @ stdcall -arch=!i386 ExReleaseFastMutex(ptr)
 @ stdcall -fastcall ExReleaseFastMutexUnsafe(ptr)
 @ stdcall -fastcall ExReleaseResourceLite(ptr)
-@ stub ExReleaseRundownProtection
+@ stdcall ExReleaseRundownProtection(ptr)
 @ stub ExReleaseRundownProtectionEx
-@ stub ExRundownCompleted
-@ stub ExWaitForRundownProtectionRelease
+@ stdcall ExRundownCompleted(ptr)
+@ stdcall ExWaitForRundownProtectionRelease(ptr)
 @ stub ExfAcquirePushLockExclusive
 @ stub ExfAcquirePushLockShared
 @ stub ExfInterlockedAddUlong
@@ -173,7 +173,7 @@
 @ stub ExInterlockedExchangeUlong
 @ stub ExInterlockedExtendZone
 @ stub ExInterlockedIncrementLong
-@ stub ExInterlockedInsertHeadList
+@ stdcall ExInterlockedInsertHeadList(ptr ptr ptr)
 @ stdcall ExInterlockedInsertTailList(ptr ptr ptr)
 @ stub ExInterlockedPopEntryList
 @ stub ExInterlockedPushEntryList
@@ -227,7 +227,8 @@
 @ stub FsRtlDeleteTunnelCache
 @ stub FsRtlDeregisterUncProvider
 @ stub FsRtlDissectDbcs
-@ stub FsRtlDissectName
+@ stub -arch=i386 FsRtlDissectName
+@ stdcall -arch=win64 FsRtlDissectName(ptr ptr ptr)
 @ stub FsRtlDoesDbcsContainWildCards
 @ stub FsRtlDoesNameContainWildCards
 @ stub FsRtlFastCheckLockForRead
@@ -342,7 +343,7 @@
 @ stdcall IoAttachDevice(ptr ptr ptr)
 @ stub IoAttachDeviceByPointer
 @ stdcall IoAttachDeviceToDeviceStack(ptr ptr)
-@ stub IoAttachDeviceToDeviceStackSafe
+@ stdcall IoAttachDeviceToDeviceStackSafe(ptr ptr ptr)
 @ stdcall IoBuildAsynchronousFsdRequest(long ptr ptr long ptr ptr)
 @ stdcall IoBuildDeviceIoControlRequest(long ptr ptr long ptr long long ptr ptr)
 @ stdcall IoBuildPartialMdl(ptr ptr ptr long) myos_IoBuildPartialMdl
@@ -391,7 +392,7 @@
 @ stdcall IoDisconnectInterruptEx(ptr)
 @ extern IoDriverObjectType
 @ stub IoEnqueueIrp
-@ stub IoEnumerateDeviceObjectList
+@ stdcall IoEnumerateDeviceObjectList(ptr ptr long ptr)
 @ stub IoFastQueryNetworkAttributes
 @ extern IoFileObjectType
 @ stub IoForwardAndCatchIrp
@@ -420,7 +421,7 @@
 @ stdcall IoGetDriverObjectExtension(ptr ptr)
 @ stub IoGetFileObjectGenericMapping
 @ stub IoGetInitialStack
-@ stub IoGetLowerDeviceObject
+@ stdcall IoGetLowerDeviceObject(ptr)
 @ stdcall IoGetRelatedDeviceObject(ptr)
 @ stdcall IoGetRequestorProcess(ptr)
 @ stub IoGetRequestorProcessId
@@ -508,13 +509,13 @@
 @ stub IoValidateDeviceIoControlAccess
 @ stub IoVerifyPartitionTable
 @ stub IoVerifyVolume
-@ stub IoVolumeDeviceToDosName
+@ stdcall IoVolumeDeviceToDosName(ptr ptr)
 @ stub IoWMIAllocateInstanceIds
 @ stub IoWMIDeviceObjectToInstanceName
 @ stub IoWMIExecuteMethod
 @ stub IoWMIHandleToInstanceName
 @ stdcall IoWMIOpenBlock(ptr long ptr)
-@ stub IoWMIQueryAllData
+@ stdcall IoWMIQueryAllData(ptr ptr ptr)
 @ stub IoWMIQueryAllDataMultiple
 @ stub IoWMIQuerySingleInstance
 @ stub IoWMIQuerySingleInstanceMultiple
@@ -524,7 +525,7 @@
 @ stub IoWMISetSingleItem
 @ stub IoWMISuggestInstanceName
 @ stub IoWMIWriteEvent
-@ stub IoWriteErrorLogEntry
+@ stdcall IoWriteErrorLogEntry(ptr)
 @ stub IoWriteOperationCount
 @ stub IoWritePartitionTableEx
 @ stub IoWriteTransferCount
@@ -610,7 +611,7 @@
 @ stdcall KeLeaveCriticalRegion()
 @ stub KeLoaderBlock
 @ stdcall -arch=x86_64 KeLowerIrql(long)
-@ stub KeNumberProcessors
+@ extern KeNumberProcessors
 @ stub KeProfileInterrupt
 @ stub KeProfileInterruptWithSource
 @ stdcall KePulseEvent(ptr long long) myos_KePulseEvent
@@ -745,7 +746,7 @@
 @ stub MmIsRecursiveIoFault
 @ stdcall MmIsThisAnNtAsSystem()
 @ stub MmIsVerifierEnabled
-@ stub MmLockPagableDataSection
+@ stdcall MmLockPagableDataSection(ptr)
 @ stub MmLockPagableImageSection
 @ stdcall MmLockPagableSectionByHandle(ptr)
 @ stdcall MmMapIoSpace(int64 long long)
@@ -932,13 +933,13 @@
 @ stub PsGetJobLock
 @ stub PsGetJobSessionId
 @ stub PsGetJobUIRestrictionsClass
-@ stub PsGetProcessCreateTimeQuadPart
+@ stdcall PsGetProcessCreateTimeQuadPart(ptr)
 @ stub PsGetProcessDebugPort
 @ stub PsGetProcessExitProcessCalled
 @ stub PsGetProcessExitStatus
 @ stub PsGetProcessExitTime
 @ stdcall PsGetProcessId(ptr)
-@ stub PsGetProcessImageFileName
+@ stdcall PsGetProcessImageFileName(ptr)
 @ stdcall PsGetProcessInheritedFromUniqueProcessId(ptr)
 @ stub PsGetProcessJob
 @ stub PsGetProcessPeb
@@ -1355,7 +1356,7 @@
 @ stub SeAuditingHardLinkEvents
 @ stub SeAuditingHardLinkEventsWithContext
 @ stub SeCaptureSecurityDescriptor
-@ stub SeCaptureSubjectContext
+@ stdcall SeCaptureSubjectContext(ptr)
 @ stub SeCloseObjectAuditAlarm
 @ stub SeCreateAccessState
 @ stub SeCreateClientSecurity
@@ -1369,7 +1370,7 @@
 @ stub SeImpersonateClient
 @ stub SeImpersonateClientEx
 @ stdcall SeLocateProcessImageName(ptr ptr)
-@ stub SeLockSubjectContext
+@ stdcall SeLockSubjectContext(ptr)
 @ stub SeMarkLogonSessionForTerminationNotification
 @ stub SeOpenObjectAuditAlarm
 @ stub SeOpenObjectForDeleteAuditAlarm
@@ -1382,7 +1383,7 @@
 @ stub SeQuerySessionIdToken
 @ stub SeRegisterLogonSessionTerminatedRoutine
 @ stub SeReleaseSecurityDescriptor
-@ stub SeReleaseSubjectContext
+@ stdcall SeReleaseSubjectContext(ptr)
 @ stub SeSetAccessStateGenericMapping
 @ stub SeSetSecurityDescriptorInfo
 @ stub SeSetSecurityDescriptorInfoEx
@@ -1394,7 +1395,7 @@
 @ stub SeTokenIsWriteRestricted
 @ extern SeTokenObjectType
 @ stub SeTokenType
-@ stub SeUnlockSubjectContext
+@ stdcall SeUnlockSubjectContext(ptr)
 @ stub SeUnregisterLogonSessionTerminatedRoutine
 @ stub SeValidSecurityDescriptor
 @ stdcall -ret64 VerSetConditionMask(int64 long long)
@@ -1749,3 +1750,20 @@
 # MyOS (0079): per-thread IRQL
 @ stdcall -arch=x86_64 MyosHwRaiseIrql(long)
 @ stdcall -arch=x86_64 MyosHwLowerIrql(long)
+# MyOS (0095): kernel-mode API of AMD's display miniport
+@ stdcall ExAcquirePushLockExclusiveEx(ptr long)
+@ stdcall ExAcquirePushLockSharedEx(ptr long)
+@ stdcall ExInitializePushLock(ptr)
+@ stdcall ExReleasePushLockExclusiveEx(ptr long)
+@ stdcall ExReleasePushLockSharedEx(ptr long)
+@ stdcall IoGetDeviceDirectory(ptr long long ptr ptr)
+@ stdcall IoGetDriverDirectory(ptr long long ptr)
+@ stdcall IoInitializeWorkItem(ptr ptr)
+@ stdcall IoOpenDriverRegistryKey(ptr long long long ptr)
+@ stdcall IoSizeofWorkItem()
+@ stdcall IoUninitializeWorkItem(ptr)
+@ stdcall IoUnregisterPlugPlayNotificationEx(ptr)
+@ stdcall KeQuerySystemTimePrecise(ptr)
+@ stdcall KeTryToAcquireSpinLockAtDpcLevel(ptr)
+@ stdcall MmAllocateMdlForIoSpace(ptr long ptr)
+@ stdcall ObDereferenceObjectDeferDelete(ptr)
