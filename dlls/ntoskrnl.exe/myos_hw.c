@@ -1447,8 +1447,38 @@ NTSTATUS WINAPI myos_IoOpenDeviceInterfaceRegistryKey( UNICODE_STRING *link, ACC
 
 /* tokens: the driver host runs as an administrator */
 static ULONG_PTR dummy_token[16];
-void * WINAPI myos_PsReferencePrimaryToken( void *process ) { return dummy_token; }
-void WINAPI myos_PsDereferencePrimaryToken( void *token ) { }
+/* MyOS (0116): the host's primary token as a kernel object (drivers open it with ObOpenObjectByPointer and
+ * query it; see wine/patches/README.md) */
+extern NTSTATUS kernel_object_from_handle( HANDLE handle, POBJECT_TYPE type, void **ret );
+extern void ObReferenceObject( void *obj );
+extern POBJECT_TYPE SeTokenObjectType;
+static void *myos_token_obj;
+void * WINAPI myos_PsReferencePrimaryToken( void *process )
+{
+    void *obj = myos_token_obj;
+    if (!obj)
+    {
+        HANDLE h;
+        if (NtOpenProcessToken( NtCurrentProcess(), TOKEN_ALL_ACCESS, &h )) return dummy_token;
+        if (kernel_object_from_handle( h, SeTokenObjectType, &obj ))
+        {
+            NtClose( h );
+            return dummy_token;
+        }
+        ObReferenceObject( obj );   /* kept for the host's life; its handle stays open */
+        if (InterlockedCompareExchangePointer( &myos_token_obj, obj, NULL ))
+        {
+            ObDereferenceObject( obj );
+            obj = myos_token_obj;
+        }
+    }
+    ObReferenceObject( obj );
+    return obj;
+}
+void WINAPI myos_PsDereferencePrimaryToken( void *token )
+{
+    if (token && token != (void *)dummy_token) ObDereferenceObject( token );
+}
 BOOLEAN WINAPI myos_SeTokenIsAdmin( void *token ) { return TRUE; }
 NTSTATUS WINAPI myos_SeQueryInformationToken( void *token, ULONG cls, void **info )
 {
