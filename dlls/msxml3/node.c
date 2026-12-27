@@ -937,10 +937,68 @@ BSTR EnsureCorrectEOL(BSTR sInput)
  * reproduce behaviour exactly.
  *
  */
+/* MyOS: the xml of an element is a document of its own in MSXML - a namespace the element (or
+ * something below it) uses and an ancestor declares is declared again where it is first used:
+ *   <appv:Extensions xmlns:appv="...">   <Plain xmlns="urn:x"/>
+ * libxml2 dumps only the declarations that sit on the dumped nodes, so the text lost them and could
+ * not be loaded again (Office's Click-to-Run merges its AppX manifests through node.xml + loadXML).
+ * The missing declarations are put on the nodes for the dump and taken off again. */
+struct tmp_ns { xmlNodePtr node; xmlNsPtr ns; };
+
+static BOOL ns_declared_below(xmlNodePtr top, xmlNodePtr node, const xmlNs *want)
+{
+    for (;; node = node->parent)
+    {
+        xmlNsPtr d;
+        for (d = node->nsDef; d; d = d->next)
+            if (xmlStrEqual(d->prefix, want->prefix))
+                return xmlStrEqual(d->href, want->href);
+        if (node == top || !node->parent) break;
+    }
+    return FALSE;
+}
+
+static void declare_ns_for_dump(xmlNodePtr top, xmlNodePtr node, const xmlNs *want,
+                                struct tmp_ns **list, int *count, int *cap)
+{
+    xmlNsPtr ns;
+    if (!want || !want->href || ns_declared_below(top, node, want)) return;
+    if (want->prefix && xmlStrEqual(want->prefix, (const xmlChar *)"xml")) return;
+    if (*count == *cap)
+    {
+        struct tmp_ns *n = realloc(*list, (*cap ? *cap * 2 : 16) * sizeof(**list));
+        if (!n) return;
+        *list = n; *cap = *cap ? *cap * 2 : 16;
+    }
+    if (!(ns = xmlNewNs(NULL, want->href, want->prefix))) return;
+    {   /* behind the declarations the node has: the element's own namespace comes first, as in MSXML */
+        xmlNsPtr *link = &node->nsDef;
+        while (*link) link = &(*link)->next;
+        *link = ns;
+    }
+    (*list)[*count].node = node;
+    (*list)[*count].ns = ns;
+    (*count)++;
+}
+
+static void declare_missing_ns(xmlNodePtr top, xmlNodePtr node, struct tmp_ns **list, int *count, int *cap)
+{
+    xmlNodePtr child;
+    xmlAttrPtr attr;
+    if (node->type != XML_ELEMENT_NODE) return;
+    declare_ns_for_dump(top, node, node->ns, list, count, cap);
+    for (attr = node->properties; attr; attr = attr->next)
+        if (attr->ns && attr->ns->prefix) declare_ns_for_dump(top, node, attr->ns, list, count, cap);
+    for (child = node->children; child; child = child->next)
+        declare_missing_ns(top, child, list, count, cap);
+}
+
 HRESULT node_get_xml(xmlnode *This, BOOL ensure_eol, BSTR *ret)
 {
     xmlBufferPtr xml_buf;
     xmlNodePtr xmldecl;
+    struct tmp_ns *tmp_ns = NULL;
+    int tmp_count = 0, tmp_cap = 0;
     int size;
 
     if(!ret)
@@ -954,7 +1012,22 @@ HRESULT node_get_xml(xmlnode *This, BOOL ensure_eol, BSTR *ret)
 
     xmldecl = xmldoc_unlink_xmldecl( This->node->doc );
 
+    if (This->node->type == XML_ELEMENT_NODE && This->node->parent &&
+        This->node->parent->type == XML_ELEMENT_NODE)
+        declare_missing_ns(This->node, This->node, &tmp_ns, &tmp_count, &tmp_cap);
+
     size = xmlNodeDump(xml_buf, This->node->doc, This->node, 0, 1);
+
+    while (tmp_count--)
+    {
+        xmlNodePtr n = tmp_ns[tmp_count].node;
+        xmlNsPtr ns = tmp_ns[tmp_count].ns, *link = &n->nsDef;
+        while (*link && *link != ns) link = &(*link)->next;
+        if (*link) *link = ns->next;
+        ns->next = NULL;
+        xmlFreeNs(ns);
+    }
+    free(tmp_ns);
     if(size > 0) {
         const xmlChar *buf_content;
         BSTR content;
