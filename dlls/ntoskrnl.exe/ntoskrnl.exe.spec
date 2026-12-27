@@ -687,7 +687,7 @@
 @ stdcall KeWaitForMultipleObjects(long ptr long long long long ptr ptr)
 @ stdcall KeWaitForMutexObject(ptr long long long ptr)
 @ stdcall KeWaitForSingleObject(ptr long long long ptr)
-@ stdcall -arch=x86_64 KfRaiseIrql(long ptr)
+@ stdcall -arch=x86_64 KfRaiseIrql(long)
 @ stub KiBugCheckData
 @ stub KiCoprocessorError
 @ stub KiDeliverApc
@@ -1746,3 +1746,6 @@
 @ stdcall KeSetCoalescableTimer(ptr int64 long long ptr) myos_KeSetCoalescableTimer
 @ stdcall PoRegisterPowerSettingCallback(ptr ptr ptr ptr ptr) myos_PoRegisterPowerSettingCallback
 @ stdcall PoUnregisterPowerSettingCallback(ptr) myos_PoUnregisterPowerSettingCallback
+# MyOS (0079): per-thread IRQL
+@ stdcall -arch=x86_64 MyosHwRaiseIrql(long)
+@ stdcall -arch=x86_64 MyosHwLowerIrql(long)

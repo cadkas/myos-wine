@@ -694,6 +694,16 @@ void FASTCALL KeReleaseInStackQueuedSpinLockFromDpcLevel( KLOCK_QUEUE_HANDLE *qu
 }
 
 #ifndef __i386__
+#ifdef __x86_64__
+/* MyOS (0079): spin locks raise the thread's IRQL to DISPATCH_LEVEL and restore it (myos_hw.c) */
+extern KIRQL *myos_irql_slot(void);
+static KIRQL irql_raise_dpc(void) { KIRQL *s = myos_irql_slot(), old = *s; if (old < 2) *s = 2; return old; }   /* DISPATCH_LEVEL */
+static void irql_restore(KIRQL irql) { *myos_irql_slot() = irql; }
+#else
+static KIRQL irql_raise_dpc(void) { return 0; }
+static void irql_restore(KIRQL irql) { }
+#endif
+
 /***********************************************************************
  *           KeReleaseSpinLock (NTOSKRNL.EXE.@)
  */
@@ -701,6 +711,7 @@ void WINAPI KeReleaseSpinLock( KSPIN_LOCK *lock, KIRQL irql )
 {
     TRACE("lock %p, irql %u.\n", lock, irql);
     KeReleaseSpinLockFromDpcLevel( lock );
+    irql_restore( irql );
 }
 
 /***********************************************************************
@@ -708,9 +719,10 @@ void WINAPI KeReleaseSpinLock( KSPIN_LOCK *lock, KIRQL irql )
  */
 KIRQL WINAPI KeAcquireSpinLockRaiseToDpc( KSPIN_LOCK *lock )
 {
+    KIRQL old = irql_raise_dpc();
     TRACE("lock %p.\n", lock);
     KeAcquireSpinLockAtDpcLevel( lock );
-    return 0;
+    return old;
 }
 
 /***********************************************************************
@@ -718,8 +730,10 @@ KIRQL WINAPI KeAcquireSpinLockRaiseToDpc( KSPIN_LOCK *lock )
  */
 void WINAPI KeAcquireInStackQueuedSpinLock( KSPIN_LOCK *lock, KLOCK_QUEUE_HANDLE *queue )
 {
+    KIRQL old = irql_raise_dpc();
     TRACE("lock %p, queue %p.\n", lock, queue);
     KeAcquireInStackQueuedSpinLockAtDpcLevel( lock, queue );
+    queue->OldIrql = old;
 }
 
 /***********************************************************************
@@ -727,8 +741,10 @@ void WINAPI KeAcquireInStackQueuedSpinLock( KSPIN_LOCK *lock, KLOCK_QUEUE_HANDLE
  */
 void WINAPI KeReleaseInStackQueuedSpinLock( KLOCK_QUEUE_HANDLE *queue )
 {
+    KIRQL old = queue->OldIrql;
     TRACE("queue %p.\n", queue);
     KeReleaseInStackQueuedSpinLockFromDpcLevel( queue );
+    irql_restore( old );
 }
 #endif
 

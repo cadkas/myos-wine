@@ -945,9 +945,45 @@ BOOLEAN WINAPI KeDeregisterBugCheckReasonCallback( struct bugcheck_reason_record
  *
  * The driver host runs every driver thread at PASSIVE_LEVEL.
  */
+/* MyOS (0079): the IRQL a driver thread is at, by thread id (a few dozen threads; slots are claimed
+ * once and kept - a reused thread id finds its slot at PASSIVE_LEVEL again because every raise is undone) */
+static struct { volatile LONG_PTR tid; KIRQL irql; } irql_tab[512];
+static KIRQL irql_spare;
+
+KIRQL *myos_irql_slot(void)
+{
+    LONG_PTR tid = (LONG_PTR)NtCurrentTeb()->ClientId.UniqueThread;
+    unsigned int h = (unsigned int)(tid >> 2), i;
+
+    for (i = 0; i < ARRAY_SIZE(irql_tab); i++)
+    {
+        unsigned int k = (h + i) % ARRAY_SIZE(irql_tab);
+        LONG_PTR cur = irql_tab[k].tid;
+        if (cur == tid) return &irql_tab[k].irql;
+        if (!cur && !InterlockedCompareExchangePointer( (void **)&irql_tab[k].tid, (void *)tid, NULL ))
+        {
+            irql_tab[k].irql = 0;
+            return &irql_tab[k].irql;
+        }
+    }
+    return &irql_spare;
+}
+
 KIRQL WINAPI myos_KeGetCurrentIrql(void)
 {
-    return 0;   /* PASSIVE_LEVEL */
+    return *myos_irql_slot();
+}
+
+KIRQL WINAPI MyosHwRaiseIrql( KIRQL irql )
+{
+    KIRQL *s = myos_irql_slot(), old = *s;
+    if (irql > old) *s = irql;
+    return old;
+}
+
+void WINAPI MyosHwLowerIrql( KIRQL irql )
+{
+    *myos_irql_slot() = irql;
 }
 #endif
 

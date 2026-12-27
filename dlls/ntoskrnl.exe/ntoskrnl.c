@@ -4773,14 +4773,21 @@ KPROCESSOR_MODE WINAPI ExGetPreviousMode(void)
 
 #ifdef __x86_64__
 
-void WINAPI KfRaiseIrql(KIRQL new, KIRQL *old)
+/* MyOS (0079): the per-thread IRQL of myos_hw.c */
+extern KIRQL *myos_irql_slot(void);
+
+/* x64 Windows: KIRQL KfRaiseIrql(KIRQL) - Wine declared a second (pointer) argument, which drivers never pass;
+ * writing the old level through it hit whatever rdx held (netkvm's lists) */
+KIRQL WINAPI KfRaiseIrql(KIRQL new)
 {
-    FIXME("new %u old %p: stub.\n", new, old);
+    KIRQL *s = myos_irql_slot(), old = *s;
+    *s = new;
+    return old;
 }
 
 void WINAPI KeLowerIrql(KIRQL new)
 {
-    FIXME("new %u: stub.\n", new);
+    *myos_irql_slot() = new;
 }
 
 #endif
