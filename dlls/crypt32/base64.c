@@ -1074,6 +1074,10 @@ BOOL WINAPI CryptStringToBinaryA(LPCSTR pszString,
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+    /* CRYPT_STRING_STRICT (Windows 8 and later) only makes the parsing stricter: decode as
+     * before.  Win32-OpenSSH decodes its inherited fd table with it and does not check the
+     * result - with the flag refused, sshd-session.exe read uninitialized memory and crashed. */
+    dwFlags &= ~CRYPT_STRING_STRICT;
     /* Only the bottom byte contains valid types */
     if (dwFlags & 0xfffffff0)
     {
@@ -1292,6 +1296,10 @@ BOOL WINAPI CryptStringToBinaryW(LPCWSTR pszString,
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+    /* CRYPT_STRING_STRICT (Windows 8 and later) only makes the parsing stricter: decode as
+     * before.  Win32-OpenSSH decodes its inherited fd table with it and does not check the
+     * result - with the flag refused, sshd-session.exe read uninitialized memory and crashed. */
+    dwFlags &= ~CRYPT_STRING_STRICT;
     /* Only the bottom byte contains valid types */
     if (dwFlags & 0xfffffff0)
     {
