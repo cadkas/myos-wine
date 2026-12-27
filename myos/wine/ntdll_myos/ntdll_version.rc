@@ -1,0 +1,31 @@
+/* the version of ntdll.dll's file (programs read it to be sure which Windows they are on) */
+#include "../../lib/myos_winver.h"
+#define VERSTR "10.0." MYOS_WIN_STR(MYOS_WIN_FILE_BUILD) "." MYOS_WIN_STR(MYOS_WIN_REVISION)
+
+1 VERSIONINFO
+FILEVERSION MYOS_WIN_MAJOR,MYOS_WIN_MINOR,MYOS_WIN_FILE_BUILD,MYOS_WIN_REVISION
+PRODUCTVERSION MYOS_WIN_MAJOR,MYOS_WIN_MINOR,MYOS_WIN_FILE_BUILD,MYOS_WIN_REVISION
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x2L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "CompanyName", "Microsoft Corporation"        /* programs look for it, as in every DLL of Wine */
+            VALUE "FileDescription", "NT layer of MyOS, after Wine"
+            VALUE "FileVersion", VERSTR
+            VALUE "InternalName", "ntdll.dll"
+            VALUE "OriginalFilename", "ntdll.dll"
+            VALUE "ProductName", "Wine"
+            VALUE "ProductVersion", VERSTR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1252
+    END
+END
