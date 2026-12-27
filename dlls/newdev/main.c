@@ -42,12 +42,35 @@ static UINT CALLBACK newdev_silent_cb(void *ctx, UINT notif, UINT_PTR p1, UINT_P
 /* MyOS (0138): the INF's CopyFiles for places outside the driver store (System32, SysWOW64: AMD's display
  * library atiadlxx.dll, without which its OpenGL driver does not start).  What is there already stays - MyOS'
  * own vulkan-1.dll, OpenCL.dll and the files of an earlier installation. */
+static BOOL is_wine_builtin_dll(const WCHAR *path)
+{
+    static const char sig[] = "Wine builtin DLL";
+    char buf[0x40 + sizeof(sig)];
+    DWORD got = 0;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    if (!ReadFile(f, buf, sizeof(buf), &got, NULL)) got = 0;
+    CloseHandle(f);
+    return got == sizeof(buf) && !memcmp(buf + 0x40, sig, sizeof(sig));
+}
+
 static UINT CALLBACK newdev_new_files_cb(void *ctx, UINT notif, UINT_PTR p1, UINT_PTR p2)
 {
     if (notif == SPFILENOTIFY_STARTCOPY)
     {
         const FILEPATHS_W *fp = (const FILEPATHS_W *)p1;
-        return GetFileAttributesW(fp->Target) != INVALID_FILE_ATTRIBUTES ? FILEOP_SKIP : FILEOP_DOIT;
+        const WCHAR *name = wcsrchr(fp->Target, '\\');
+
+        if (GetFileAttributesW(fp->Target) == INVALID_FILE_ATTRIBUTES) return FILEOP_DOIT;
+        /* the Vulkan loader: Wine's knows no Windows driver, the package's takes its place (0146) */
+        if (name && !_wcsicmp(name + 1, L"vulkan-1.dll") && is_wine_builtin_dll(fp->Target))
+        {
+            WCHAR bak[MAX_PATH];
+            swprintf(bak, ARRAY_SIZE(bak), L"%s.myos.bak", fp->Target);
+            if (MoveFileExW(fp->Target, bak, MOVEFILE_REPLACE_EXISTING)) return FILEOP_DOIT;
+        }
+        return FILEOP_SKIP;
     }
     if (notif == SPFILENOTIFY_COPYERROR || notif == SPFILENOTIFY_NEEDMEDIA) return FILEOP_SKIP;
     if (notif == SPFILENOTIFY_STARTDELETE || notif == SPFILENOTIFY_STARTRENAME) return FILEOP_SKIP;
@@ -775,18 +798,23 @@ static void uninstall_wddm_display_state(void)
     /* Remove installed display miniport .sys and restore original MyOS/Wine vulkan-1.dll if backed up */
     {
         WCHAR sysdir[MAX_PATH], dst_vk[MAX_PATH], bak_vk[MAX_PATH], sys_p[MAX_PATH];
+        unsigned int i;
         GetSystemDirectoryW(sysdir, ARRAY_SIZE(sysdir));
         if (drvfile[0] && _wcsicmp(drvfile, L"myosdxg.sys") && _wcsicmp(drvfile, L"myospci.sys"))
         {
             swprintf(sys_p, ARRAY_SIZE(sys_p), L"%s\\drivers\\%s", sysdir, drvfile);
             DeleteFileW(sys_p);
         }
-        swprintf(dst_vk, ARRAY_SIZE(dst_vk), L"%s\\vulkan-1.dll", sysdir);
-        swprintf(bak_vk, ARRAY_SIZE(bak_vk), L"%s\\vulkan-1.dll.myos.bak", sysdir);
-        if (GetFileAttributesW(bak_vk) != INVALID_FILE_ATTRIBUTES)
+        for (i = 0; i < 2; i++)     /* the 64-bit loader, then the 32-bit one */
         {
-            if (CopyFileW(bak_vk, dst_vk, FALSE))
-                DeleteFileW(bak_vk);
+            if (i && !GetSystemWow64DirectoryW(sysdir, ARRAY_SIZE(sysdir))) break;
+            swprintf(dst_vk, ARRAY_SIZE(dst_vk), L"%s\\vulkan-1.dll", sysdir);
+            swprintf(bak_vk, ARRAY_SIZE(bak_vk), L"%s\\vulkan-1.dll.myos.bak", sysdir);
+            if (GetFileAttributesW(bak_vk) != INVALID_FILE_ATTRIBUTES)
+            {
+                if (CopyFileW(bak_vk, dst_vk, FALSE))
+                    DeleteFileW(bak_vk);
+            }
         }
     }
 
