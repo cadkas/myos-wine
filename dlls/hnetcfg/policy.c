@@ -780,8 +780,42 @@ static HRESULT WINAPI netfw_rules_Item(
     fw_rules *This = impl_from_INetFwRules( iface );
 
     FIXME("%p, %s, %p\n", This, debugstr_w(name), rule);
-    return E_NOTIMPL;
+    /* MyOS: no rule of that name - what an installer expects before it adds one */
+    if (!rule) return E_POINTER;
+    *rule = NULL;
+    return HRESULT_FROM_WIN32( ERROR_FILE_NOT_FOUND );
 }
+
+/* MyOS: the enumerator of an empty list of rules */
+static HRESULT WINAPI no_rules_QueryInterface( IEnumVARIANT *iface, REFIID riid, void **out )
+{
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!IsEqualGUID( riid, &IID_IUnknown ) && !IsEqualGUID( riid, &IID_IEnumVARIANT )) return E_NOINTERFACE;
+    *out = iface;
+    return S_OK;
+}
+static ULONG WINAPI no_rules_AddRef( IEnumVARIANT *iface ) { return 2; }
+static ULONG WINAPI no_rules_Release( IEnumVARIANT *iface ) { return 1; }
+static HRESULT WINAPI no_rules_Next( IEnumVARIANT *iface, ULONG count, VARIANT *var, ULONG *fetched )
+{
+    if (fetched) *fetched = 0;
+    return count ? S_FALSE : S_OK;
+}
+static HRESULT WINAPI no_rules_Skip( IEnumVARIANT *iface, ULONG count ) { return count ? S_FALSE : S_OK; }
+static HRESULT WINAPI no_rules_Reset( IEnumVARIANT *iface ) { return S_OK; }
+static HRESULT WINAPI no_rules_Clone( IEnumVARIANT *iface, IEnumVARIANT **out )
+{
+    if (!out) return E_POINTER;
+    *out = iface;
+    return S_OK;
+}
+static IEnumVARIANTVtbl no_rules_vtbl =
+{
+    no_rules_QueryInterface, no_rules_AddRef, no_rules_Release,
+    no_rules_Next, no_rules_Skip, no_rules_Reset, no_rules_Clone
+};
+static IEnumVARIANT no_rules = { &no_rules_vtbl };
 
 static HRESULT WINAPI netfw_rules_get__NewEnum(
     INetFwRules *iface,
@@ -792,9 +826,8 @@ static HRESULT WINAPI netfw_rules_get__NewEnum(
     FIXME("%p, %p\n", This, newEnum);
 
     if (!newEnum) return E_POINTER;
-    *newEnum = NULL;
-
-    return E_NOTIMPL;
+    *newEnum = (IUnknown *)&no_rules;
+    return S_OK;
 }
 
 static const struct INetFwRulesVtbl fw_rules_vtbl =
@@ -1107,7 +1140,9 @@ static HRESULT WINAPI fwpolicy2_get_CurrentProfileTypes(INetFwPolicy2 *iface, LO
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %p\n", This, profile);
-    return E_NOTIMPL;
+    if (!profile) return E_POINTER;
+    *profile = NET_FW_PROFILE2_PRIVATE;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_FirewallEnabled(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT_BOOL *enabled)
@@ -1115,7 +1150,9 @@ static HRESULT WINAPI fwpolicy2_get_FirewallEnabled(INetFwPolicy2 *iface, NET_FW
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %p\n", This, profileType, enabled);
-    return E_NOTIMPL;
+    if (!enabled) return E_POINTER;
+    *enabled = VARIANT_TRUE;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_put_FirewallEnabled(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT_BOOL enabled)
@@ -1123,7 +1160,7 @@ static HRESULT WINAPI fwpolicy2_put_FirewallEnabled(INetFwPolicy2 *iface, NET_FW
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %d\n", This, profileType, enabled);
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_ExcludedInterfaces(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT *interfaces)
@@ -1131,14 +1168,16 @@ static HRESULT WINAPI fwpolicy2_get_ExcludedInterfaces(INetFwPolicy2 *iface, NET
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %p\n", This, profileType, interfaces);
-    return E_NOTIMPL;
+    if (!interfaces) return E_POINTER;
+    VariantInit( interfaces );
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_put_ExcludedInterfaces(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT interfaces)
 {
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
     FIXME("%p %d\n", This, profileType);
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_BlockAllInboundTraffic(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT_BOOL *block)
@@ -1146,7 +1185,9 @@ static HRESULT WINAPI fwpolicy2_get_BlockAllInboundTraffic(INetFwPolicy2 *iface,
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %p\n", This, profileType, block);
-    return E_NOTIMPL;
+    if (!block) return E_POINTER;
+    *block = VARIANT_FALSE;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_put_BlockAllInboundTraffic(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT_BOOL block)
@@ -1154,7 +1195,7 @@ static HRESULT WINAPI fwpolicy2_put_BlockAllInboundTraffic(INetFwPolicy2 *iface,
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %d\n", This, profileType, block);
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_NotificationsDisabled(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT_BOOL *disabled)
@@ -1162,7 +1203,9 @@ static HRESULT WINAPI fwpolicy2_get_NotificationsDisabled(INetFwPolicy2 *iface, 
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %p\n", This, profileType, disabled);
-    return E_NOTIMPL;
+    if (!disabled) return E_POINTER;
+    *disabled = VARIANT_FALSE;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_put_NotificationsDisabled(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT_BOOL disabled)
@@ -1170,7 +1213,7 @@ static HRESULT WINAPI fwpolicy2_put_NotificationsDisabled(INetFwPolicy2 *iface, 
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %d\n", This, profileType, disabled);
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_UnicastResponsesToMulticastBroadcastDisabled(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT_BOOL *disabled)
@@ -1178,7 +1221,9 @@ static HRESULT WINAPI fwpolicy2_get_UnicastResponsesToMulticastBroadcastDisabled
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %p\n", This, profileType, disabled);
-    return E_NOTIMPL;
+    if (!disabled) return E_POINTER;
+    *disabled = VARIANT_FALSE;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_put_UnicastResponsesToMulticastBroadcastDisabled(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, VARIANT_BOOL disabled)
@@ -1186,7 +1231,7 @@ static HRESULT WINAPI fwpolicy2_put_UnicastResponsesToMulticastBroadcastDisabled
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %d\n", This, profileType, disabled);
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_Rules(INetFwPolicy2 *iface, INetFwRules **rules)
@@ -1217,7 +1262,7 @@ static HRESULT WINAPI fwpolicy2_EnableRuleGroup(INetFwPolicy2 *iface, LONG bitma
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %ld %s %d\n", This, bitmask, debugstr_w(group), enable);
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_IsRuleGroupEnabled(INetFwPolicy2 *iface, LONG bitmask, BSTR group, VARIANT_BOOL *enabled)
@@ -1225,7 +1270,9 @@ static HRESULT WINAPI fwpolicy2_IsRuleGroupEnabled(INetFwPolicy2 *iface, LONG bi
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %ld %s %p\n", This, bitmask, debugstr_w(group), enabled);
-    return E_NOTIMPL;
+    if (!enabled) return E_POINTER;
+    *enabled = VARIANT_FALSE;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_RestoreLocalFirewallDefaults(INetFwPolicy2 *iface)
@@ -1233,7 +1280,7 @@ static HRESULT WINAPI fwpolicy2_RestoreLocalFirewallDefaults(INetFwPolicy2 *ifac
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p\n", This);
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_DefaultInboundAction(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, NET_FW_ACTION *action)
@@ -1241,7 +1288,9 @@ static HRESULT WINAPI fwpolicy2_get_DefaultInboundAction(INetFwPolicy2 *iface, N
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %p\n", This, profileType, action);
-    return E_NOTIMPL;
+    if (!action) return E_POINTER;
+    *action = NET_FW_ACTION_BLOCK;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_put_DefaultInboundAction(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, NET_FW_ACTION action)
@@ -1249,7 +1298,7 @@ static HRESULT WINAPI fwpolicy2_put_DefaultInboundAction(INetFwPolicy2 *iface, N
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %d\n", This, profileType, action);
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_DefaultOutboundAction(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, NET_FW_ACTION *action)
@@ -1257,7 +1306,9 @@ static HRESULT WINAPI fwpolicy2_get_DefaultOutboundAction(INetFwPolicy2 *iface, 
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %p\n", This, profileType, action);
-    return E_NOTIMPL;
+    if (!action) return E_POINTER;
+    *action = NET_FW_ACTION_ALLOW;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_put_DefaultOutboundAction(INetFwPolicy2 *iface, NET_FW_PROFILE_TYPE2 profileType, NET_FW_ACTION action)
@@ -1265,7 +1316,7 @@ static HRESULT WINAPI fwpolicy2_put_DefaultOutboundAction(INetFwPolicy2 *iface, 
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %d %d\n", This, profileType, action);
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_IsRuleGroupCurrentlyEnabled(INetFwPolicy2 *iface, BSTR group, VARIANT_BOOL *enabled)
@@ -1273,7 +1324,9 @@ static HRESULT WINAPI fwpolicy2_get_IsRuleGroupCurrentlyEnabled(INetFwPolicy2 *i
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %s %p\n", This, debugstr_w(group), enabled);
-    return E_NOTIMPL;
+    if (!enabled) return E_POINTER;
+    *enabled = VARIANT_FALSE;
+    return S_OK;
 }
 
 static HRESULT WINAPI fwpolicy2_get_LocalPolicyModifyState(INetFwPolicy2 *iface, NET_FW_MODIFY_STATE *modifyState)
@@ -1281,7 +1334,9 @@ static HRESULT WINAPI fwpolicy2_get_LocalPolicyModifyState(INetFwPolicy2 *iface,
     fw_policy2 *This = impl_from_INetFwPolicy2( iface );
 
     FIXME("%p %p\n", This, modifyState);
-    return E_NOTIMPL;
+    if (!modifyState) return E_POINTER;
+    *modifyState = NET_FW_MODIFY_STATE_OK;
+    return S_OK;
 }
 
 static const struct INetFwPolicy2Vtbl fw_policy2_vtbl =
