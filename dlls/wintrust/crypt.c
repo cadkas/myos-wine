@@ -853,6 +853,12 @@ CRYPTCATMEMBER * WINAPI CryptCATEnumerateMember(HANDLE hCatalog, CRYPTCATMEMBER 
         return NULL;
     }
 
+    if (!cc->inner)  /* MyOS (0161): the file is no catalog, or a new empty one */
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
     /* dumping the contents makes me think that dwReserved is the iteration number */
     if (!member)
     {
