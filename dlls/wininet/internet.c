@@ -3329,6 +3329,12 @@ DWORD INET_SetOption(object_header_t *hdr, DWORD option, void *buf, DWORD size)
         if (!buf || size != sizeof(ULONG)) return ERROR_INVALID_PARAMETER;
         hdr->data_receive_timeout = *(ULONG *)buf;
         return ERROR_SUCCESS;
+    case INTERNET_OPTION_LISTEN_TIMEOUT:
+        /* MyOS: Windows takes this option on every handle and does nothing with it (it is
+         * documented as not implemented); refusing it made Microsoft Office give up its request
+         * ("Failed to set one of the HTTP request timeouts", 12009). */
+        if (!buf || size != sizeof(ULONG)) return ERROR_INVALID_PARAMETER;
+        return ERROR_SUCCESS;
     }
 
     return ERROR_INTERNET_INVALID_OPTION;
