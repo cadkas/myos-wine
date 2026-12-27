@@ -3722,11 +3722,40 @@ VOID WINAPI KeSetTargetProcessorDpc(PRKDPC dpc, CCHAR number)
 /***********************************************************************
  *          KeGetCurrentProcessorNumberEx   (NTOSKRNL.EXE.@)
  */
+/* MyOS (0115): a processor number per thread (see wine/patches/README.md) */
+static DWORD myos_cpu_tls = TLS_OUT_OF_INDEXES;
+static LONG myos_cpu_next;
+
+static ULONG myos_thread_processor(void)
+{
+    DWORD idx = myos_cpu_tls;
+    ULONG_PTR v;
+    if (idx == TLS_OUT_OF_INDEXES)
+    {
+        DWORD n = TlsAlloc();
+        if (n == TLS_OUT_OF_INDEXES) return 0;
+        if (InterlockedCompareExchange( (LONG *)&myos_cpu_tls, n, TLS_OUT_OF_INDEXES ) != (LONG)TLS_OUT_OF_INDEXES)
+            TlsFree( n );
+        idx = myos_cpu_tls;
+    }
+    if (!(v = (ULONG_PTR)TlsGetValue( idx )))
+    {
+        ULONG count = KeQueryActiveProcessorCountEx( ALL_PROCESSOR_GROUPS );
+        if (!count) count = 1;
+        v = (ULONG)(InterlockedIncrement( &myos_cpu_next ) - 1) % count + 1;
+        TlsSetValue( idx, (void *)v );
+    }
+    return (ULONG)(v - 1);
+}
+
+ULONG WINAPI myos_KeGetCurrentProcessorNumber(void)
+{
+    return myos_thread_processor();
+}
+
 ULONG WINAPI KeGetCurrentProcessorNumberEx(PPROCESSOR_NUMBER process_number)
 {
-    ULONG cur_number = NtGetCurrentProcessorNumber();
-
-    FIXME("%p semi-stub\n", process_number);
+    ULONG cur_number = myos_thread_processor();
 
     if (process_number)
     {
