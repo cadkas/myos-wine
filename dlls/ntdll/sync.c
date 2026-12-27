@@ -844,10 +844,23 @@ static struct futex_queue *get_futex_queue( const void *addr )
     return &futex_queues[(val >> 4) % ARRAY_SIZE(futex_queues)];
 }
 
+/* MyOS: the owner may be off the processor.  Look for a moment, then give the processor away, then sleep. */
 static void spin_lock( LONG *lock )
 {
-    while (InterlockedCompareExchange( lock, -1, 0 ))
-        YieldProcessor();
+    unsigned int rounds = 0;
+
+    while (ReadNoFence( lock ) || InterlockedCompareExchange( lock, -1, 0 ))
+    {
+        if (++rounds <= 64) YieldProcessor();
+        else if (rounds <= 192) NtYieldExecution();
+        else
+        {
+            LARGE_INTEGER nap;
+
+            nap.QuadPart = -5000;
+            NtDelayExecution( FALSE, &nap );
+        }
+    }
 }
 
 static void spin_unlock( LONG *lock )
