@@ -60,7 +60,17 @@ static BOOL fill_random_buffer(void)
  */
 BOOLEAN WINAPI SystemFunction036( void *buffer, ULONG len )
 {
+    static LONG loaded;
     char *ptr = buffer;
+
+    /* On Windows the numbers come from there.  A sandboxed program asks for one before it gives its rights
+     * away, and finds the library later, when it could not be loaded any more. */
+    if (!InterlockedExchange( &loaded, 1 ))
+    {
+        DWORD err = GetLastError();
+        LoadLibraryExW( L"bcryptprimitives.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32 );
+        SetLastError( err );
+    }
 
     EnterCriticalSection( &random_cs );
     while (len)
