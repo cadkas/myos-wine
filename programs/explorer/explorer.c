@@ -911,6 +911,39 @@ static void parse_command_line(LPWSTR commandline,parameters_struct *parameters)
     }
 }
 
+/* MyOS: folder windows are MyOS' own File Manager (Windows 11 look).  Returns TRUE when it was
+ * started.  Shell namespace roots ("::{CLSID}") and missing paths stay with Wine's window. */
+static BOOL myos_open_in_file_manager(const parameters_struct *p)
+{
+    static const WCHAR *const fm[] = {
+#ifdef __aarch64__
+        L"C:\\ARM64\\FILEMGR.EXE",
+#endif
+        L"C:\\FILEMGR.EXE",
+    };
+    typedef int (__cdecl *start_native_fn)(const WCHAR *path, const WCHAR *args);
+    start_native_fn start_native;
+    const WCHAR *target = p->selection[0] ? p->selection : p->root;
+    WCHAR args[MAX_PATH + 16];
+    unsigned int i;
+
+    /* ntdll's __myos_start_native starts it as a MyOS program: a plain CreateProcess from a
+     * Wine process would run it through Wine's loader, without its MyOS DLLs */
+    start_native = (start_native_fn)GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "__myos_start_native" );
+    if (!start_native) return FALSE;
+    if (target[0] == ':') return FALSE;
+    if (target[0] && GetFileAttributesW( target ) == INVALID_FILE_ATTRIBUTES) return FALSE;
+    if (!p->selection[0] && target[0] && !PathIsDirectoryW( target )) return FALSE;  /* ShellExecuted below */
+    if (target[0]) swprintf( args, ARRAY_SIZE(args), L"\"%s\"", target );
+    else args[0] = 0;
+    for (i = 0; i < ARRAY_SIZE(fm); i++)
+    {
+        if (GetFileAttributesW( fm[i] ) == INVALID_FILE_ATTRIBUTES) continue;
+        if (start_native( fm[i], args ) > 0) return TRUE;
+    }
+    return FALSE;
+}
+
 int WINAPI wWinMain(HINSTANCE hinstance,
                     HINSTANCE previnstance,
                     LPWSTR cmdline,
@@ -924,6 +957,8 @@ int WINAPI wWinMain(HINSTANCE hinstance,
     memset(&parameters,0,sizeof(parameters));
     explorer_hInstance = hinstance;
     parse_command_line(cmdline,&parameters);
+    if (myos_open_in_file_manager(&parameters))
+        ExitProcess(EXIT_SUCCESS);
     hres = OleInitialize(NULL);
     if(FAILED(hres))
     {
