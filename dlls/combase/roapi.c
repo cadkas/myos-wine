@@ -223,14 +223,359 @@ done:
 /***********************************************************************
  *      RoGetParameterizedTypeInstanceIID (combase.@)
  */
+/* MyOS: the interface id of an instance of a parameterized Windows Runtime type
+ * ("Windows.Foundation.Collections.IVector`1", "String"): the type's signature is built from the
+ * name elements - the caller's metadata locator describes every name that is no base type - and
+ * hashed (SHA-1, UUID version 5 in the namespace 11f47ad5-7b73-42c0-abae-878b1e16adee), as the
+ * Windows Runtime type system defines it.  The stub returned E_NOTIMPL: the .NET Framework could
+ * use no generic Windows Runtime interface (Visual Studio never got past its start). */
+struct pt_sha1 { UINT32 h[5]; UINT64 len; BYTE buf[64]; unsigned int fill; };
+
+static void pt_sha1_block( struct pt_sha1 *c, const BYTE *p )
+{
+    UINT32 w[80], a = c->h[0], b = c->h[1], d = c->h[2], e = c->h[3], f = c->h[4], t;
+    unsigned int i;
+    for (i = 0; i < 16; i++) w[i] = (p[4 * i] << 24) | (p[4 * i + 1] << 16) | (p[4 * i + 2] << 8) | p[4 * i + 3];
+    for (; i < 80; i++) { t = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]; w[i] = (t << 1) | (t >> 31); }
+    for (i = 0; i < 80; i++)
+    {
+        UINT32 k, g;
+        if (i < 20) { g = (b & d) | (~b & e); k = 0x5a827999; }
+        else if (i < 40) { g = b ^ d ^ e; k = 0x6ed9eba1; }
+        else if (i < 60) { g = (b & d) | (b & e) | (d & e); k = 0x8f1bbcdc; }
+        else { g = b ^ d ^ e; k = 0xca62c1d6; }
+        t = ((a << 5) | (a >> 27)) + g + f + k + w[i];
+        f = e; e = d; d = (b << 30) | (b >> 2); b = a; a = t;
+    }
+    c->h[0] += a; c->h[1] += b; c->h[2] += d; c->h[3] += e; c->h[4] += f;
+}
+
+static void pt_sha1_update( struct pt_sha1 *c, const BYTE *p, unsigned int n )
+{
+    c->len += n;
+    while (n--)
+    {
+        c->buf[c->fill++] = *p++;
+        if (c->fill == 64) { pt_sha1_block( c, c->buf ); c->fill = 0; }
+    }
+}
+
+static void pt_sha1( const BYTE *p1, unsigned int n1, const BYTE *p2, unsigned int n2, BYTE out[20] )
+{
+    struct pt_sha1 c = { { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 } };
+    static const BYTE pad = 0x80, zero = 0;
+    BYTE lenbuf[8];
+    UINT64 bits;
+    unsigned int i;
+
+    pt_sha1_update( &c, p1, n1 );
+    pt_sha1_update( &c, p2, n2 );
+    bits = c.len * 8;
+    pt_sha1_update( &c, &pad, 1 );
+    while (c.fill != 56) pt_sha1_update( &c, &zero, 1 );
+    for (i = 0; i < 8; i++) lenbuf[i] = (BYTE)(bits >> (56 - 8 * i));
+    pt_sha1_update( &c, lenbuf, 8 );
+    for (i = 0; i < 20; i++) out[i] = (BYTE)(c.h[i / 4] >> (24 - 8 * (i % 4)));
+}
+
+/* the signature being built (UTF-8) */
+struct pt_sig { char *str; unsigned int len, cap; HRESULT hr; };
+
+static void pt_append( struct pt_sig *sig, const char *s )
+{
+    unsigned int n = strlen( s );
+    if (FAILED(sig->hr)) return;
+    if (sig->len + n + 1 > sig->cap)
+    {
+        unsigned int cap = max( sig->cap * 2, sig->len + n + 64 );
+        char *p = realloc( sig->str, cap );
+        if (!p) { sig->hr = E_OUTOFMEMORY; return; }
+        sig->str = p; sig->cap = cap;
+    }
+    memcpy( sig->str + sig->len, s, n + 1 );
+    sig->len += n;
+}
+
+static void pt_append_w( struct pt_sig *sig, const WCHAR *s )
+{
+    char buf[512];
+    if (!WideCharToMultiByte( CP_UTF8, 0, s, -1, buf, sizeof(buf), NULL, NULL )) { sig->hr = E_INVALIDARG; return; }
+    pt_append( sig, buf );
+}
+
+static void pt_append_guid( struct pt_sig *sig, const GUID *g )
+{
+    char buf[40];
+    sprintf( buf, "{%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", (unsigned int)g->Data1, g->Data2, g->Data3,
+             g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3], g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7] );
+    pt_append( sig, buf );
+}
+
+/* one parse of name elements: the builder the locator fills is embedded */
+struct pt_parse
+{
+    IRoSimpleMetaDataBuilder IRoSimpleMetaDataBuilder_iface;
+    const IRoMetaDataLocator *locator;
+    struct pt_sig *sig;
+    const WCHAR **elements;      /* the elements not consumed yet */
+    UINT32 count;
+    unsigned int depth;
+    BOOL located;                /* the builder was told something */
+    BOOL parameterized;          /* ... that it is a parameterized interface or delegate */
+};
+
+static HRESULT pt_type( struct pt_parse *parse );
+
+static inline struct pt_parse *pt_from_builder( IRoSimpleMetaDataBuilder *iface )
+{
+    return CONTAINING_RECORD( iface, struct pt_parse, IRoSimpleMetaDataBuilder_iface );
+}
+
+/* the signature of a type given by name elements of its own (a default interface, a field) */
+static HRESULT pt_sub( struct pt_parse *outer, UINT32 count, const WCHAR **elements )
+{
+    struct pt_parse sub = *outer;
+    HRESULT hr;
+    sub.elements = elements;
+    sub.count = count;
+    sub.depth = outer->depth + 1;
+    if (FAILED(hr = pt_type( &sub ))) return hr;
+    return sub.count ? E_INVALIDARG : S_OK;
+}
+
+static HRESULT WINAPI pt_SetWinRtInterface( IRoSimpleMetaDataBuilder *iface, GUID iid )
+{
+    struct pt_parse *parse = pt_from_builder( iface );
+    parse->located = TRUE;
+    pt_append_guid( parse->sig, &iid );
+    return parse->sig->hr;
+}
+
+static HRESULT WINAPI pt_SetDelegate( IRoSimpleMetaDataBuilder *iface, GUID iid )
+{
+    struct pt_parse *parse = pt_from_builder( iface );
+    parse->located = TRUE;
+    pt_append( parse->sig, "delegate(" );
+    pt_append_guid( parse->sig, &iid );
+    pt_append( parse->sig, ")" );
+    return parse->sig->hr;
+}
+
+static HRESULT pt_group( struct pt_parse *parse, const char *kind, const WCHAR *name, const WCHAR *default_name,
+                         const GUID *default_iid, UINT32 count, const WCHAR **elements )
+{
+    HRESULT hr = S_OK;
+    if (!name) return E_INVALIDARG;
+    parse->located = TRUE;
+    pt_append( parse->sig, kind );
+    pt_append_w( parse->sig, name );
+    pt_append( parse->sig, ";" );
+    if (default_iid) pt_append_guid( parse->sig, default_iid );
+    else if (default_name) hr = pt_sub( parse, 1, &default_name );
+    else if (count && elements) hr = pt_sub( parse, count, elements );
+    else hr = E_INVALIDARG;
+    pt_append( parse->sig, ")" );
+    return FAILED(hr) ? hr : parse->sig->hr;
+}
+
+static HRESULT WINAPI pt_SetInterfaceGroupSimpleDefault( IRoSimpleMetaDataBuilder *iface, const WCHAR *name,
+                                                         const WCHAR *default_name, const GUID *default_iid )
+{
+    return pt_group( pt_from_builder( iface ), "ig(", name, default_name, default_iid, 0, NULL );
+}
+
+static HRESULT WINAPI pt_SetInterfaceGroupParameterizedDefault( IRoSimpleMetaDataBuilder *iface, const WCHAR *name,
+                                                                UINT32 count, const WCHAR **elements )
+{
+    return pt_group( pt_from_builder( iface ), "ig(", name, NULL, NULL, count, elements );
+}
+
+static HRESULT WINAPI pt_SetRuntimeClassSimpleDefault( IRoSimpleMetaDataBuilder *iface, const WCHAR *name,
+                                                       const WCHAR *default_name, const GUID *default_iid )
+{
+    return pt_group( pt_from_builder( iface ), "rc(", name, default_name, default_iid, 0, NULL );
+}
+
+static HRESULT WINAPI pt_SetRuntimeClassParameterizedDefault( IRoSimpleMetaDataBuilder *iface, const WCHAR *name,
+                                                              UINT32 count, const WCHAR **elements )
+{
+    return pt_group( pt_from_builder( iface ), "rc(", name, NULL, NULL, count, elements );
+}
+
+static HRESULT WINAPI pt_SetStruct( IRoSimpleMetaDataBuilder *iface, const WCHAR *name, UINT32 field_count,
+                                    const WCHAR **field_names )
+{
+    struct pt_parse *parse = pt_from_builder( iface );
+    HRESULT hr;
+    UINT32 i;
+    if (!name || (field_count && !field_names)) return E_INVALIDARG;
+    parse->located = TRUE;
+    pt_append( parse->sig, "struct(" );
+    pt_append_w( parse->sig, name );
+    for (i = 0; i < field_count; i++)
+    {
+        pt_append( parse->sig, ";" );
+        if (FAILED(hr = pt_sub( parse, 1, &field_names[i] ))) return hr;
+    }
+    pt_append( parse->sig, ")" );
+    return parse->sig->hr;
+}
+
+static HRESULT WINAPI pt_SetEnum( IRoSimpleMetaDataBuilder *iface, const WCHAR *name, const WCHAR *base_type )
+{
+    struct pt_parse *parse = pt_from_builder( iface );
+    HRESULT hr;
+    if (!name || !base_type) return E_INVALIDARG;
+    parse->located = TRUE;
+    pt_append( parse->sig, "enum(" );
+    pt_append_w( parse->sig, name );
+    pt_append( parse->sig, ";" );
+    if (FAILED(hr = pt_sub( parse, 1, &base_type ))) return hr;
+    pt_append( parse->sig, ")" );
+    return parse->sig->hr;
+}
+
+/* a parameterized interface or delegate: its arguments are the name elements that follow */
+static HRESULT pt_parameterized( struct pt_parse *parse, const GUID *piid, UINT32 arg_count )
+{
+    HRESULT hr;
+    UINT32 i;
+    parse->located = TRUE;
+    parse->parameterized = TRUE;
+    pt_append( parse->sig, "pinterface(" );
+    pt_append_guid( parse->sig, piid );
+    for (i = 0; i < arg_count; i++)
+    {
+        pt_append( parse->sig, ";" );
+        if (FAILED(hr = pt_type( parse ))) return hr;
+    }
+    pt_append( parse->sig, ")" );
+    return parse->sig->hr;
+}
+
+static HRESULT WINAPI pt_SetParameterizedInterface( IRoSimpleMetaDataBuilder *iface, GUID piid, UINT32 arg_count )
+{
+    return pt_parameterized( pt_from_builder( iface ), &piid, arg_count );
+}
+
+static HRESULT WINAPI pt_SetParameterizedDelegate( IRoSimpleMetaDataBuilder *iface, GUID piid, UINT32 arg_count )
+{
+    return pt_parameterized( pt_from_builder( iface ), &piid, arg_count );
+}
+
+static const IRoSimpleMetaDataBuilderVtbl pt_builder_vtbl =
+{
+    pt_SetWinRtInterface,
+    pt_SetDelegate,
+    pt_SetInterfaceGroupSimpleDefault,
+    pt_SetInterfaceGroupParameterizedDefault,
+    pt_SetRuntimeClassSimpleDefault,
+    pt_SetRuntimeClassParameterizedDefault,
+    pt_SetStruct,
+    pt_SetEnum,
+    pt_SetParameterizedInterface,
+    pt_SetParameterizedDelegate,
+};
+
+/* consumes the next name element (and, for a parameterized type, its arguments) */
+static HRESULT pt_type( struct pt_parse *parse )
+{
+    static const struct { const WCHAR *name; const char *sig; } base_types[] =
+    {
+        { L"UInt8", "u1" }, { L"Int16", "i2" }, { L"UInt16", "u2" }, { L"Int32", "i4" }, { L"UInt32", "u4" },
+        { L"Int64", "i8" }, { L"UInt64", "u8" }, { L"Single", "f4" }, { L"Double", "f8" }, { L"Boolean", "b1" },
+        { L"Char16", "c2" }, { L"String", "string" }, { L"Guid", "g16" }, { L"Object", "cinterface(IInspectable)" },
+    };
+    const WCHAR *name;
+    unsigned int i;
+    HRESULT hr;
+
+    if (!parse->count || !(name = parse->elements[0])) return E_INVALIDARG;
+    if (parse->depth > 64) return RO_E_METADATA_NAME_IS_NAMESPACE /* too deep */;
+    parse->elements++;
+    parse->count--;
+    for (i = 0; i < ARRAY_SIZE(base_types); i++)
+        if (!wcscmp( name, base_types[i].name ))
+        {
+            pt_append( parse->sig, base_types[i].sig );
+            return parse->sig->hr;
+        }
+    {
+        /* the locator calls the builder, which appends and consumes this parse's elements */
+        struct pt_parse inner = *parse;
+        inner.IRoSimpleMetaDataBuilder_iface.lpVtbl = &pt_builder_vtbl;
+        inner.depth = parse->depth + 1;
+        inner.located = inner.parameterized = FALSE;
+        hr = IRoMetaDataLocator_Locate( (IRoMetaDataLocator *)parse->locator, name, &inner.IRoSimpleMetaDataBuilder_iface );
+        parse->elements = inner.elements;
+        parse->count = inner.count;
+        parse->parameterized = inner.parameterized;
+        if (FAILED(hr)) return hr;
+        if (!inner.located) return E_INVALIDARG;
+    }
+    return parse->sig->hr;
+}
+
 HRESULT WINAPI RoGetParameterizedTypeInstanceIID(UINT32 name_element_count, const WCHAR **name_elements,
                                                  const IRoMetaDataLocator *meta_data_locator, GUID *iid,
                                                  ROPARAMIIDHANDLE *hiid)
 {
-    FIXME("stub: %d %p %p %p %p\n", name_element_count, name_elements, meta_data_locator, iid, hiid);
-    if (iid) *iid = GUID_NULL;
-    if (hiid) *hiid = INVALID_HANDLE_VALUE;
-    return E_NOTIMPL;
+    static const BYTE namespace_guid[16] = { 0x11, 0xf4, 0x7a, 0xd5, 0x7b, 0x73, 0x42, 0xc0,
+                                             0xab, 0xae, 0x87, 0x8b, 0x1e, 0x16, 0xad, 0xee };
+    struct pt_sig sig = { NULL, 0, 0, S_OK };
+    struct pt_parse parse;
+    BYTE hash[20];
+    HRESULT hr;
+
+    TRACE("%u %p %p %p %p\n", name_element_count, name_elements, meta_data_locator, iid, hiid);
+
+    if (hiid) *hiid = NULL;
+    if (!iid) return E_INVALIDARG;
+    *iid = GUID_NULL;
+    if (!name_element_count || !name_elements || !meta_data_locator) return E_INVALIDARG;
+
+    memset( &parse, 0, sizeof(parse) );
+    parse.locator = meta_data_locator;
+    parse.sig = &sig;
+    parse.elements = name_elements;
+    parse.count = name_element_count;
+    hr = pt_type( &parse );
+    if (SUCCEEDED(hr) && parse.count) hr = E_INVALIDARG;   /* elements left over (Windows hashes a plain type too) */
+    if (SUCCEEDED(hr)) hr = sig.hr;
+    if (FAILED(hr))
+    {
+        WARN("failed for %s: %#lx\n", debugstr_w(name_elements[0]), hr);
+        free( sig.str );
+        return hr;
+    }
+    TRACE("signature %s\n", debugstr_a(sig.str));
+
+    pt_sha1( namespace_guid, sizeof(namespace_guid), (const BYTE *)sig.str, sig.len, hash );
+    iid->Data1 = (hash[0] << 24) | (hash[1] << 16) | (hash[2] << 8) | hash[3];
+    iid->Data2 = (hash[4] << 8) | hash[5];
+    iid->Data3 = (((hash[6] & 0x0f) | 0x50) << 8) | hash[7];
+    memcpy( iid->Data4, hash + 8, 8 );
+    iid->Data4[0] = (iid->Data4[0] & 0x3f) | 0x80;
+
+    if (hiid) *hiid = sig.str;      /* the "extra": the signature, see RoParameterizedTypeExtraGetTypeSignature */
+    else free( sig.str );
+    return S_OK;
+}
+
+/***********************************************************************
+ *      RoFreeParameterizedTypeExtra (combase.@)
+ */
+void WINAPI RoFreeParameterizedTypeExtra( ROPARAMIIDHANDLE extra )
+{
+    free( extra );
+}
+
+/***********************************************************************
+ *      RoParameterizedTypeExtraGetTypeSignature (combase.@)
+ */
+const char * WINAPI RoParameterizedTypeExtraGetTypeSignature( ROPARAMIIDHANDLE extra )
+{
+    return extra;
 }
 
 /***********************************************************************
