@@ -3485,10 +3485,23 @@ static struct wined3d_adapter *wined3d_adapter_create(unsigned int ordinal, DWOR
     if (wined3d_creation_flags & WINED3D_NO3D)
         return wined3d_adapter_no3d_create(ordinal, wined3d_creation_flags);
 
-    if (wined3d_settings.renderer == WINED3D_RENDERER_VULKAN)
-        return wined3d_adapter_vk_create(ordinal, wined3d_creation_flags);
+    /* MyOS (0106): a 3D back end that does not come up leaves an adapter without one, not a process without
+     * DXGI: a display driver's user-mode part may enumerate the adapters while it starts, and OpenGL
+     * cannot be started from inside the OpenGL driver's own start. */
+    {
+        struct wined3d_adapter *adapter;
 
-    return wined3d_adapter_gl_create(ordinal, wined3d_creation_flags);
+        if (wined3d_settings.renderer == WINED3D_RENDERER_VULKAN)
+            adapter = wined3d_adapter_vk_create(ordinal, wined3d_creation_flags);
+        else
+            adapter = wined3d_adapter_gl_create(ordinal, wined3d_creation_flags);
+        if (!adapter)
+        {
+            WARN("The 3D back end did not start; adapter %u is created without one.\n", ordinal);
+            adapter = wined3d_adapter_no3d_create(ordinal, wined3d_creation_flags);
+        }
+        return adapter;
+    }
 }
 
 static void STDMETHODCALLTYPE wined3d_null_wined3d_object_destroyed(void *parent) {}
