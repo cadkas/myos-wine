@@ -476,6 +476,10 @@ static void LIBXML2_LOG_CALLBACK sax_error(void* ctx, char const* msg, ...)
 static void LIBXML2_LOG_CALLBACK sax_warning(void* ctx, char const* msg, ...)
 {
     va_list ap;
+    /* MyOS: see doparse - the SAX2 layer raises an undeclared prefix as a warning, with the
+     * code in errNo, and leaves nsWellFormed alone */
+    if (ctx && ((xmlParserCtxtPtr)ctx)->errNo == XML_NS_ERR_UNDEFINED_NAMESPACE)
+        ((xmlParserCtxtPtr)ctx)->nsWellFormed = 0;
     va_start(ap, msg);
     LIBXML2_CALLBACK_WARN(doparse, msg, ap);
     va_end(ap);
@@ -542,6 +546,15 @@ static xmlDocPtr doparse(domdoc* This, char const* ptr, int len, xmlCharEncoding
         xmlSwitchEncoding(pctx, encoding);
 
     xmlParseDocument(pctx);
+
+    /* MyOS: MSXML refuses a document that uses a namespace prefix nobody declared (parse error
+     * 0xC00CE01D, "reference to undeclared namespace prefix"); libxml2 only warns and builds the
+     * tree (sax_warning notes it in nsWellFormed). */
+    if (pctx->wellFormed && !pctx->nsWellFormed)
+    {
+        WARN("undeclared namespace prefix: the document is refused\n");
+        pctx->wellFormed = 0;
+    }
 
     if (pctx->wellFormed)
     {
