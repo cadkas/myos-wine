@@ -609,8 +609,13 @@ static BOOL copy_file( const WCHAR *source, const WCHAR *dest, COPYFILE2_EXTENDE
     }
     ret = TRUE;
 done:
-    /* Maintain the timestamp of source file to destination file and read-only attribute */
-    info.FileAttributes &= FILE_ATTRIBUTE_READONLY;
+    /* Maintain the timestamp of source file to destination file, the read-only attribute and "always on this computer"
+     * (attributes are set as a whole: together with those the new file has) */
+    if ((info.FileAttributes &= FILE_ATTRIBUTE_READONLY | 0x80000 /* FILE_ATTRIBUTE_PINNED */))
+    {
+        FILE_BASIC_INFORMATION now;
+        if (!NtQueryInformationFile( h2, &io, &now, sizeof(now), FileBasicInformation )) info.FileAttributes |= now.FileAttributes;
+    }
     NtSetInformationFile( h2, &io, &info, sizeof(info), FileBasicInformation );
     HeapFree( GetProcessHeap(), 0, buffer );
     CloseHandle( h1 );
@@ -3088,7 +3093,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetFileAttributesW( LPCWSTR name, DWORD attributes
     }
 
     InitializeObjectAttributes( &attr, &nt_name, OBJ_CASE_INSENSITIVE, 0, NULL );
-    status = NtOpenFile( &handle, SYNCHRONIZE, &attr, &io, 0,
+    status = NtOpenFile( &handle, FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT );
     RtlFreeUnicodeString( &nt_name );
 
