@@ -383,12 +383,57 @@ static void STDMETHODCALLTYPE dxgi_factory_UnregisterOcclusionStatus(IWineDXGIFa
  * target it is the content of (dcomp.dll names that window in the swap chain's private data,
  * d3d11_swapchain_present passes it on as the destination window).  Enough for a program that shows
  * one swap chain in one window - Chromium's software compositor (WebView2 presents every frame
- * this way); no visual tree, transforms or effects.  The hidden window stays until the process
- * ends. */
-static LRESULT CALLBACK dxgi_composition_window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+ * this way); no visual tree, transforms or effects. */
+static const GUID composition_owner_guid =
+        {0x04bf22dd, 0x722d, 0x4ab3, {0xaa, 0xb6, 0x71, 0xc2, 0x9c, 0xce, 0x27, 0x44}};
+
+struct composition_window
 {
-    return DefWindowProcW(hwnd, msg, wparam, lparam);
+    IUnknown IUnknown_iface;
+    LONG refcount;
+    HWND hwnd;
+};
+
+static HRESULT STDMETHODCALLTYPE composition_window_QueryInterface(IUnknown *iface, REFIID iid, void **out)
+{
+    if (!IsEqualGUID(iid, &IID_IUnknown))
+    {
+        *out = NULL;
+        return E_NOINTERFACE;
+    }
+    IUnknown_AddRef(iface);
+    *out = iface;
+    return S_OK;
 }
+
+static ULONG STDMETHODCALLTYPE composition_window_AddRef(IUnknown *iface)
+{
+    struct composition_window *owner = CONTAINING_RECORD(iface, struct composition_window, IUnknown_iface);
+    return InterlockedIncrement(&owner->refcount);
+}
+
+static ULONG STDMETHODCALLTYPE composition_window_Release(IUnknown *iface)
+{
+    struct composition_window *owner = CONTAINING_RECORD(iface, struct composition_window, IUnknown_iface);
+    ULONG refcount = InterlockedDecrement(&owner->refcount);
+
+    if (!refcount)
+    {
+        /* WM_CLOSE calls DestroyWindow on the creating thread. Never wait for a
+         * different thread while the graphics backend may hold its device lock. */
+        if (owner->hwnd)
+            SendNotifyMessageW(owner->hwnd, WM_CLOSE, 0, 0);
+        free(owner);
+    }
+    return refcount;
+}
+
+static const IUnknownVtbl composition_window_vtbl =
+{
+    composition_window_QueryInterface,
+    composition_window_AddRef,
+    composition_window_Release,
+};
 
 static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWineDXGIFactory *iface,
         IUnknown *device, const DXGI_SWAP_CHAIN_DESC1 *desc, IDXGIOutput *output, IDXGISwapChain1 **swapchain)
@@ -396,7 +441,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWin
     static const WCHAR class_name[] = L"WineDXGICompositionSwapChain";
     DXGI_SWAP_CHAIN_DESC1 hwnd_desc;
     WNDCLASSW wc = {0};
-    HWND window;
+    struct composition_window *owner;
     HRESULT hr;
 
     TRACE("iface %p, device %p, desc %p, output %p, swapchain %p.\n",
@@ -405,24 +450,37 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWin
     if (!device || !desc || !swapchain || !desc->Width || !desc->Height)
         return DXGI_ERROR_INVALID_CALL;
 
-    wc.lpfnWndProc = dxgi_composition_window_proc;
+    *swapchain = NULL;
+    if (!(owner = calloc(1, sizeof(*owner))))
+        return E_OUTOFMEMORY;
+    owner->IUnknown_iface.lpVtbl = &composition_window_vtbl;
+    owner->refcount = 1;
+
+    wc.lpfnWndProc = DefWindowProcW;
     wc.lpszClassName = class_name;
     RegisterClassW(&wc);        /* fails harmlessly once registered */
-    if (!(window = CreateWindowExW(0, class_name, NULL, WS_POPUP, 0, 0, desc->Width, desc->Height,
+    if (!(owner->hwnd = CreateWindowExW(0, class_name, NULL, WS_POPUP, 0, 0, desc->Width, desc->Height,
             NULL, NULL, NULL, NULL)))
     {
         ERR("Failed to create the hidden window, error %lu.\n", GetLastError());
+        IUnknown_Release(&owner->IUnknown_iface);
         return E_FAIL;
     }
 
     hwnd_desc = *desc;
     if (hwnd_desc.AlphaMode == DXGI_ALPHA_MODE_PREMULTIPLIED || hwnd_desc.AlphaMode == DXGI_ALPHA_MODE_STRAIGHT)
         hwnd_desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;      /* a window swap chain takes no alpha mode */
-    if (FAILED(hr = IWineDXGIFactory_CreateSwapChainForHwnd(iface, device, window, &hwnd_desc, NULL, output, swapchain)))
+    if (SUCCEEDED(hr = IWineDXGIFactory_CreateSwapChainForHwnd(iface, device, owner->hwnd, &hwnd_desc,
+            NULL, output, swapchain)))
     {
-        WARN("Failed to create the swap chain, hr %#lx.\n", hr);
-        DestroyWindow(window);
+        if (FAILED(hr = IDXGISwapChain1_SetPrivateDataInterface(*swapchain, &composition_owner_guid,
+                &owner->IUnknown_iface)))
+        {
+            IDXGISwapChain1_Release(*swapchain);
+            *swapchain = NULL;
+        }
     }
+    IUnknown_Release(&owner->IUnknown_iface);
     return hr;
 }
 
