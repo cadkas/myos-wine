@@ -194,11 +194,13 @@
 @ stdcall D3DKMTSetContextInProcessSchedulingPriority(ptr)
 @ stdcall D3DKMTSetContextSchedulingPriority(ptr) win32u.NtGdiDdDDISetContextSchedulingPriority
 @ stdcall D3DKMTSetDisplayMode(ptr) win32u.NtGdiDdDDISetDisplayMode
+@ stdcall D3DKMTSetDisplayPrivateDriverFormat(ptr)
 @ stdcall D3DKMTSetGammaRamp(ptr) win32u.NtGdiDdDDISetGammaRamp
 @ stdcall D3DKMTSetProcessSchedulingPriorityClass(ptr long)
 @ stdcall D3DKMTSetQueuedLimit(ptr) win32u.NtGdiDdDDISetQueuedLimit
 @ stdcall D3DKMTSetVidPnSourceOwner(ptr) win32u.NtGdiDdDDISetVidPnSourceOwner
 @ stdcall D3DKMTSetVidPnSourceOwner1(ptr)
+@ stdcall D3DKMTSetVidPnSourceOwner2(ptr)
 @ stdcall D3DKMTShareObjects(long ptr ptr long ptr) win32u.NtGdiDdDDIShareObjects
 @ stdcall D3DKMTSignalSynchronizationObject(ptr) win32u.NtGdiDdDDISignalSynchronizationObject
 @ stdcall D3DKMTSignalSynchronizationObject2(ptr)
@@ -214,6 +216,7 @@
 @ stdcall D3DKMTUnlock2(ptr) win32u.NtGdiDdDDIUnlock2
 @ stdcall D3DKMTUnregisterBudgetChangeNotification(ptr)
 @ stdcall D3DKMTUnregisterTrimNotification(ptr)
+@ stdcall D3DKMTUpdateAllocationProperty(ptr)
 @ stdcall D3DKMTUpdateGpuVirtualAddress(ptr) win32u.NtGdiDdDDIUpdateGpuVirtualAddress
 @ stdcall D3DKMTUpdateOverlay(ptr)
 @ stdcall D3DKMTWaitForIdle(ptr) win32u.NtGdiDdDDIWaitForIdle

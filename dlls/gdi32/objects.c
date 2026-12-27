@@ -1415,3 +1415,22 @@ NTSTATUS WINAPI D3DKMTCheckMultiPlaneOverlaySupport2( void *desc )
     FIXME( "(%p): stub\n", desc );
     return STATUS_NOT_SUPPORTED;
 }
+
+/* MyOS: D3DKMT exports resolved by AMD PAL (atio6axx.dll / amdvlk64.dll) in LoadGdi32 */
+NTSTATUS WINAPI D3DKMTSetDisplayPrivateDriverFormat( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI D3DKMTSetVidPnSourceOwner2( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI D3DKMTUpdateAllocationProperty( void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_SUCCESS;
+}
