@@ -3146,8 +3146,28 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetFileInformationByHandleEx( HANDLE handle, FILE_
 
     switch (class)
     {
-    case FileRemoteProtocolInfo:
     case FileStorageInfo:
+    {
+        /* FILE_STORAGE_INFO: the sector sizes of the volume the file is on.  Programs size their
+         * unbuffered I/O and their on-disk page formats by it (Office's document cache). */
+        struct { ULONG logical, phys_atomic, phys_perf, fs_phys_atomic, flags, sector_align, partition_align; } *st = info;
+        FILE_FS_SIZE_INFORMATION fs;
+
+        if (size < sizeof(*st))
+        {
+            SetLastError( ERROR_BAD_LENGTH );
+            return FALSE;
+        }
+        status = NtQueryVolumeInformationFile( handle, &io, &fs, sizeof(fs), FileFsSizeInformation );
+        if (status) break;
+        st->logical = fs.BytesPerSector ? fs.BytesPerSector : 512;
+        st->phys_atomic = st->phys_perf = st->fs_phys_atomic = st->logical > 4096 ? st->logical : 4096;
+        st->flags = 3;  /* STORAGE_INFO_FLAGS_ALIGNED_DEVICE | STORAGE_INFO_FLAGS_PARTITION_ALIGNED_ON_DEVICE */
+        st->sector_align = st->partition_align = 0;
+        return TRUE;
+    }
+
+    case FileRemoteProtocolInfo:
     case FileDispositionInfoEx:
     case FileRenameInfoEx:
     case FileCaseSensitiveInfo:
