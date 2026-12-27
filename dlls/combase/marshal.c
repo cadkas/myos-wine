@@ -82,6 +82,10 @@ struct proxy_manager
     HANDLE remoting_mutex;    /* mutex used for synchronizing access to IRemUnknown */
     MSHCTX dest_context;      /* context used for activating optimisations (LOCK) */
     void *dest_context_data;  /* reserved context value (LOCK) */
+    /* MyOS: the security blanket a client set on this proxy (IClientSecurity), see
+     * ProxyCliSec_SetBlanket */
+    BOOL blanket_set;
+    DWORD blanket_authn_svc, blanket_authz_svc, blanket_authn_level, blanket_imp_level, blanket_caps;
 };
 
 static inline struct proxy_manager *impl_from_IMultiQI(IMultiQI *iface)
@@ -1369,26 +1373,33 @@ static HRESULT WINAPI ProxyCliSec_QueryBlanket(IClientSecurity *iface,
                                                void **pAuthInfo,
                                                DWORD *pCapabilities)
 {
-    FIXME("(%p, %p, %p, %p, %p, %p, %p, %p): stub\n", pProxy, pAuthnSvc,
+    struct proxy_manager *This = impl_from_IClientSecurity(iface);
+    BOOL set;
+
+    TRACE("(%p, %p, %p, %p, %p, %p, %p, %p)\n", pProxy, pAuthnSvc,
           pAuthzSvc, ppServerPrincName, pAuthnLevel, pImpLevel, pAuthInfo,
           pCapabilities);
 
+    /* MyOS: reports what SetBlanket recorded, else the defaults of a connection on this machine */
+    EnterCriticalSection(&This->cs);
+    set = This->blanket_set;
     if (pAuthnSvc)
-        *pAuthnSvc = 0;
+        *pAuthnSvc = set ? This->blanket_authn_svc : RPC_C_AUTHN_WINNT;
     if (pAuthzSvc)
-        *pAuthzSvc = 0;
+        *pAuthzSvc = set ? This->blanket_authz_svc : RPC_C_AUTHZ_NONE;
     if (ppServerPrincName)
         *ppServerPrincName = NULL;
     if (pAuthnLevel)
-        *pAuthnLevel = RPC_C_AUTHN_LEVEL_DEFAULT;
+        *pAuthnLevel = set ? This->blanket_authn_level : RPC_C_AUTHN_LEVEL_DEFAULT;
     if (pImpLevel)
-        *pImpLevel = RPC_C_IMP_LEVEL_DEFAULT;
+        *pImpLevel = set ? This->blanket_imp_level : RPC_C_IMP_LEVEL_DEFAULT;
     if (pAuthInfo)
         *pAuthInfo = NULL;
     if (pCapabilities)
-        *pCapabilities = EOAC_NONE;
+        *pCapabilities = set ? This->blanket_caps : EOAC_NONE;
+    LeaveCriticalSection(&This->cs);
 
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI ProxyCliSec_SetBlanket(IClientSecurity *iface,
@@ -1399,10 +1410,27 @@ static HRESULT WINAPI ProxyCliSec_SetBlanket(IClientSecurity *iface,
                                              void *pAuthInfo,
                                              DWORD Capabilities)
 {
-    FIXME("%p, %ld, %ld, %s, %ld, %ld, %p, %#lx: stub\n", pProxy, AuthnSvc, AuthzSvc,
+    struct proxy_manager *This = impl_from_IClientSecurity(iface);
+
+    /* MyOS: the settings are recorded (QueryBlanket reports them) and the call succeeds.  Nothing
+     * is enforced with them: COM calls between processes of this machine travel over local pipes
+     * without authentication, impersonation or encryption, whatever level is asked for - as for
+     * every call made without a blanket.  The E_NOTIMPL made clients give up that set a blanket
+     * as a matter of course before their first call to a local server (an updater talking to its
+     * own service: "Failed to install apps 0x80004001"). */
+    FIXME("%p, %ld, %ld, %s, %ld, %ld, %p, %#lx: recorded, not enforced\n", pProxy, AuthnSvc, AuthzSvc,
           pServerPrincName == COLE_DEFAULT_PRINCIPAL ? "<default principal>" : debugstr_w(pServerPrincName),
           AuthnLevel, ImpLevel, pAuthInfo, Capabilities);
-    return E_NOTIMPL;
+
+    EnterCriticalSection(&This->cs);
+    This->blanket_set = TRUE;
+    This->blanket_authn_svc = AuthnSvc == RPC_C_AUTHN_DEFAULT ? RPC_C_AUTHN_WINNT : AuthnSvc;
+    This->blanket_authz_svc = AuthzSvc == RPC_C_AUTHZ_DEFAULT ? RPC_C_AUTHZ_NONE : AuthzSvc;
+    This->blanket_authn_level = AuthnLevel;
+    This->blanket_imp_level = ImpLevel;
+    This->blanket_caps = Capabilities;
+    LeaveCriticalSection(&This->cs);
+    return S_OK;
 }
 
 static HRESULT WINAPI ProxyCliSec_CopyProxy(IClientSecurity *iface,
@@ -1542,6 +1570,7 @@ static HRESULT proxy_manager_construct(
     struct proxy_manager * This = malloc(sizeof(*This));
     if (!This) return E_OUTOFMEMORY;
 
+    This->blanket_set = FALSE;
     This->remoting_mutex = CreateMutexW(NULL, FALSE, NULL);
     if (!This->remoting_mutex)
     {
