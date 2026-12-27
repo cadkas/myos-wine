@@ -68,8 +68,17 @@ HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
  */
 HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
 {
-    FIXME("(%p, %p) stub\n", hwnd, margins);
+    TRACE("(%p, %p)\n", hwnd, margins);
 
+    /* MyOS: remember that the window asked for glass; the MyOS Wine driver blends a window's
+     * alpha channel only then (or for layered windows) */
+    if (hwnd && margins)
+    {
+        if (margins->cxLeftWidth || margins->cxRightWidth || margins->cyTopHeight || margins->cyBottomHeight)
+            SetPropW(hwnd, L"MyOSDwmGlass", (HANDLE)1);
+        else
+            RemovePropW(hwnd, L"MyOSDwmGlass");
+    }
     return S_OK;
 }
 
