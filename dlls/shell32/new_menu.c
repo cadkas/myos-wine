@@ -265,7 +265,7 @@ static HRESULT WINAPI context_menu_QueryContextMenu(IContextMenu3 *iface,
     info.wID = min_id;
     info.fType = MFT_STRING;
     info.hSubMenu = submenu;
-    InsertMenuItemW(hmenu, 0, MF_BYPOSITION, &info);
+    InsertMenuItemW(hmenu, index, MF_BYPOSITION, &info);
 
     free(new_string);
 
@@ -315,10 +315,14 @@ static HRESULT WINAPI context_menu_InvokeCommand(IContextMenu3 *iface, CMINVOKEC
 static HRESULT WINAPI context_menu_GetCommandString(IContextMenu3 *iface,
         UINT_PTR id, UINT type, UINT *reserved, char *string, UINT size)
 {
-    FIXME("iface %p, id %Iu, type %#x, reserved %p, string %p, size %u, stub!\n",
+    TRACE("iface %p, id %Iu, type %#x, reserved %p, string %p, size %u.\n",
             iface, id, type, reserved, string, size);
 
-    return E_NOTIMPL;
+    if (id != 1 || !string || !size) return E_NOTIMPL;
+    if (type == GCS_VERBA) lstrcpynA(string, CMDSTR_NEWFOLDERA, size);
+    else if (type == GCS_VERBW) lstrcpynW((WCHAR *)string, CMDSTR_NEWFOLDERW, size);
+    else return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI context_menu_HandleMenuMsg(IContextMenu3 *iface, UINT msg, WPARAM wparam, LPARAM lparam)

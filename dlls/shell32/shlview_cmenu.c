@@ -45,10 +45,38 @@ WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
 #define VERB_ID_OFFSET 0x200
 
+/* MyOS: entries of other programs.  Programs register verbs and shell extensions (COM objects that add entries of
+ * their own: archivers, Dropbox, version control ...) for all files, for a kind of files, for folders and for the
+ * background of a folder.  On Windows all of them stand in these menus (measured: build/apptest/apps/shmenu.c). */
+#define EXT_ID_OFFSET 0x600         /* verbs have the ids from VERB_ID_OFFSET on, extensions the ones from here on */
+
 struct verb
 {
     WCHAR *desc;
     WCHAR *verb;
+    WCHAR *cls;                     /* the class it is registered for, NULL = the file's own type */
+    WCHAR *icon;                    /* "file,index" */
+    HBITMAP picture;
+    int parent;                     /* the entry whose submenu it stands in, -1 = the menu itself */
+    BOOL submenu;
+    BOOL extended;                  /* only with the Shift key */
+    BOOL plain;                     /* the "open" of a file nothing is registered for */
+};
+
+struct extension
+{
+    CLSID clsid;
+    IContextMenu *menu;
+    IContextMenu2 *menu2;
+    IContextMenu3 *menu3;
+    UINT first, count;              /* its ids, counted from idCmdFirst */
+    BOOL last;                      /* "New" stands behind the others */
+};
+
+struct extension_popup
+{
+    HMENU menu;
+    unsigned int ext;
 };
 
 typedef struct
@@ -63,7 +91,16 @@ typedef struct
     struct verb *verbs;
     size_t verb_count;
     WCHAR filetype[MAX_PATH];
-    BOOL myos_plain_open;   /* MyOS: documents.  The only verb is the "open" every file has. */
+
+    WCHAR classes[6][MAX_PATH];     /* what else entries are registered for: "*", "Directory" ... */
+    unsigned int class_count;
+    struct extension *exts;
+    unsigned int ext_count;
+    BOOL exts_loaded;
+    BOOL mixed;                     /* files of several types: the entries are the first one's, as on Windows */
+    struct extension_popup *popups;
+    unsigned int popup_count;
+    UINT id_first;
 
     /* item menu data */
     LPITEMIDLIST  pidl;  /* root pidl */
@@ -150,8 +187,19 @@ static ULONG WINAPI ContextMenu_Release(IContextMenu3 *iface)
         {
             free(This->verbs[i].desc);
             free(This->verbs[i].verb);
+            free(This->verbs[i].cls);
+            free(This->verbs[i].icon);
+            if (This->verbs[i].picture) DeleteObject(This->verbs[i].picture);
         }
         free(This->verbs);
+        for (unsigned int i = 0; i < This->ext_count; ++i)
+        {
+            if (This->exts[i].menu3) IContextMenu3_Release(This->exts[i].menu3);
+            if (This->exts[i].menu2) IContextMenu2_Release(This->exts[i].menu2);
+            IContextMenu_Release(This->exts[i].menu);
+        }
+        free(This->exts);
+        free(This->popups);
         free(This);
     }
 
@@ -238,6 +286,303 @@ static size_t default_verb_index(ContextMenu *menu)
     return 0;
 }
 
+/* an icon as a picture for a menu: drawn on black and on white, the difference is its transparency */
+static HBITMAP picture_from_icon(const WCHAR *where)
+{
+    int index, size = GetSystemMetrics(SM_CXSMICON);
+    BITMAPINFO info = {0};
+    DWORD *bits, *black;
+    WCHAR file[MAX_PATH];
+    HICON icon = NULL;
+    HBITMAP ret, old;
+    HDC dc;
+
+    lstrcpynW(file, where, ARRAY_SIZE(file));
+    index = PathParseIconLocationW(file);
+    if ((int)PrivateExtractIconsW(file, index, size, size, &icon, NULL, 1, 0) < 1 || !icon) return NULL;
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = size;
+    info.bmiHeader.biHeight = -size;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    if ((ret = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0)))
+    {
+        dc = CreateCompatibleDC(NULL);
+        old = SelectObject(dc, ret);
+        if ((black = malloc(size * size * sizeof(*black))))
+        {
+            memset(bits, 0, size * size * sizeof(*bits));
+            DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+            GdiFlush();
+            memcpy(black, bits, size * size * sizeof(*bits));
+            memset(bits, 0xff, size * size * sizeof(*bits));
+            DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+            GdiFlush();
+            for (int i = 0; i < size * size; ++i)
+            {
+                int alpha = 255 - ((int)((bits[i] >> 8) & 0xff) - (int)((black[i] >> 8) & 0xff));
+
+                alpha = min(max(alpha, 0), 255);
+                bits[i] = alpha ? (black[i] & 0xffffff) | (DWORD)alpha << 24 : 0;
+            }
+            free(black);
+        }
+        SelectObject(dc, old);
+        DeleteDC(dc);
+    }
+    DestroyIcon(icon);
+    return ret;
+}
+
+/* the verbs that stand in one menu, the default one first; how many were put in */
+static UINT insert_verbs(ContextMenu *menu, HMENU hmenu, UINT pos, int parent, UINT id_first, UINT flags, int def)
+{
+    UINT start = pos;
+
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (int i = 0; i < (int)menu->verb_count; ++i)
+        {
+            struct verb *v = &menu->verbs[i];
+            MENUITEMINFOW mi = {0};
+
+            if (v->parent != parent || (pass == 0) != (i == def)) continue;
+            if (v->extended && !(flags & CMF_EXTENDEDVERBS)) continue;
+            mi.cbSize = sizeof(mi);
+            mi.fMask = MIIM_ID | MIIM_FTYPE | MIIM_STATE | MIIM_STRING;
+            mi.dwTypeData = v->desc;
+            mi.fState = MFS_ENABLED;
+            mi.wID = id_first + VERB_ID_OFFSET + i;
+            mi.fType = MFT_STRING;
+            if (v->submenu)
+            {
+                HMENU sub = CreatePopupMenu();
+
+                if (!insert_verbs(menu, sub, 0, i, id_first, flags, -1))
+                {
+                    DestroyMenu(sub);
+                    continue;
+                }
+                mi.fMask |= MIIM_SUBMENU;
+                mi.hSubMenu = sub;
+            }
+            if (!v->picture && v->icon)
+            {
+                v->picture = picture_from_icon(v->icon);
+                free(v->icon);
+                v->icon = NULL;
+            }
+            if (v->picture)
+            {
+                mi.fMask |= MIIM_BITMAP;
+                mi.hbmpItem = v->picture;
+            }
+            if (InsertMenuItemW(hmenu, pos, TRUE, &mi)) ++pos;
+        }
+    }
+    return pos - start;
+}
+
+static BOOL is_blocked_extension(const CLSID *clsid)
+{
+    static const WCHAR key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Blocked";
+    WCHAR name[40];
+
+    StringFromGUID2(clsid, name, ARRAY_SIZE(name));
+    return !RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_ANY, NULL, NULL, NULL) ||
+           !RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_ANY, NULL, NULL, NULL);
+}
+
+static void load_class_extensions(ContextMenu *menu, const WCHAR *cls, IDataObject *data)
+{
+    static const CLSID new_menu = {0xd969a300, 0xe7ff, 0x11d0, {0xa9, 0x3b, 0x00, 0xa0, 0xc9, 0x0f, 0x27, 0x19}};
+    WCHAR path[MAX_PATH + 40], name[MAX_PATH], value[64];
+    HKEY handlers, type = NULL;
+
+    swprintf(path, ARRAY_SIZE(path), L"%s\\shellex\\ContextMenuHandlers", cls);
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &handlers)) return;
+    RegOpenKeyExW(HKEY_CLASSES_ROOT, cls, 0, KEY_READ, &type);
+    for (DWORD i = 0; ; ++i)
+    {
+        DWORD size = ARRAY_SIZE(name), len = sizeof(value);
+        struct extension ext = {0}, *grown;
+        IShellExtInit *init;
+        unsigned int k;
+        HRESULT hr;
+
+        if (RegEnumKeyExW(handlers, i, name, &size, NULL, NULL, NULL, NULL)) break;
+        value[0] = 0;
+        RegGetValueW(handlers, name, NULL, RRF_RT_REG_SZ, NULL, value, &len);
+        if (FAILED(CLSIDFromString(value, &ext.clsid)) || value[0] != '{')
+            if (name[0] != '{' || FAILED(CLSIDFromString(name, &ext.clsid))) continue;
+        if (IsEqualCLSID(&ext.clsid, &CLSID_ShellLink)) continue;       /* our own, has nothing to add */
+        ext.last = IsEqualCLSID(&ext.clsid, &new_menu);
+        for (k = 0; k < menu->ext_count; ++k)
+            if (IsEqualCLSID(&ext.clsid, &menu->exts[k].clsid)) break;
+        if (k < menu->ext_count || is_blocked_extension(&ext.clsid)) continue;
+
+        hr = CoCreateInstance(&ext.clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IShellExtInit, (void **)&init);
+        if (SUCCEEDED(hr))
+        {
+            hr = IShellExtInit_Initialize(init, menu->pidl, data, type);
+            if (SUCCEEDED(hr)) hr = IShellExtInit_QueryInterface(init, &IID_IContextMenu, (void **)&ext.menu);
+            IShellExtInit_Release(init);
+        }
+        TRACE("extension %s of %s: %#lx\n", debugstr_w(name), debugstr_w(cls), hr);
+        if (FAILED(hr) || !ext.menu) continue;
+        if (!(grown = realloc(menu->exts, (menu->ext_count + 1) * sizeof(*grown))))
+        {
+            IContextMenu_Release(ext.menu);
+            break;
+        }
+        if (FAILED(IContextMenu_QueryInterface(ext.menu, &IID_IContextMenu2, (void **)&ext.menu2))) ext.menu2 = NULL;
+        if (FAILED(IContextMenu_QueryInterface(ext.menu, &IID_IContextMenu3, (void **)&ext.menu3))) ext.menu3 = NULL;
+        menu->exts = grown;
+        menu->exts[menu->ext_count++] = ext;
+    }
+    if (type) RegCloseKey(type);
+    RegCloseKey(handlers);
+}
+
+static void load_extensions(ContextMenu *menu, HWND hwnd)
+{
+    IDataObject *data = NULL;
+
+    if (menu->exts_loaded) return;
+    menu->exts_loaded = TRUE;
+    if (menu->cidl && (!menu->parent ||
+        FAILED(IShellFolder_GetUIObjectOf(menu->parent, hwnd, menu->cidl, (LPCITEMIDLIST *)menu->apidl,
+                                          &IID_IDataObject, NULL, (void **)&data)) || !data))
+        return;
+    if (menu->filetype[0]) load_class_extensions(menu, menu->filetype, data);
+    for (unsigned int i = 0; i < menu->class_count; ++i) load_class_extensions(menu, menu->classes[i], data);
+    if (data) IDataObject_Release(data);
+}
+
+/* which extension does a submenu belong to?  Messages for it go there (submenus are often filled when they open) */
+static void note_popups(ContextMenu *menu, HMENU hmenu, UINT from, UINT to, unsigned int ext)
+{
+    for (UINT i = from; i < to; ++i)
+    {
+        HMENU sub = GetSubMenu(hmenu, i);
+        struct extension_popup *grown;
+        unsigned int k;
+
+        if (!sub) continue;
+        for (k = 0; k < menu->popup_count; ++k) if (menu->popups[k].menu == sub) break;
+        if (k == menu->popup_count)
+        {
+            if (!(grown = realloc(menu->popups, (k + 1) * sizeof(*grown)))) return;
+            menu->popups = grown;
+            menu->popup_count = k + 1;
+        }
+        menu->popups[k].menu = sub;
+        menu->popups[k].ext = ext;
+        note_popups(menu, sub, 0, GetMenuItemCount(sub), ext);
+    }
+}
+
+/* verbs of programs, then the extensions, then a line; the highest id that was given away + 1 */
+static UINT insert_program_entries(ContextMenu *menu, HWND hwnd, HMENU hmenu, UINT pos, UINT id_first, UINT id_last, UINT flags, int def)
+{
+    UINT start = pos, next = EXT_ID_OFFSET, highest = 0;
+    BOOL line = TRUE;
+
+    menu->id_first = id_first;
+    menu->popup_count = 0;
+    if (id_first + EXT_ID_OFFSET >= id_last && menu->verb_count > id_last - id_first - VERB_ID_OFFSET) return 0;
+    pos += insert_verbs(menu, hmenu, pos, -1, id_first, flags, def);
+    if (pos > start) highest = VERB_ID_OFFSET + menu->verb_count;
+
+    if (id_first + EXT_ID_OFFSET < id_last) load_extensions(menu, hwnd);
+    for (unsigned int i = 0; i < 2 * menu->ext_count; ++i)
+    {
+        struct extension *ext = &menu->exts[i % menu->ext_count];
+        int before, added;
+        HRESULT hr;
+
+        if (ext->last != (i >= menu->ext_count)) continue;
+        if (ext->last) InsertMenuW(hmenu, pos++, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+        before = GetMenuItemCount(hmenu);
+        ext->first = next;
+        ext->count = 0;
+        if (id_first + next >= id_last) continue;
+        hr = IContextMenu_QueryContextMenu(ext->menu, hmenu, pos, id_first + next, id_last, flags);
+        added = GetMenuItemCount(hmenu) - before;
+        TRACE("extension %s: %#lx, %d entries\n", debugstr_guid(&ext->clsid), hr, added);
+        if (SUCCEEDED(hr)) ext->count = HRESULT_CODE(hr);
+        if (added <= 0) continue;
+        if (!ext->count) ext->count = 0x100;                /* one that does not tell how many ids it took */
+        next += ext->count;
+        highest = next;
+        note_popups(menu, hmenu, pos, pos + added, i % menu->ext_count);
+        pos += added;
+    }
+
+    /* no line at the top, never two in a row, one at the end */
+    for (UINT i = start; i < pos; )
+    {
+        MENUITEMINFOW mi = {0};
+
+        mi.cbSize = sizeof(mi);
+        mi.fMask = MIIM_FTYPE;
+        GetMenuItemInfoW(hmenu, i, TRUE, &mi);
+        if (!(mi.fType & MFT_SEPARATOR)) { line = FALSE; ++i; }
+        else if (line) { RemoveMenu(hmenu, i, MF_BYPOSITION); --pos; }
+        else { line = TRUE; ++i; }
+    }
+    if (pos > start && !line) InsertMenuW(hmenu, pos, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+    return highest;
+}
+
+static struct extension *extension_for_id(ContextMenu *menu, UINT id)
+{
+    for (unsigned int i = 0; i < menu->ext_count; ++i)
+        if (id >= menu->exts[i].first && id - menu->exts[i].first < menu->exts[i].count) return &menu->exts[i];
+    return NULL;
+}
+
+static HRESULT invoke_extension(struct extension *ext, const CMINVOKECOMMANDINFO *info, UINT id)
+{
+    CMINVOKECOMMANDINFOEX copy = {0};
+
+    memcpy(&copy, info, min(info->cbSize, sizeof(copy)));
+    copy.cbSize = min(info->cbSize, sizeof(copy));
+    copy.lpVerb = MAKEINTRESOURCEA(id - ext->first);
+    if (copy.cbSize >= FIELD_OFFSET(CMINVOKECOMMANDINFOEX, lpVerbW) + sizeof(copy.lpVerbW))
+        copy.lpVerbW = MAKEINTRESOURCEW(id - ext->first);
+    return IContextMenu_InvokeCommand(ext->menu, (CMINVOKECOMMANDINFO *)&copy);
+}
+
+static HRESULT extension_command_string(struct extension *ext, UINT id, UINT flags, UINT *reserved, char *name, UINT maxlen)
+{
+    char buffer[MAX_PATH];
+    HRESULT hr;
+
+    if (name && maxlen && (flags == GCS_VERBW || flags == GCS_HELPTEXTW)) *(WCHAR *)name = 0;
+    else if (name && maxlen && (flags == GCS_VERBA || flags == GCS_HELPTEXTA)) *name = 0;
+    hr = IContextMenu_GetCommandString(ext->menu, id - ext->first, flags, reserved, name, maxlen);
+    if (FAILED(hr) && name && maxlen && (flags == GCS_VERBW || flags == GCS_HELPTEXTW))
+    {
+        buffer[0] = 0;                                      /* one that knows the old form only */
+        hr = IContextMenu_GetCommandString(ext->menu, id - ext->first, flags == GCS_VERBW ? GCS_VERBA : GCS_HELPTEXTA,
+                                           reserved, buffer, ARRAY_SIZE(buffer));
+        if (SUCCEEDED(hr) && !MultiByteToWideChar(CP_ACP, 0, buffer, -1, (WCHAR *)name, maxlen)) hr = E_FAIL;
+    }
+    return hr;
+}
+
+static struct verb *verb_by_name(ContextMenu *menu, const char *name)
+{
+    char buffer[MAX_PATH];
+
+    for (unsigned int i = 0; i < menu->verb_count; ++i)
+        if (!menu->verbs[i].submenu &&
+            WideCharToMultiByte(CP_ACP, 0, menu->verbs[i].verb, -1, buffer, sizeof(buffer), NULL, NULL) &&
+            !stricmp(buffer, name)) return &menu->verbs[i];
+    return NULL;
+}
+
 static HRESULT WINAPI ItemMenu_QueryContextMenu(
 	IContextMenu3 *iface,
 	HMENU hmenu,
@@ -255,34 +600,21 @@ static HRESULT WINAPI ItemMenu_QueryContextMenu(
     if(!(CMF_DEFAULTONLY & uFlags) && This->cidl > 0)
     {
         HMENU hmenures = LoadMenuW(shell32_hInstance, MAKEINTRESOURCEW(MENU_SHV_FILE));
+        UINT highest;
 
+        if (indexMenu > (UINT)max(GetMenuItemCount(hmenu), 0)) indexMenu = max(GetMenuItemCount(hmenu), 0);
         Shell_MergeMenus(hmenu, GetSubMenu(hmenures, 0), indexMenu, idCmdFirst - FCIDM_BASE, idCmdLast, MM_SUBMENUSHAVEIDS);
         uIDMax = max_menu_id(GetSubMenu(hmenures, 0), idCmdFirst - FCIDM_BASE, idCmdLast);
 
         DestroyMenu(hmenures);
 
-        for (size_t i = 0; i < This->verb_count; ++i)
-        {
-            mi.cbSize = sizeof(mi);
-            mi.fMask = MIIM_ID | MIIM_FTYPE | MIIM_STATE | MIIM_STRING;
-            mi.dwTypeData = This->verbs[i].desc;
-            mi.fState = MFS_ENABLED;
-            mi.wID = idCmdFirst + VERB_ID_OFFSET + i;
-            mi.fType = MFT_STRING;
-            InsertMenuItemW(hmenu, i, MF_BYPOSITION, &mi);
-            uIDMax = max(uIDMax, mi.wID + 1);
-        }
-        if (This->verb_count)
-        {
-            mi.cbSize = sizeof(mi);
-            mi.fMask = MIIM_FTYPE;
-            mi.fType = MFT_SEPARATOR;
-            InsertMenuItemW(hmenu, This->verb_count, MF_BYPOSITION, &mi);
-        }
+        highest = insert_program_entries(This, NULL, hmenu, indexMenu, idCmdFirst, idCmdLast, uFlags,
+                                         This->verb_count ? default_verb_index(This) : -1);
+        uIDMax = max(uIDMax, (INT)(idCmdFirst + highest));
 
-        SetMenuDefaultItem(hmenu, 0, MF_BYPOSITION);
+        if (!(uFlags & CMF_NODEFAULT)) SetMenuDefaultItem(hmenu, indexMenu, MF_BYPOSITION);
 
-        if(uFlags & ~CMF_CANRENAME)
+        if (!(uFlags & CMF_CANRENAME))
             RemoveMenu(hmenu, FCIDM_SHVIEW_RENAME - FCIDM_BASE + idCmdFirst, MF_BYCOMMAND);
         else
         {
@@ -330,16 +662,21 @@ static HRESULT WINAPI ItemMenu_QueryContextMenu(
     return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
 }
 
-static void execute_verb(ContextMenu *menu, HWND hwnd, const WCHAR *verb)
+static void execute_verb(ContextMenu *menu, HWND hwnd, const struct verb *verb)
 {
-    for (unsigned int i = 0; i < menu->cidl; ++i)
+    /* MyOS: a verb of a folder's background is carried out for the folder itself */
+    for (unsigned int i = 0; i < max(menu->cidl, 1); ++i)
     {
-        LPITEMIDLIST abs_pidl = ILCombine(menu->pidl, menu->apidl[i]);
+        LPITEMIDLIST abs_pidl = menu->cidl ? ILCombine(menu->pidl, menu->apidl[i]) : ILClone(menu->pidl);
         SHELLEXECUTEINFOW info = {0};
         WCHAR dir[MAX_PATH], *slash;
 
         /* MyOS: default verb.  The item's own folder is the working directory. */
-        if (SHGetPathFromIDListW(abs_pidl, dir) && (slash = wcsrchr(dir, '\\')) && slash > dir + 2)
+        if (!menu->cidl)
+        {
+            if (SHGetPathFromIDListW(abs_pidl, dir)) info.lpDirectory = dir;
+        }
+        else if (SHGetPathFromIDListW(abs_pidl, dir) && (slash = wcsrchr(dir, '\\')) && slash > dir + 2)
         {
             *slash = 0;
             info.lpDirectory = dir;
@@ -348,8 +685,8 @@ static void execute_verb(ContextMenu *menu, HWND hwnd, const WCHAR *verb)
         info.cbSize = sizeof(info);
         info.fMask = SEE_MASK_IDLIST | SEE_MASK_CLASSNAME;
         info.lpIDList = abs_pidl;
-        info.lpClass = menu->filetype;
-        if (menu->myos_plain_open)
+        info.lpClass = verb->cls ? verb->cls : menu->filetype;
+        if (verb->plain || (menu->mixed && !verb->cls))     /* each file in the program for its own type */
         {
             /* MyOS: documents.  No class to look a verb up in: the file's name decides. */
             info.fMask = SEE_MASK_IDLIST;
@@ -357,7 +694,7 @@ static void execute_verb(ContextMenu *menu, HWND hwnd, const WCHAR *verb)
         }
         info.hwnd = hwnd;
         info.nShow = SW_SHOWNORMAL;
-        info.lpVerb = verb;
+        info.lpVerb = verb->verb;
         ShellExecuteExW(&info);
         ILFree(abs_pidl);
     }
@@ -899,11 +1236,16 @@ static void get_filetype(LPCITEMIDLIST pidl, WCHAR filetype[MAX_PATH])
 {
     if (_ILIsValue(pidl))
     {
-        char ext[64], filetypeA[64];
+        char ext[64], filetypeA[66] = {0};
 
         if (_ILGetExtension(pidl, ext, 64))
         {
-            HCR_MapTypeToValueA(ext, filetypeA, 64, TRUE);
+            /* MyOS: the buffer stayed as it was for an unknown extension: the type of the file asked for before */
+            if (!HCR_MapTypeToValueA(ext, filetypeA, 64, TRUE) || !filetypeA[0])
+            {
+                filetypeA[0] = '.';
+                strcpy(filetypeA + (ext[0] == '.' ? 0 : 1), ext);
+            }
             MultiByteToWideChar(CP_ACP, 0, filetypeA, -1, filetype, MAX_PATH);
         }
         else
@@ -911,7 +1253,7 @@ static void get_filetype(LPCITEMIDLIST pidl, WCHAR filetype[MAX_PATH])
             filetype[0] = 0;
         }
     }
-    else if (_ILIsFolder(pidl))
+    else if (_ILIsFolder(pidl) || _ILIsDrive(pidl))
     {
         wcscpy(filetype, L"Folder");
     }
@@ -925,6 +1267,7 @@ static void get_filetype(LPCITEMIDLIST pidl, WCHAR filetype[MAX_PATH])
     else
     {
         FIXME("Unknown pidl type.\n");
+        filetype[0] = 0;
     }
 }
 
@@ -1005,9 +1348,6 @@ static HRESULT WINAPI ItemMenu_InvokeCommand(
 {
     ContextMenu *This = impl_from_IContextMenu3(iface);
 
-    if (lpcmi->cbSize != sizeof(CMINVOKECOMMANDINFO))
-        FIXME("Is an EX structure\n");
-
     TRACE("(%p)->(invcom=%p verb=%p wnd=%p)\n",This,lpcmi,lpcmi->lpVerb, lpcmi->hwnd);
 
     if (IS_INTRESOURCE(lpcmi->lpVerb) && LOWORD(lpcmi->lpVerb) > FCIDM_SHVIEWLAST)
@@ -1019,12 +1359,14 @@ static HRESULT WINAPI ItemMenu_InvokeCommand(
     if (IS_INTRESOURCE(lpcmi->lpVerb))
     {
         unsigned int id = LOWORD(lpcmi->lpVerb);
+        struct extension *ext;
 
         if (id >= VERB_ID_OFFSET && id - VERB_ID_OFFSET < This->verb_count)
         {
-            execute_verb(This, lpcmi->hwnd, This->verbs[id - VERB_ID_OFFSET].verb);
+            execute_verb(This, lpcmi->hwnd, &This->verbs[id - VERB_ID_OFFSET]);
             return S_OK;
         }
+        if ((ext = extension_for_id(This, id))) return invoke_extension(ext, lpcmi, id);
 
         switch (id + FCIDM_BASE)
         {
@@ -1086,6 +1428,16 @@ static HRESULT WINAPI ItemMenu_InvokeCommand(
         else if (strcmp(lpcmi->lpVerb,"properties")==0)
             DoOpenProperties(This, lpcmi->hwnd);
         else {
+            /* MyOS: a verb by its name: the type's and the ones of programs, then the extensions are asked */
+            struct verb *verb = verb_by_name(This, lpcmi->lpVerb);
+
+            if (verb)
+            {
+                execute_verb(This, lpcmi->hwnd, verb);
+                return S_OK;
+            }
+            for (unsigned int i = 0; i < This->ext_count; ++i)
+                if (SUCCEEDED(IContextMenu_InvokeCommand(This->exts[i].menu, lpcmi))) return S_OK;
             FIXME("Unhandled string verb %s\n",debugstr_a(lpcmi->lpVerb));
             return E_FAIL;
         }
@@ -1101,6 +1453,9 @@ static HRESULT WINAPI ItemMenu_GetCommandString(IContextMenu3 *iface, UINT_PTR c
     HRESULT hr = S_OK;
 
     TRACE("(%p)->(%Ix, %#x, %p, %p, %u)\n", This, cmdid, flags, reserved, name, maxlen);
+
+    if (!(cmdid >> 16) && extension_for_id(This, cmdid))
+        return extension_command_string(extension_for_id(This, cmdid), cmdid, flags, reserved, name, maxlen);
 
     switch (flags)
     {
@@ -1169,17 +1524,35 @@ static HRESULT WINAPI ItemMenu_GetCommandString(IContextMenu3 *iface, UINT_PTR c
 static HRESULT WINAPI ContextMenu_HandleMenuMsg(IContextMenu3 *iface, UINT msg,
     WPARAM wParam, LPARAM lParam)
 {
-    ContextMenu *This = impl_from_IContextMenu3(iface);
-    FIXME("(%p)->(0x%x 0x%Ix 0x%Ix): stub\n", This, msg, wParam, lParam);
-    return E_NOTIMPL;
+    return IContextMenu3_HandleMenuMsg2(iface, msg, wParam, lParam, NULL);
 }
 
 static HRESULT WINAPI ContextMenu_HandleMenuMsg2(IContextMenu3 *iface, UINT msg,
     WPARAM wParam, LPARAM lParam, LRESULT *result)
 {
     ContextMenu *This = impl_from_IContextMenu3(iface);
-    FIXME("(%p)->(0x%x 0x%Ix 0x%Ix %p): stub\n", This, msg, wParam, lParam, result);
-    return E_NOTIMPL;
+    struct extension *ext = NULL;
+    HMENU popup = NULL;
+    LRESULT dummy = 0;
+    HRESULT hr = E_NOTIMPL;
+
+    TRACE("(%p)->(0x%x 0x%Ix 0x%Ix %p)\n", This, msg, wParam, lParam, result);
+
+    /* MyOS: what belongs to an extension's entries is its business */
+    switch (msg)
+    {
+    case WM_INITMENUPOPUP: popup = (HMENU)wParam; break;
+    case WM_MENUCHAR:      popup = (HMENU)lParam; break;
+    case WM_DRAWITEM:      ext = extension_for_id(This, ((DRAWITEMSTRUCT *)lParam)->itemID - This->id_first); break;
+    case WM_MEASUREITEM:   ext = extension_for_id(This, ((MEASUREITEMSTRUCT *)lParam)->itemID - This->id_first); break;
+    }
+    for (unsigned int i = 0; popup && i < This->popup_count; ++i)
+        if (This->popups[i].menu == popup) ext = &This->exts[This->popups[i].ext];
+    if (!ext) return E_NOTIMPL;
+    if (ext->menu3) hr = IContextMenu3_HandleMenuMsg2(ext->menu3, msg, wParam, lParam, result ? result : &dummy);
+    else if (ext->menu2) hr = IContextMenu2_HandleMenuMsg(ext->menu2, msg, wParam, lParam);
+    if (msg == WM_INITMENUPOPUP) note_popups(This, popup, 0, GetMenuItemCount(popup), ext - This->exts);
+    return hr;
 }
 
 static const IContextMenu3Vtbl ItemContextMenuVtbl =
@@ -1278,7 +1651,6 @@ static const IObjectWithSiteVtbl ObjectWithSiteVtbl =
 static WCHAR *get_verb_desc(HKEY key, const WCHAR *verb)
 {
     DWORD size = 0;
-    WCHAR *desc;
     DWORD ret;
 
     static const struct
@@ -1294,11 +1666,21 @@ static WCHAR *get_verb_desc(HKEY key, const WCHAR *verb)
         {L"runas", IDS_VERB_RUNAS},
     };
 
-    if ((ret = RegGetValueW(key, verb, NULL, RRF_RT_REG_SZ, NULL, NULL, &size)) == ERROR_MORE_DATA)
+    /* MyOS: "MUIVerb" comes before the default value; "@file,-id" = a text out of a file */
+    for (unsigned int i = 0; i < 2; ++i)
     {
-        desc = malloc(size);
-        RegGetValueW(key, verb, NULL, RRF_RT_REG_SZ, NULL, desc, &size);
-        return desc;
+        WCHAR text[512], loaded[512];
+
+        size = sizeof(text);
+        text[0] = 0;
+        ret = RegGetValueW(key, verb, i ? NULL : L"MUIVerb", RRF_RT_REG_SZ, NULL, text, &size);
+        if (ret || !text[0]) continue;
+        if (text[0] == '@')
+        {
+            if (FAILED(SHLoadIndirectString(text, loaded, ARRAY_SIZE(loaded), NULL)) || !loaded[0]) continue;
+            return wcsdup(loaded);
+        }
+        return wcsdup(text);
     }
 
     /* Some verbs appear to have builtin descriptions on Windows, which aren't
@@ -1313,74 +1695,144 @@ static WCHAR *get_verb_desc(HKEY key, const WCHAR *verb)
     return wcsdup(verb);
 }
 
+static BOOL verb_value(HKEY shell, const WCHAR *verb, const WCHAR *name, WCHAR *buffer, DWORD count)
+{
+    DWORD size = count * sizeof(WCHAR);
+
+    if (!buffer) return !RegGetValueW(shell, verb, name, RRF_RT_ANY, NULL, NULL, NULL);
+    buffer[0] = 0;
+    return !RegGetValueW(shell, verb, name, RRF_RT_REG_SZ, NULL, buffer, &size) && buffer[0];
+}
+
+static int add_verb(ContextMenu *menu, WCHAR *desc, const WCHAR *name, const WCHAR *cls, int parent)
+{
+    struct verb *grown;
+
+    if (!desc || menu->verb_count >= EXT_ID_OFFSET - VERB_ID_OFFSET ||
+        !(grown = realloc(menu->verbs, (menu->verb_count + 1) * sizeof(*grown))))
+    {
+        free(desc);
+        return -1;
+    }
+    menu->verbs = grown;
+    grown += menu->verb_count;
+    memset(grown, 0, sizeof(*grown));
+    grown->desc = desc;
+    grown->verb = wcsdup(name);
+    grown->cls = cls ? wcsdup(cls) : NULL;
+    grown->parent = parent;
+    return menu->verb_count++;
+}
+
+/* MyOS: the verbs registered under one class.  For the classes that are not the file's own type an entry needs a
+ * command line: one that nobody can carry out is worse than none. */
+static void add_class_verbs(ContextMenu *menu, const WCHAR *cls, BOOL own_type, int parent, int depth)
+{
+    WCHAR path[2 * MAX_PATH], name[MAX_PATH], value[MAX_PATH];
+    HKEY shell;
+
+    swprintf(path, ARRAY_SIZE(path), L"%s\\shell", cls);
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &shell)) return;
+    for (DWORD i = 0; ; ++i)
+    {
+        DWORD size = ARRAY_SIZE(name);
+        BOOL submenu;
+        size_t k;
+        int at;
+
+        if (RegEnumKeyExW(shell, i, name, &size, NULL, NULL, NULL, NULL)) break;
+        if (verb_value(shell, name, L"LegacyDisable", NULL, 0) ||
+            verb_value(shell, name, L"ProgrammaticAccessOnly", NULL, 0)) continue;
+        submenu = depth < 3 && (verb_value(shell, name, L"SubCommands", NULL, 0) ||
+                                verb_value(shell, name, L"ExtendedSubCommandsKey", NULL, 0));
+        swprintf(path, ARRAY_SIZE(path), L"%s\\command", name);
+        if (!own_type && !submenu && !verb_value(shell, path, NULL, value, ARRAY_SIZE(value))) continue;
+        for (k = 0; k < menu->verb_count; ++k)
+            if (menu->verbs[k].parent == parent && !wcsicmp(menu->verbs[k].verb, name)) break;
+        if (k < menu->verb_count) continue;                 /* the more special class has it already */
+        if ((at = add_verb(menu, get_verb_desc(shell, name), name, own_type ? NULL : cls, parent)) < 0) continue;
+        menu->verbs[at].submenu = submenu;
+        menu->verbs[at].extended = verb_value(shell, name, L"Extended", NULL, 0);
+        if (verb_value(shell, name, L"Icon", value, ARRAY_SIZE(value))) menu->verbs[at].icon = wcsdup(value);
+        TRACE("Found verb %s of %s, description %s.\n", debugstr_w(name), debugstr_w(cls), debugstr_w(menu->verbs[at].desc));
+        if (!submenu) continue;
+        if (verb_value(shell, name, L"ExtendedSubCommandsKey", value, ARRAY_SIZE(value)))
+            add_class_verbs(menu, value, FALSE, at, depth + 1);
+        else
+        {
+            swprintf(path, ARRAY_SIZE(path), L"%s\\shell\\%s", cls, name);
+            add_class_verbs(menu, path, FALSE, at, depth + 1);
+        }
+    }
+    RegCloseKey(shell);
+}
+
+static void add_class(ContextMenu *menu, const WCHAR *prefix, const WCHAR *name)
+{
+    if (menu->class_count < ARRAY_SIZE(menu->classes))
+        swprintf(menu->classes[menu->class_count++], ARRAY_SIZE(menu->classes[0]), L"%s%s", prefix, name);
+}
+
+/* MyOS: what programs may have registered entries for, besides the file's own type */
+static void build_class_list(ContextMenu *menu)
+{
+    WCHAR path[MAX_PATH], ext[70], kind[64];
+    DWORD size = sizeof(kind);
+    LPITEMIDLIST full;
+    char first[64];
+    BOOL real;
+
+    if (!menu->cidl || !(full = ILCombine(menu->pidl, menu->apidl[0]))) return;
+    real = SHGetPathFromIDListW(full, path) && path[0];
+    ILFree(full);
+    if (!real) return;                                      /* the control panel, a printer ... */
+
+    if (_ILIsValue(menu->apidl[0]))
+    {
+        if (_ILGetExtension(menu->apidl[0], first, sizeof(first)))
+        {
+            ext[0] = '.';
+            MultiByteToWideChar(CP_ACP, 0, first, -1, ext + 1, ARRAY_SIZE(ext) - 1);
+            add_class(menu, L"SystemFileAssociations\\", ext);
+            if (!RegGetValueW(HKEY_CLASSES_ROOT, ext, L"PerceivedType", RRF_RT_REG_SZ, NULL, kind, &size) && kind[0])
+                add_class(menu, L"SystemFileAssociations\\", kind);
+        }
+        add_class(menu, L"*", L"");
+    }
+    else add_class(menu, _ILIsDrive(menu->apidl[0]) ? L"Drive" : L"Directory", L"");
+    add_class(menu, L"AllFilesystemObjects", L"");
+}
+
 static void build_verb_list(ContextMenu *menu)
 {
-    HKEY type_key, shell_key;
-    size_t verb_capacity;
-    WCHAR *verb_buffer;
-    DWORD ret;
-
     if (!menu->cidl)
         return;
 
     get_filetype(menu->apidl[0], menu->filetype);
 
-    /* If all of the files are not of the same type, we can't do anything
-     * with them. */
-    if (menu->cidl > 1)
+    for (unsigned int i = 1; i < menu->cidl; ++i)
     {
         WCHAR other_filetype[MAX_PATH];
 
-        for (unsigned int i = 1; i < menu->cidl; ++i)
-        {
-            get_filetype(menu->apidl[i], other_filetype);
-            if (wcscmp(menu->filetype, other_filetype))
-                return;
-        }
+        get_filetype(menu->apidl[i], other_filetype);
+        if (wcscmp(menu->filetype, other_filetype)) menu->mixed = TRUE;
     }
 
-    if ((ret = RegOpenKeyExW(HKEY_CLASSES_ROOT, menu->filetype, 0, KEY_READ, &type_key)))
-        return;
+    if (menu->filetype[0]) add_class_verbs(menu, menu->filetype, TRUE, -1, 0);
 
-    if ((ret = RegOpenKeyExW(type_key, L"shell", 0, KEY_READ, &shell_key)))
+    /* MyOS: documents.  A file of a type nothing is registered for has no verbs at all, and a
+     * file manager that opens files with "the default item of the context menu" (Open
+     * Salamander) then did nothing.  Windows offers "Open" for every file (it ends in "Open
+     * with"); here it ends in the MyOS program for the type (shlexec.c, myos_open_document). */
+    if (!menu->verb_count && menu->cidl == 1 && wcscmp(menu->filetype, L"Folder") && wcsncmp(menu->filetype, L"CLSID\\", 6))
     {
-        RegCloseKey(type_key);
-        return;
+        int at = add_verb(menu, wcsdup(PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN ? L"\u00d6&ffnen" : L"&Open"), L"open", NULL, -1);
+
+        if (at >= 0) menu->verbs[at].plain = TRUE;
     }
 
-    verb_capacity = 256;
-    verb_buffer = malloc(verb_capacity * sizeof(WCHAR));
-    for (unsigned int i = 0; ; ++i)
-    {
-        DWORD size = verb_capacity;
-        WCHAR *desc;
-
-        ret = RegEnumKeyExW(shell_key, i, verb_buffer, &size, NULL, NULL, NULL, NULL);
-        if (ret == ERROR_MORE_DATA)
-        {
-            verb_capacity = size;
-            verb_buffer = realloc(verb_buffer, verb_capacity * sizeof(WCHAR));
-            ret = RegEnumKeyExW(shell_key, i, verb_buffer, &size, NULL, NULL, NULL, NULL);
-        }
-        if (ret)
-            break;
-
-        if (!(desc = get_verb_desc(shell_key, verb_buffer)))
-            continue;
-
-        menu->verbs = realloc(menu->verbs, (menu->verb_count + 1) * sizeof(*menu->verbs));
-        menu->verbs[menu->verb_count].verb = wcsdup(verb_buffer);
-        menu->verbs[menu->verb_count].desc = desc;
-        ++menu->verb_count;
-
-        TRACE("Found verb %s, description %s.\n", debugstr_w(verb_buffer), debugstr_w(desc));
-    }
-
-    RegCloseKey(shell_key);
-
-    /* TODO: Enumerate the shellex key as well. */
-
-    RegCloseKey(type_key);
+    build_class_list(menu);
+    for (unsigned int i = 0; i < menu->class_count; ++i) add_class_verbs(menu, menu->classes[i], FALSE, -1, 0);
 }
 
 HRESULT ItemMenu_Constructor(IShellFolder *parent, LPCITEMIDLIST pidl, const LPCITEMIDLIST *apidl, UINT cidl,
@@ -1406,27 +1858,6 @@ HRESULT ItemMenu_Constructor(IShellFolder *parent, LPCITEMIDLIST pidl, const LPC
     This->desktop = FALSE;
 
     build_verb_list(This);
-    /* MyOS: documents.  A file of a type nothing is registered for has no verbs at all, and a
-     * file manager that opens files with "the default item of the context menu" (Open
-     * Salamander) then did nothing.  Windows offers "Open" for every file (it ends in "Open
-     * with"); here it ends in the MyOS program for the type (shlexec.c, myos_open_document). */
-    if (!This->verb_count && cidl == 1 && wcscmp(This->filetype, L"Folder") && wcsncmp(This->filetype, L"CLSID\\", 6))
-    {
-        WCHAR *desc = wcsdup(PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN ? L"\u00d6&ffnen" : L"&Open");
-        WCHAR *verb = wcsdup(L"open");
-        if (desc && verb && (This->verbs = malloc(sizeof(*This->verbs))))
-        {
-            This->verbs[0].verb = verb;
-            This->verbs[0].desc = desc;
-            This->verb_count = 1;
-            This->myos_plain_open = TRUE;
-        }
-        else
-        {
-            free(desc);
-            free(verb);
-        }
-    }
 
     hr = IContextMenu3_QueryInterface(&This->IContextMenu3_iface, riid, pObj);
     IContextMenu3_Release(&This->IContextMenu3_iface);
@@ -1466,9 +1897,14 @@ static HRESULT WINAPI BackgroundMenu_QueryContextMenu(
     }
     else
     {
+        UINT highest;
+
+        if (indexMenu > (UINT)max(GetMenuItemCount(hMenu), 0)) indexMenu = max(GetMenuItemCount(hMenu), 0);
         Shell_MergeMenus (hMenu, GetSubMenu(hMyMenu,0), indexMenu,
                           idCmdFirst - FCIDM_BASE, idCmdLast, MM_SUBMENUSHAVEIDS);
         idMax = max_menu_id(GetSubMenu(hMyMenu, 0), idCmdFirst - FCIDM_BASE, idCmdLast);
+        highest = insert_program_entries(This, NULL, hMenu, indexMenu, idCmdFirst, idCmdLast, uFlags, -1);
+        idMax = max(idMax, idCmdFirst + highest);
         hr =  MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, idMax-idCmdFirst);
     }
     DestroyMenu(hMyMenu);
@@ -1514,6 +1950,25 @@ static HRESULT WINAPI BackgroundMenu_InvokeCommand(
 
     TRACE("(%p)->(invcom=%p verb=%p wnd=%p)\n", This, lpcmi, lpcmi->lpVerb, lpcmi->hwnd);
 
+    /* MyOS: an entry of another program */
+    if (!HIWORD(lpcmi->lpVerb))
+    {
+        unsigned int id = LOWORD(lpcmi->lpVerb);
+        struct extension *ext = extension_for_id(This, id);
+
+        if (ext) return invoke_extension(ext, lpcmi, id);
+        if (id >= VERB_ID_OFFSET && id - VERB_ID_OFFSET < This->verb_count)
+        {
+            execute_verb(This, lpcmi->hwnd, &This->verbs[id - VERB_ID_OFFSET]);
+            return S_OK;
+        }
+    }
+    else if (verb_by_name(This, lpcmi->lpVerb))
+    {
+        execute_verb(This, lpcmi->hwnd, verb_by_name(This, lpcmi->lpVerb));
+        return S_OK;
+    }
+
     /* get the active IShellView */
     if ((browser = (IShellBrowser*)SendMessageA(lpcmi->hwnd, CWM_GETISHELLBROWSER, 0, 0)))
     {
@@ -1543,7 +1998,13 @@ static HRESULT WINAPI BackgroundMenu_InvokeCommand(
         }
         else
         {
-            FIXME("please report: unknown verb %s\n", debugstr_a(lpcmi->lpVerb));
+            HRESULT hr = E_FAIL;
+
+            for (unsigned int i = 0; i < This->ext_count && FAILED(hr); ++i)
+                hr = IContextMenu_InvokeCommand(This->exts[i].menu, lpcmi);
+            if (view) IShellView_Release(view);
+            if (FAILED(hr)) FIXME("please report: unknown verb %s\n", debugstr_a(lpcmi->lpVerb));
+            return hr;
         }
     }
     else
@@ -1597,6 +2058,9 @@ static HRESULT WINAPI BackgroundMenu_GetCommandString(
 
     TRACE("(%p)->(idcom=%Ix flags=%x %p name=%p len=%x)\n",This, idCommand, uFlags, lpReserved, lpszName, uMaxNameLen);
 
+    if (!(idCommand >> 16) && extension_for_id(This, idCommand))
+        return extension_command_string(extension_for_id(This, idCommand), idCommand, uFlags, lpReserved, lpszName, uMaxNameLen);
+
     switch (uFlags)
     {
     case GCS_HELPTEXTA:
@@ -1615,6 +2079,8 @@ static HRESULT WINAPI BackgroundMenu_GetCommandString(
             cmdW = L"properties";
             break;
         }
+        if (idCommand >= VERB_ID_OFFSET && idCommand - VERB_ID_OFFSET < This->verb_count)
+            cmdW = This->verbs[idCommand - VERB_ID_OFFSET].verb;
 
         if (!cmdW)
         {
@@ -1679,6 +2145,25 @@ HRESULT BackgroundMenu_Constructor(IShellFolder *parent, BOOL desktop, REFIID ri
 
     This->desktop = desktop;
     if (parent) IShellFolder_AddRef(parent);
+
+    /* MyOS: what programs registered for the background of a folder ("Open Git Bash here") */
+    if (parent)
+    {
+        IPersistFolder2 *folder;
+        WCHAR path[MAX_PATH];
+
+        if (SUCCEEDED(IShellFolder_QueryInterface(parent, &IID_IPersistFolder2, (void **)&folder)))
+        {
+            if (FAILED(IPersistFolder2_GetCurFolder(folder, &This->pidl))) This->pidl = NULL;
+            IPersistFolder2_Release(folder);
+        }
+        if (This->pidl && SHGetPathFromIDListW(This->pidl, path) && path[0])
+        {
+            if (desktop) add_class(This, L"DesktopBackground", L"");
+            add_class(This, L"Directory\\Background", L"");
+            for (unsigned int i = 0; i < This->class_count; ++i) add_class_verbs(This, This->classes[i], FALSE, -1, 0);
+        }
+    }
 
     hr = IContextMenu3_QueryInterface(&This->IContextMenu3_iface, riid, pObj);
     IContextMenu3_Release(&This->IContextMenu3_iface);

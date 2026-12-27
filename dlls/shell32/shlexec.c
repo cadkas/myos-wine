@@ -85,6 +85,25 @@ static BOOL SHELL_ArgifyW(WCHAR* out, int len, const WCHAR* fmt, const WCHAR* lp
 
     while (*fmt)
     {
+        /* MyOS: %V and %D = the item, %W = its folder ("Open Git Bash here": "--cd=%v."); %windir% and the like are none of them */
+        if (*fmt == '%' && fmt[1] && wcschr(L"vVdDwW", fmt[1]) && !iswalnum(fmt[2]) && fmt[2] != '_' && lpFile)
+        {
+            WCHAR item[MAX_PATH], *slash;
+
+            lstrcpynW(item, lpFile, ARRAY_SIZE(item));
+            if ((fmt[1] == 'w' || fmt[1] == 'W') && !(GetFileAttributesW(item) & FILE_ATTRIBUTE_DIRECTORY) &&
+                (slash = wcsrchr(item, '\\')))
+                slash[slash == item + 2 ? 1 : 0] = 0;
+            used += lstrlenW(item);
+            if (used < len)
+            {
+                lstrcpyW(res, item);
+                res += lstrlenW(item);
+            }
+            found_p1 = TRUE;
+            fmt += 2;
+            continue;
+        }
         if (*fmt == '%')
         {
             switch (*++fmt)
