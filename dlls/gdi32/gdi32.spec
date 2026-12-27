@@ -133,6 +133,7 @@
 @ stdcall D3DKMTGetDeviceState(ptr) win32u.NtGdiDdDDIGetDeviceState
 @ stdcall D3DKMTGetDisplayModeList(ptr) win32u.NtGdiDdDDIGetDisplayModeList
 @ stdcall D3DKMTGetScanLine(ptr) win32u.NtGdiDdDDIGetScanLine
+@ stdcall D3DKMTGetSharedPrimaryHandle(ptr) win32u.NtGdiDdDDIGetSharedPrimaryHandle
 @ stdcall D3DKMTLock(ptr) win32u.NtGdiDdDDILock
 @ stdcall D3DKMTLock2(ptr) win32u.NtGdiDdDDILock2
 @ stdcall D3DKMTMakeResident(ptr) win32u.NtGdiDdDDIMakeResident
@@ -154,6 +155,7 @@
 @ stdcall D3DKMTOpenSynchronizationObject(ptr) win32u.NtGdiDdDDIOpenSynchronizationObject
 @ stdcall D3DKMTPresent(ptr) win32u.NtGdiDdDDIPresent
 @ stdcall D3DKMTQueryAdapterInfo(ptr) win32u.NtGdiDdDDIQueryAdapterInfo
+@ stdcall D3DKMTQueryAllocationResidency(ptr) win32u.NtGdiDdDDIQueryAllocationResidency
 @ stdcall D3DKMTQueryResourceInfo(ptr) win32u.NtGdiDdDDIQueryResourceInfo
 @ stdcall D3DKMTQueryResourceInfoFromNtHandle(ptr) win32u.NtGdiDdDDIQueryResourceInfoFromNtHandle
 @ stdcall D3DKMTQueryStatistics(ptr) win32u.NtGdiDdDDIQueryStatistics
@@ -171,6 +173,7 @@
 @ stdcall D3DKMTSetVidPnSourceOwner(ptr) win32u.NtGdiDdDDISetVidPnSourceOwner
 @ stdcall D3DKMTSetVidPnSourceOwner1(ptr)
 @ stdcall D3DKMTShareObjects(long ptr ptr long ptr) win32u.NtGdiDdDDIShareObjects
+@ stdcall D3DKMTSignalSynchronizationObject(ptr) win32u.NtGdiDdDDISignalSynchronizationObject
 @ stdcall D3DKMTSignalSynchronizationObject2(ptr)
 @ stdcall D3DKMTSignalSynchronizationObjectFromCpu(ptr) win32u.NtGdiDdDDISignalSynchronizationObjectFromCpu
 @ stdcall D3DKMTSignalSynchronizationObjectFromGpu(ptr) win32u.NtGdiDdDDISignalSynchronizationObjectFromGpu
@@ -184,6 +187,7 @@
 @ stdcall D3DKMTUnregisterTrimNotification(ptr)
 @ stdcall D3DKMTUpdateGpuVirtualAddress(ptr) win32u.NtGdiDdDDIUpdateGpuVirtualAddress
 @ stdcall D3DKMTWaitForIdle(ptr) win32u.NtGdiDdDDIWaitForIdle
+@ stdcall D3DKMTWaitForSynchronizationObject(ptr) win32u.NtGdiDdDDIWaitForSynchronizationObject
 @ stdcall D3DKMTWaitForSynchronizationObject2(ptr)
 @ stdcall D3DKMTWaitForSynchronizationObjectFromCpu(ptr) win32u.NtGdiDdDDIWaitForSynchronizationObjectFromCpu
 @ stdcall D3DKMTWaitForSynchronizationObjectFromGpu(ptr) win32u.NtGdiDdDDIWaitForSynchronizationObjectFromGpu
