@@ -197,6 +197,8 @@ static inline BOOL is_conversion_to_ansi_lossy(LPCWSTR textW, int lenW)
     return ret;
 }
 
+static BOOL utf8_mark;                  /* MyOS (0165): the open UTF-8 file begins with the mark EF BB BF */
+
 typedef enum
 {
     SAVED_OK,
@@ -244,7 +246,11 @@ static SAVE_STATUS DoSaveFile(LPCWSTR szFileName, ENCODING enc)
         break;
 
     case ENCODING_UTF8:
-        size = WideCharToMultiByte(CP_UTF8, 0, textW, lenW, NULL, 0, NULL, NULL);
+    {
+        const WCHAR *from = utf8_mark ? textW : textW + 1;
+        int count = utf8_mark ? lenW : lenW - 1;
+
+        size = WideCharToMultiByte(CP_UTF8, 0, from, count, NULL, 0, NULL, NULL);
         pBytes = HeapAlloc(GetProcessHeap(), 0, size);
         if (!pBytes)
         {
@@ -252,9 +258,10 @@ static SAVE_STATUS DoSaveFile(LPCWSTR szFileName, ENCODING enc)
             HeapFree(GetProcessHeap(), 0, textW);
             return SAVE_FAILED;
         }
-        WideCharToMultiByte(CP_UTF8, 0, textW, lenW, pBytes, size, NULL, NULL);
+        WideCharToMultiByte(CP_UTF8, 0, from, count, pBytes, size, NULL, NULL);
         HeapFree(GetProcessHeap(), 0, textW);
         break;
+    }
 
     default:
         if (is_conversion_to_ansi_lossy(textW+1, lenW-1)
@@ -326,10 +333,27 @@ BOOL DoCloseFile(void)
         } /* switch */
     } /* if */
 
-    SetFileNameAndEncoding(L"", ENCODING_ANSI);
+    SetFileNameAndEncoding(L"", ENCODING_UTF8);
+    utf8_mark = FALSE;
 
     UpdateWindowCaption();
     return(TRUE);
+}
+
+/* only whole UTF-8 characters (the last one may be cut off: a look at the beginning of a file) */
+static BOOL is_utf8(const BYTE *p, int size)
+{
+    int i = 0, k, len;
+
+    while (i < size)
+    {
+        if (p[i] < 0x80) { i++; continue; }
+        len = p[i] >= 0xc2 && p[i] < 0xe0 ? 2 : p[i] >= 0xe0 && p[i] < 0xf0 ? 3 : p[i] >= 0xf0 && p[i] < 0xf5 ? 4 : 0;
+        if (!len) return FALSE;
+        for (k = 1; k < len && i + k < size; k++) if ((p[i + k] & 0xc0) != 0x80) return FALSE;
+        i += len;
+    }
+    return TRUE;
 }
 
 static inline ENCODING detect_encoding_of_buffer(const void* buffer, int size)
@@ -348,7 +372,7 @@ static inline ENCODING detect_encoding_of_buffer(const void* buffer, int size)
         else if (flags & IS_TEXT_UNICODE_REVERSE_SIGNATURE)
             return ENCODING_UTF16BE;
         else
-            return ENCODING_ANSI;
+            return is_utf8(buffer, size) ? ENCODING_UTF8 : ENCODING_ANSI;
     }
 }
 
@@ -404,6 +428,7 @@ void DoOpenFile(LPCWSTR szFileName, ENCODING enc)
 
     size = dwNumRead;
 
+    utf8_mark = size >= 3 && !memcmp(pTemp, "\xef\xbb\xbf", 3);
     if (enc == ENCODING_AUTO)
         enc = detect_encoding_of_buffer(pTemp, size);
     else if (size >= 2 && (enc==ENCODING_UTF16LE || enc==ENCODING_UTF16BE))

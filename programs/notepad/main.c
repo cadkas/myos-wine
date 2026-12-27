@@ -762,7 +762,7 @@ static void HandleCommandLine(LPWSTR cmdline)
             {
 
                 HANDLE file;
-                SetFileNameAndEncoding(file_name, ENCODING_ANSI);
+                SetFileNameAndEncoding(file_name, ENCODING_UTF8);
 
                 file = CreateFileW(file_name, GENERIC_WRITE, FILE_SHARE_WRITE,
                                    NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
