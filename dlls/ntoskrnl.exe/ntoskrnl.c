@@ -2724,9 +2724,21 @@ PRKTHREAD WINAPI KeGetCurrentThread(void)
 
         /* FIXME: we shouldn't need it, GetCurrentThread() should be client thread already */
         if (GetCurrentThreadId() == request_thread)
+        {
             handle = OpenThread( MAXIMUM_ALLOWED, FALSE, client_tid );
+            /* MyOS (0092): if the client thread exited while its IOCTL/IRP was in flight,
+             * OpenThread returns NULL; fall back to the request thread so KeGetCurrentThread()
+             * never returns NULL and crashes KeEnterCriticalRegion() in winedevice.exe. */
+            if (!handle) handle = GetCurrentThread();
+        }
 
-        kernel_object_from_handle( handle, PsThreadType, (void**)&thread );
+        if (kernel_object_from_handle( handle, PsThreadType, (void**)&thread ) &&
+            handle != GetCurrentThread())
+        {
+            NtClose( handle );
+            handle = GetCurrentThread();
+            kernel_object_from_handle( handle, PsThreadType, (void**)&thread );
+        }
         if (handle != GetCurrentThread()) NtClose( handle );
 
         NtCurrentTeb()->Instrumentation[1] = thread;
