@@ -47,6 +47,15 @@ WINE_DEFAULT_DEBUG_CHANNEL(winhttp);
 
 void send_callback( struct object_header *hdr, DWORD status, void *info, DWORD buflen )
 {
+    /* MyOS: once the program has closed the handle, the only notification it still gets is
+     * HANDLE_CLOSING.  A task that was already running went on to report READ_COMPLETE /
+     * DATA_AVAILABLE for a request the program had given up; Office ends itself on a read
+     * completion it has no buffer for any more. */
+    if (hdr->closed && status != WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING)
+    {
+        TRACE( "%p, %#lx dropped, the handle is closed\n", hdr, status );
+        return;
+    }
     if (hdr->callback && (hdr->notify_mask & status))
     {
         TRACE( "%p, %#lx, %p, %lu, %lu\n", hdr, status, info, buflen, hdr->recursion_count );

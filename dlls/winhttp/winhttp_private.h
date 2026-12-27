@@ -50,6 +50,7 @@ struct object_header
     WINHTTP_STATUS_CALLBACK callback;
     DWORD notify_mask;
     LONG recursion_count;
+    LONG closed;          /* MyOS: WinHttpCloseHandle was called on the handle */
     struct list entry;
 };
 

@@ -136,6 +136,7 @@ BOOL free_handle( HINTERNET hinternet )
             hdr = handles[handle];
             TRACE( "destroying handle %Ix for object %p\n", handle + 1, hdr );
             handles[handle] = NULL;
+            InterlockedExchange( &hdr->closed, 1 );
             ret = TRUE;
         }
     }
