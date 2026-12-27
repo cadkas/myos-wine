@@ -75,7 +75,21 @@ typedef struct
     xmlXPathObjectPtr result;
     int resultPos;
     IEnumVARIANT *enumvariant;
+    xmlChar *query;         /* MyOS: what was asked for, NULL for lists that are made in another way */
 } domselection;
+
+static HRESULT run_query( domselection *This, xmlNodePtr node, const xmlChar *query );
+
+/* MyOS: takes one node of the result out of the document and out of the selection.  It lives on for whoever holds it, until the document goes */
+static void remove_result_node( domselection *This, int index )
+{
+    xmlNodePtr node = xmlXPathNodeSetItem( This->result->nodesetval, index );
+
+    xmlXPathNodeSetRemove( This->result->nodesetval, index );
+    if (!node || node->type == XML_NAMESPACE_DECL || !node->parent) return;
+    xmlUnlinkNode( node );
+    xmldoc_add_orphan( node->doc, node );
+}
 
 static HRESULT selection_get_item(IUnknown *iface, LONG index, VARIANT* item)
 {
@@ -169,6 +183,7 @@ static ULONG WINAPI domselection_Release(
     if ( ref == 0 )
     {
         xmlXPathFreeObject(This->result);
+        free(This->query);
         if (This->node)
             xmldoc_release(This->node->doc);
         if (This->enumvariant) IEnumVARIANT_Release(This->enumvariant);
@@ -311,8 +326,13 @@ static HRESULT WINAPI domselection_get_expr(
         BSTR *p)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)->(%p)\n", This, p);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%p)\n", This, p);
+
+    if (!p) return E_INVALIDARG;
+    *p = NULL;
+    if (!This->query) return E_FAIL;
+    return (*p = bstr_from_xmlChar( This->query )) ? S_OK : E_OUTOFMEMORY;
 }
 
 static HRESULT WINAPI domselection_put_expr(
@@ -320,8 +340,17 @@ static HRESULT WINAPI domselection_put_expr(
         BSTR p)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)->(%s)\n", This, debugstr_w(p));
-    return E_NOTIMPL;
+    xmlChar *query;
+    HRESULT hr;
+
+    TRACE("(%p)->(%s)\n", This, debugstr_w(p));
+
+    if (!p) return E_INVALIDARG;
+    if (!This->node) return E_FAIL;
+    if (!(query = xmlchar_from_wchar( p ))) return E_OUTOFMEMORY;
+    hr = run_query( This, This->node, query );
+    free( query );
+    return hr;
 }
 
 static HRESULT WINAPI domselection_get_context(
@@ -329,8 +358,13 @@ static HRESULT WINAPI domselection_get_context(
         IXMLDOMNode **node)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)->(%p)\n", This, node);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%p)\n", This, node);
+
+    if (!node) return E_INVALIDARG;
+    *node = NULL;
+    if (!This->node) return E_FAIL;
+    return (*node = create_node( This->node )) ? S_OK : E_OUTOFMEMORY;
 }
 
 static HRESULT WINAPI domselection_putref_context(
@@ -338,8 +372,13 @@ static HRESULT WINAPI domselection_putref_context(
         IXMLDOMNode *node)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)->(%p)\n", This, node);
-    return E_NOTIMPL;
+    xmlnode *obj;
+
+    TRACE("(%p)->(%p)\n", This, node);
+
+    if (!node || !(obj = get_node_obj( node )) || !obj->node) return E_INVALIDARG;
+    if (!This->query) return E_FAIL;
+    return run_query( This, obj->node, This->query );
 }
 
 static HRESULT WINAPI domselection_peekNode(
@@ -347,8 +386,13 @@ static HRESULT WINAPI domselection_peekNode(
         IXMLDOMNode **node)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)->(%p)\n", This, node);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%p)\n", This, node);
+
+    if (!node) return E_INVALIDARG;
+    *node = NULL;
+    if (This->resultPos >= xmlXPathNodeSetGetLength(This->result->nodesetval)) return S_FALSE;
+    return (*node = create_node( xmlXPathNodeSetItem(This->result->nodesetval, This->resultPos) )) ? S_OK : E_OUTOFMEMORY;
 }
 
 static HRESULT WINAPI domselection_matches(
@@ -357,8 +401,18 @@ static HRESULT WINAPI domselection_matches(
         IXMLDOMNode **out_node)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)->(%p %p)\n", This, node, out_node);
-    return E_NOTIMPL;
+    xmlnode *obj;
+    int i;
+
+    TRACE("(%p)->(%p %p)\n", This, node, out_node);
+
+    if (!node || !out_node) return E_INVALIDARG;
+    *out_node = NULL;
+    if (!(obj = get_node_obj( node ))) return E_INVALIDARG;
+    for (i = 0; i < xmlXPathNodeSetGetLength(This->result->nodesetval); i++)
+        if (xmlXPathNodeSetItem(This->result->nodesetval, i) == obj->node)
+            return domselection_get_context( iface, out_node );
+    return S_FALSE;
 }
 
 static HRESULT WINAPI domselection_removeNext(
@@ -366,16 +420,25 @@ static HRESULT WINAPI domselection_removeNext(
         IXMLDOMNode **node)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)->(%p)\n", This, node);
-    return E_NOTIMPL;
+    HRESULT hr;
+
+    TRACE("(%p)->(%p)\n", This, node);
+
+    if ((hr = domselection_peekNode( iface, node )) == S_OK) remove_result_node( This, This->resultPos );
+    return hr;
 }
 
 static HRESULT WINAPI domselection_removeAll(
         IXMLDOMSelection* iface)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)\n", This);
-    return E_NOTIMPL;
+    int i;
+
+    TRACE("(%p)\n", This);
+
+    for (i = xmlXPathNodeSetGetLength(This->result->nodesetval) - 1; i >= 0; i--) remove_result_node( This, i );
+    This->resultPos = 0;
+    return S_OK;
 }
 
 static HRESULT WINAPI domselection_clone(
@@ -383,8 +446,27 @@ static HRESULT WINAPI domselection_clone(
         IXMLDOMSelection **node)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)->(%p)\n", This, node);
-    return E_NOTIMPL;
+    IXMLDOMNodeList *list;
+    xmlXPathObjectPtr copy;
+    domselection *other;
+    HRESULT hr;
+
+    TRACE("(%p)->(%p)\n", This, node);
+
+    if (!node) return E_INVALIDARG;
+    *node = NULL;
+    if (!(copy = xmlXPathObjectCopy( This->result ))) return E_OUTOFMEMORY;
+    if (FAILED(hr = create_selection_from_nodeset( copy, &list )))
+    {
+        xmlXPathFreeObject( copy );
+        return hr;
+    }
+    *node = (IXMLDOMSelection *)list;
+    other = impl_from_IXMLDOMSelection( *node );
+    other->resultPos = This->resultPos;
+    if (This->query) other->query = strdupxmlChar( This->query );
+    if ((other->node = This->node)) xmldoc_add_ref( other->node->doc );
+    return S_OK;
 }
 
 static HRESULT WINAPI domselection_getProperty(
@@ -393,8 +475,17 @@ static HRESULT WINAPI domselection_getProperty(
         VARIANT *var)
 {
     domselection *This = impl_from_IXMLDOMSelection( iface );
-    FIXME("(%p)->(%s %p)\n", This, debugstr_w(p), var);
-    return E_NOTIMPL;
+    IXMLDOMDocument3 *doc;
+    HRESULT hr;
+
+    TRACE("(%p)->(%s %p)\n", This, debugstr_w(p), var);
+
+    if (!var) return E_INVALIDARG;
+    if (!This->node) return E_FAIL;
+    if (FAILED(hr = get_domdoc_from_xmldoc( This->node->doc, &doc ))) return hr;
+    hr = IXMLDOMDocument3_getProperty( doc, p, var );
+    IXMLDOMDocument3_Release( doc );
+    return hr;
 }
 
 static HRESULT WINAPI domselection_setProperty(
@@ -607,11 +698,22 @@ static HRESULT domselection_invoke(IUnknown *iface, DISPID id, LCID lcid, WORD f
 
     TRACE("%p, %ld, %lx, %x, %p, %p, %p.\n", iface, id, lcid, flags, params, res, ei);
 
-    V_VT(res) = VT_DISPATCH;
-    V_DISPATCH(res) = NULL;
-
     if (id < DISPID_DOM_COLLECTION_BASE || id > DISPID_DOM_COLLECTION_MAX)
         return DISP_E_UNKNOWNNAME;
+
+    if (!res)       /* MyOS: a call whose result nobody wants */
+    {
+        VARIANT dummy;
+        HRESULT hr;
+
+        VariantInit( &dummy );
+        hr = domselection_invoke( iface, id, lcid, flags, params, &dummy, ei );
+        VariantClear( &dummy );
+        return hr;
+    }
+
+    V_VT(res) = VT_DISPATCH;
+    V_DISPATCH(res) = NULL;
 
     switch(flags)
     {
@@ -762,39 +864,29 @@ static void query_serror(void* ctx, const xmlError* err)
     LIBXML2_CALLBACK_SERROR(domselection_create, err);
 }
 
-HRESULT create_selection(xmlNodePtr node, xmlChar* query, IXMLDOMNodeList **out)
+/* MyOS: what lies in the selection from now on (with a new expression or context, too); if that fails the old contents stay */
+static HRESULT run_query( domselection *This, xmlNodePtr node, const xmlChar *query )
 {
-    domselection *This = malloc(sizeof(domselection));
     xmlXPathContextPtr ctxt = xmlXPathNewContext(node->doc);
-    HRESULT hr;
+    xmlXPathObjectPtr result;
+    xmlChar *copy = strdupxmlChar( query );
 
-    TRACE("(%p, %s, %p)\n", node, debugstr_a((char const*)query), out);
-
-    *out = NULL;
-    if (!This || !ctxt || !query)
+    if (!ctxt || !copy)
     {
         xmlXPathFreeContext(ctxt);
-        free(This);
+        free(copy);
         return E_OUTOFMEMORY;
     }
-
-    This->IXMLDOMSelection_iface.lpVtbl = &domselection_vtbl;
-    This->ref = 1;
-    This->resultPos = 0;
-    This->node = node;
-    This->enumvariant = NULL;
-    init_dispex(&This->dispex, (IUnknown*)&This->IXMLDOMSelection_iface, &domselection_dispex);
-    xmldoc_add_ref(This->node->doc);
 
     ctxt->error = query_serror;
     ctxt->node = node;
     registerNamespaces(ctxt);
     xmlXPathContextSetCache(ctxt, 1, -1, 0);
 
-    if (is_xpathmode(This->node->doc))
+    if (is_xpathmode(node->doc))
     {
         xmlXPathRegisterAllFunctions(ctxt);
-        This->result = xmlXPathEvalExpression(query, ctxt);
+        result = xmlXPathEvalExpression(query, ctxt);
     }
     else
     {
@@ -814,24 +906,45 @@ HRESULT create_selection(xmlNodePtr node, xmlChar* query, IXMLDOMNodeList **out)
         xmlXPathRegisterFunc(ctxt, (xmlChar const*)"OP_IGt", XSLPattern_OP_IGt);
         xmlXPathRegisterFunc(ctxt, (xmlChar const*)"OP_IGEq", XSLPattern_OP_IGEq);
 
-        This->result = xmlXPathEvalExpression(pattern_query, ctxt);
+        result = xmlXPathEvalExpression(pattern_query, ctxt);
         xmlFree(pattern_query);
     }
-
-    if (!This->result || This->result->type != XPATH_NODESET)
-    {
-        hr = E_FAIL;
-        goto cleanup;
-    }
-
-    *out = (IXMLDOMNodeList*)&This->IXMLDOMSelection_iface;
-    hr = S_OK;
-    TRACE("found %d matches\n", xmlXPathNodeSetGetLength(This->result->nodesetval));
-
-cleanup:
-    if (FAILED(hr))
-        IXMLDOMSelection_Release( &This->IXMLDOMSelection_iface );
     xmlXPathFreeContext(ctxt);
+
+    if (!result || result->type != XPATH_NODESET)
+    {
+        xmlXPathFreeObject(result);
+        free(copy);
+        return E_FAIL;
+    }
+    xmldoc_add_ref(node->doc);
+    if (This->node) xmldoc_release(This->node->doc);
+    This->node = node;
+    xmlXPathFreeObject(This->result);
+    This->result = result;
+    free(This->query);
+    This->query = copy;
+    This->resultPos = 0;
+    TRACE("found %d matches\n", xmlXPathNodeSetGetLength(This->result->nodesetval));
+    return S_OK;
+}
+
+HRESULT create_selection(xmlNodePtr node, xmlChar* query, IXMLDOMNodeList **out)
+{
+    domselection *This;
+    HRESULT hr;
+
+    TRACE("(%p, %s, %p)\n", node, debugstr_a((char const*)query), out);
+
+    *out = NULL;
+    if (!query || !(This = calloc(1, sizeof(*This)))) return E_OUTOFMEMORY;
+
+    This->IXMLDOMSelection_iface.lpVtbl = &domselection_vtbl;
+    This->ref = 1;
+    init_dispex(&This->dispex, (IUnknown*)&This->IXMLDOMSelection_iface, &domselection_dispex);
+
+    if (SUCCEEDED(hr = run_query( This, node, query ))) *out = (IXMLDOMNodeList*)&This->IXMLDOMSelection_iface;
+    else IXMLDOMSelection_Release( &This->IXMLDOMSelection_iface );
     return hr;
 }
 

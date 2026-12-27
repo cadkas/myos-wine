@@ -324,6 +324,17 @@ static HRESULT xmlnodelist_invoke(IUnknown *iface, DISPID id, LCID lcid, WORD fl
 
     TRACE("%p, %ld, %lx, %x, %p, %p, %p.\n", iface, id, lcid, flags, params, res, ei);
 
+    if (!res)       /* MyOS: a call whose result nobody wants */
+    {
+        VARIANT dummy;
+        HRESULT hr;
+
+        VariantInit( &dummy );
+        hr = xmlnodelist_invoke( iface, id, lcid, flags, params, &dummy, ei );
+        VariantClear( &dummy );
+        return hr;
+    }
+
     if (id >= DISPID_DOM_COLLECTION_BASE && id <= DISPID_DOM_COLLECTION_MAX)
     {
         switch(flags)

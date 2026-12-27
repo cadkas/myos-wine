@@ -383,11 +383,22 @@ static HRESULT xmlnodemap_invoke(IUnknown *iface, DISPID id, LCID lcid, WORD fla
 
     TRACE("%p, %ld, %lx, %x, %p, %p, %p.\n", iface, id, lcid, flags, params, res, ei);
 
-    V_VT(res) = VT_DISPATCH;
-    V_DISPATCH(res) = NULL;
-
     if (id < DISPID_DOM_COLLECTION_BASE || id > DISPID_DOM_COLLECTION_MAX)
         return DISP_E_UNKNOWNNAME;
+
+    if (!res)       /* MyOS: a call whose result nobody wants */
+    {
+        VARIANT dummy;
+        HRESULT hr;
+
+        VariantInit( &dummy );
+        hr = xmlnodemap_invoke( iface, id, lcid, flags, params, &dummy, ei );
+        VariantClear( &dummy );
+        return hr;
+    }
+
+    V_VT(res) = VT_DISPATCH;
+    V_DISPATCH(res) = NULL;
 
     switch(flags)
     {
