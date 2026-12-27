@@ -2854,6 +2854,13 @@ LSTATUS WINAPI RegNotifyChangeKeyValue( HKEY hkey, BOOL fWatchSubTree,
 {
     NTSTATUS status;
     IO_STATUS_BLOCK iosb;
+    /* MyOS: an asynchronous request completes after this function has returned, and whoever
+     * completes it writes its status block - the system, or a layer that takes the system's
+     * place (Microsoft Office's App-V registry virtualization hooks NtNotifyChangeKey and writes
+     * the block from its own thread when the key changes).  A local would then be some later
+     * frame of this thread: Word lost a saved register or a return address at random.  Nobody
+     * reads the block of an asynchronous request, so all of them share one. */
+    static IO_STATUS_BLOCK async_iosb;
 
     hkey = get_special_root_hkey( hkey );
     if (!hkey) return ERROR_INVALID_HANDLE;
@@ -2861,7 +2868,7 @@ LSTATUS WINAPI RegNotifyChangeKeyValue( HKEY hkey, BOOL fWatchSubTree,
     TRACE("(%p,%i,%ld,%p,%i)\n", hkey, fWatchSubTree, fdwNotifyFilter,
           hEvent, fAsync);
 
-    status = NtNotifyChangeKey( hkey, hEvent, NULL, NULL, &iosb,
+    status = NtNotifyChangeKey( hkey, hEvent, NULL, NULL, fAsync ? &async_iosb : &iosb,
                                 fdwNotifyFilter, fWatchSubTree, NULL, 0,
                                 fAsync);
 
