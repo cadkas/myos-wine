@@ -31,6 +31,7 @@
 #include "ddk/csq.h"
 #include "wine/server.h"
 #include "wine/svcctl.h"
+#include "setupapi.h"   /* MyOS (0113): IoGetDeviceInterfaces */
 
 WINE_DEFAULT_DEBUG_CHANNEL(ntoskrnl);
 WINE_DECLARE_DEBUG_CHANNEL(relay);
@@ -1898,9 +1899,47 @@ NTSTATUS WINAPI IoGetDeviceInterfaces( const GUID *InterfaceClassGuid,
                                        PDEVICE_OBJECT PhysicalDeviceObject,
                                        ULONG Flags, PWSTR *SymbolicLinkList )
 {
-    FIXME( "stub: %s %p %lx %p\n", debugstr_guid(InterfaceClassGuid),
-           PhysicalDeviceObject, Flags, SymbolicLinkList );
-    return STATUS_NOT_IMPLEMENTED;
+    /* MyOS (0113): the registered interfaces of the class through setupapi, "\\??\\" names */
+    SP_DEVICE_INTERFACE_DATA iface = { sizeof(iface) };
+    SP_DEVICE_INTERFACE_DETAIL_DATA_W *detail;
+    HDEVINFO set;
+    WCHAR *list, *p;
+    SIZE_T size = sizeof(WCHAR), used = 0;
+    DWORD i, need;
+
+    TRACE( "%s %p %lx %p\n", debugstr_guid(InterfaceClassGuid), PhysicalDeviceObject, Flags, SymbolicLinkList );
+    if (!InterfaceClassGuid || !SymbolicLinkList) return STATUS_INVALID_PARAMETER;
+    *SymbolicLinkList = NULL;
+    set = SetupDiGetClassDevsW( InterfaceClassGuid, NULL, NULL,
+                                DIGCF_DEVICEINTERFACE | ((Flags & 1) ? 0 : DIGCF_PRESENT) );
+    if (!(list = ExAllocatePool( PagedPool, 64 * 1024 ))) return STATUS_INSUFFICIENT_RESOURCES;
+    size = 64 * 1024 / sizeof(WCHAR);
+    if (set != INVALID_HANDLE_VALUE)
+    {
+        for (i = 0; SetupDiEnumDeviceInterfaces( set, NULL, InterfaceClassGuid, i, &iface ); i++)
+        {
+            need = 0;
+            SetupDiGetDeviceInterfaceDetailW( set, &iface, NULL, 0, &need, NULL );
+            if (!need || !(detail = malloc( need ))) continue;
+            detail->cbSize = sizeof(*detail);
+            if (SetupDiGetDeviceInterfaceDetailW( set, &iface, detail, need, NULL, NULL ))
+            {
+                SIZE_T len = wcslen( detail->DevicePath );
+                if (used + len + 2 < size)
+                {
+                    p = list + used;
+                    memcpy( p, detail->DevicePath, (len + 1) * sizeof(WCHAR) );
+                    if (len >= 4 && p[0] == '\\' && p[1] == '\\' && p[2] == '?' && p[3] == '\\') p[1] = '?';
+                    used += len + 1;
+                }
+            }
+            free( detail );
+        }
+        SetupDiDestroyDeviceInfoList( set );
+    }
+    list[used] = 0;
+    *SymbolicLinkList = list;
+    return STATUS_SUCCESS;
 }
 
 
@@ -3704,8 +3743,12 @@ ULONG WINAPI KeGetCurrentProcessorNumberEx(PPROCESSOR_NUMBER process_number)
  */
 KAFFINITY WINAPI KeQueryGroupAffinity(USHORT group_number)
 {
-    FIXME("%u stub\n", group_number);
-    return 0;
+    /* MyOS (0113): the active processors of group 0 (it returned 0 = a group without processors) */
+    SYSTEM_INFO si;
+
+    if (group_number) return 0;
+    GetSystemInfo( &si );
+    return si.dwActiveProcessorMask;
 }
 
 /***********************************************************************
