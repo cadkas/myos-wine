@@ -75,7 +75,11 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
     if (hwnd && margins)
     {
         if (margins->cxLeftWidth || margins->cxRightWidth || margins->cyTopHeight || margins->cyBottomHeight)
-            SetPropW(hwnd, L"MyOSDwmGlass", (HANDLE)1);
+        {
+            /* bit 0: glass; bits 16..30: height of the strip at the top (a negative margin = the whole window) */
+            int top = margins->cyTopHeight < 0 || margins->cxLeftWidth < 0 ? 0x7fff : min(margins->cyTopHeight, 0x7fff);
+            SetPropW(hwnd, L"MyOSDwmGlass", (HANDLE)(((ULONG_PTR)top << 16) | 1));
+        }
         else
             RemovePropW(hwnd, L"MyOSDwmGlass");
     }
