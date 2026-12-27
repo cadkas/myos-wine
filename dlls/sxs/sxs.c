@@ -134,6 +134,20 @@ BOOL WINAPI SxsLookupClrGuid(DWORD flags, GUID *clsid, HANDLE actctx, void *buff
         }
     }
 
+    /* MyOS: a class of the COM redirection section is a CLR class only when its entry carries CLR
+     * data (a <clrClass> of the manifest).  A plain <comClass> has none: its entry was read as if
+     * it had (clrdata_offset 0 = the entry itself), which gave name and version lengths out of
+     * unrelated fields - a "required size" of gigabytes and then a copy from a wild pointer.
+     * Windows answers "not found" for such a class.  The .NET Framework asks for every class a
+     * program with a registration-free COM manifest creates (Visual Studio died at its start). */
+    if (retval && (flags & SXS_LOOKUP_CLR_GUID_FIND_CLR_CLASS))
+    {
+        const struct comclassredirect_data *redirect_data = guid_info.lpData;
+        if (!redirect_data || guid_info.ulLength < sizeof(*redirect_data) ||
+            !redirect_data->clrdata_offset || redirect_data->clrdata_len < sizeof(struct clrclass_data))
+            retval = FALSE;      /* the context found is released at "out" */
+    }
+
     if (!retval)
     {
         SetLastError(ERROR_NOT_FOUND);
