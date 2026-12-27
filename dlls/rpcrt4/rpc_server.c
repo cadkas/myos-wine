@@ -1447,12 +1447,26 @@ RPC_STATUS WINAPI RpcServerRegisterAuthInfoW( RPC_WSTR ServerPrincName, ULONG Au
     TRACE("(%s,%lu,%p,%p)\n", debugstr_w(ServerPrincName), AuthnSvc, GetKeyFn, Arg);
 
     status = find_security_package(AuthnSvc, &packages, &package);
-    if (status != RPC_S_OK)
-        return status;
+    if (status == RPC_S_UNKNOWN_AUTHN_SERVICE &&
+        (AuthnSvc == RPC_C_AUTHN_WINNT || AuthnSvc == RPC_C_AUTHN_GSS_NEGOTIATE || AuthnSvc == RPC_C_AUTHN_DEFAULT))
+    {
+        /* MyOS: no NTLM / Negotiate security package is installed, and a server that registers one
+         * of Windows' standard services must not fail for that - Windows always has them.  Local
+         * RPC (ncalrpc) never runs the package; a remote client that asks for it is refused when
+         * the context is made.  Office's Click-to-Run service stopped here (0x6d3). */
+        WARN("no security package for AuthnSvc %lu, registered without one\n", AuthnSvc);
+        package_name = wcsdup(AuthnSvc == RPC_C_AUTHN_GSS_NEGOTIATE ? L"Negotiate" : L"NTLM");
+        max_token = 12000;
+    }
+    else
+    {
+        if (status != RPC_S_OK)
+            return status;
 
-    package_name = wcsdup(package->Name);
-    max_token = package->cbMaxToken;
-    FreeContextBuffer(packages);
+        package_name = wcsdup(package->Name);
+        max_token = package->cbMaxToken;
+        FreeContextBuffer(packages);
+    }
     if (!package_name)
         return RPC_S_OUT_OF_RESOURCES;
 
