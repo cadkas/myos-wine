@@ -147,7 +147,8 @@ ULONG WINAPI MyosHwInterruptVector( ULONG bus, ULONG line )
 
 /* ---- device memory and DMA memory ---- */
 
-static struct { void *va; unsigned __int64 phys; SIZE_T size; } dma[64];
+/* a virtio driver allocates one block per queue: 64 were too few for virtio-serial (64 queues + buffers) */
+static struct { void *va; unsigned __int64 phys; SIZE_T size; } dma[1024];
 
 /***********************************************************************
  *           MmMapIoSpace   (NTOSKRNL.EXE.@)
@@ -799,3 +800,30 @@ KIRQL WINAPI myos_KeGetCurrentIrql(void)
     return 0;   /* PASSIVE_LEVEL */
 }
 #endif
+
+/* single bits of a bitmap (stubs in Wine's ntoskrnl; drivers keep port and queue numbers in bitmaps) */
+struct myos_bitmap { ULONG size; ULONG *buffer; };
+
+/***********************************************************************
+ *           RtlTestBit   (NTOSKRNL.EXE.@)
+ */
+BOOLEAN WINAPI myos_RtlTestBit( struct myos_bitmap *map, ULONG bit )
+{
+    return map && bit < map->size && (map->buffer[bit / 32] >> (bit % 32)) & 1;
+}
+
+/***********************************************************************
+ *           RtlSetBit   (NTOSKRNL.EXE.@)
+ */
+void WINAPI myos_RtlSetBit( struct myos_bitmap *map, ULONG bit )
+{
+    if (map && bit < map->size) map->buffer[bit / 32] |= 1u << (bit % 32);
+}
+
+/***********************************************************************
+ *           RtlClearBit   (NTOSKRNL.EXE.@)
+ */
+void WINAPI myos_RtlClearBit( struct myos_bitmap *map, ULONG bit )
+{
+    if (map && bit < map->size) map->buffer[bit / 32] &= ~(1u << (bit % 32));
+}

@@ -513,10 +513,17 @@ static void enumerate_new_device( DEVICE_OBJECT *device, HDEVINFO set )
         ExFreePool( id );
     }
 
-    if (need_driver && !install_device_driver( device, set, &sp_device ) && !caps.RawDeviceOK)
+    if (need_driver && !install_device_driver( device, set, &sp_device ))
     {
-        ERR("Unable to install a function driver for device %s.\n", debugstr_w(device_instance_id));
-        return;
+        if (!caps.RawDeviceOK)
+        {
+            ERR("Unable to install a function driver for device %s.\n", debugstr_w(device_instance_id));
+            return;
+        }
+        /* MyOS: a raw device runs without a function driver.  Its entry was only created above
+         * ("phantom"); installing a driver would have registered it.  Without that nobody can open
+         * the device's entry - IoRegisterDeviceInterface of the bus driver failed for its children. */
+        SetupDiRegisterDeviceInfo( set, &sp_device, 0, NULL, NULL, NULL );
     }
 
     start_device( device, set, &sp_device );
