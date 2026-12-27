@@ -280,7 +280,24 @@ static VOID STATIC_TryPaintFcn(HWND hwnd, LONG full_style)
         hrgn = set_control_clipping( hdc, &rc );
         hbrush = STATIC_SendWmCtlColorStatic( hwnd, hdc );
         if (staticPaintFunc[style])
+        {
+            LOGBRUSH lb;
+            HWND parent = GetParent( hwnd );
+            if (parent && parent != GetDesktopWindow() && hbrush &&
+                GetObjectW( hbrush, sizeof(lb), &lb ) == sizeof(lb) &&
+                lb.lbStyle == BS_NULL)
+            {
+                RECT prc = rc;
+                SelectClipRgn( hdc, hrgn );
+                if (hrgn) DeleteObject( hrgn );
+                NtUserReleaseDC( hwnd, hdc );
+                MapWindowPoints( hwnd, parent, (POINT *)&prc, 2 );
+                NtUserRedrawWindow( parent, &prc, 0,
+                                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
+                return;
+            }
             (staticPaintFunc[style])( hwnd, hdc, hbrush, full_style );
+        }
         SelectClipRgn( hdc, hrgn );
         if (hrgn) DeleteObject( hrgn );
         NtUserReleaseDC( hwnd, hdc );
