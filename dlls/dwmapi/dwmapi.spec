@@ -1,5 +1,5 @@
-100 stub DwmpDxGetWindowSharedSurface
-101 stub DwmpDxUpdateWindowSharedSurface
+100 stdcall DwmpDxGetWindowSharedSurface(long int64 long long ptr ptr ptr ptr)
+101 stdcall DwmpDxUpdateWindowSharedSurface(long int64 int64 long ptr ptr)
 102 stdcall DwmEnableComposition(long)
 103 stub -noname DwmpRestartComposition
 104 stub -noname DwmpSetColorizationColor
@@ -18,15 +18,15 @@
 120 stub -noname DwmpSetAssessmentUsage
 121 stub -noname DwmpIsSessionDWM
 124 stub -noname DwmpRegisterThumbnail
-125 stub DwmpDxBindSwapChain
-126 stub DwmpDxUnbindSwapChain
+125 stdcall DwmpDxBindSwapChain(long long long)
+126 stdcall DwmpDxUnbindSwapChain(long long)
 127 stdcall -noname DwmpGetColorizationParameters(ptr)
-128 stub DwmpDxgiIsThreadDesktopComposited
+128 stdcall DwmpDxgiIsThreadDesktopComposited(ptr)
 129 stub -noname DwmpDxgiDisableRedirection
 130 stub -noname DwmpDxgiEnableRedirection
 131 stub -noname DwmpSetColorizationParameters
 132 stub -noname DwmpGetCompositionTimingInfoEx
-133 stub DwmpDxUpdateWindowRedirectionBltSurface
+133 stdcall DwmpDxUpdateWindowRedirectionBltSurface(long ptr ptr ptr ptr ptr)
 134 stub -noname DwmpDxSetContentHostingInformation
 135 stub DwmpRenderFlick
 136 stub DwmpAllocateSecurityDescriptor

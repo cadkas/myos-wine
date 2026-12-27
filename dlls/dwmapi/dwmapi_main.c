@@ -402,3 +402,39 @@ HRESULT WINAPI DwmShowContact(DWORD pointer_id, enum DWM_SHOWCONTACT showcontact
     FIXME("pointer_id %#lx, showcontact %#x stub\n", pointer_id, showcontact);
     return S_OK;
 }
+
+/* MyOS (0119): return E_NOTIMPL instead of raising EXCEPTION_WINE_STUB when native GPU ICDs
+ * (e.g. Nvidia nvoglv64.dll SwapBuffers) probe undocumented DWM shared-surface ordinals. */
+HRESULT WINAPI DwmpDxGetWindowSharedSurface(HWND hwnd, UINT64 adapter_luid, HMONITOR hmon, DWORD flags,
+                                            void *format, HANDLE *surface, UINT64 *update_id, UINT *extra)
+{
+    if (surface) *surface = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI DwmpDxUpdateWindowSharedSurface(HWND hwnd, UINT64 surface, UINT64 update_id, HMONITOR hmon,
+                                               void *dirty_rect, void *meta)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI DwmpDxBindSwapChain(HWND hwnd, HANDLE swapchain, DWORD flags)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI DwmpDxUnbindSwapChain(HWND hwnd, HANDLE swapchain)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI DwmpDxgiIsThreadDesktopComposited(BOOL *composited)
+{
+    if (composited) *composited = FALSE;
+    return S_OK;
+}
+
+HRESULT WINAPI DwmpDxUpdateWindowRedirectionBltSurface(HWND hwnd, void *a, void *b, void *c, void *d, void *e)
+{
+    return E_NOTIMPL;
+}
