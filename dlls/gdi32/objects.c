@@ -1174,3 +1174,167 @@ NTSTATUS WINAPI D3DKMTWaitForSynchronizationObject2( const void *desc )
     FIXME( "(%p): stub\n", desc );
     return STATUS_NOT_IMPLEMENTED;
 }
+
+/* MyOS (0118): D3DKMT exports resolved by Nvidia's user-mode ICD (nvoglv64.dll) in DllMain */
+
+NTSTATUS WINAPI D3DKMTInvalidateCache( const void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS WINAPI D3DKMTChangeVideoMemoryReservation( const void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS WINAPI D3DKMTRegisterBudgetChangeNotification( void *desc )
+{
+    /* D3DKMT_REGISTERBUDGETCHANGENOTIFICATION: hDevice, Callback, Context, Handle (out) */
+    struct { UINT device; void *callback, *context, *handle; } *d = desc;
+    if (!d) return STATUS_INVALID_PARAMETER;
+    d->handle = (void *)(ULONG_PTR)0x4d7a;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI D3DKMTUnregisterBudgetChangeNotification( const void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS WINAPI D3DKMTReclaimAllocations2( void *desc )
+{
+    /* D3DKMT_RECLAIMALLOCATIONS2: hPagingQueue, NumAllocations, pResources, pHandleList, pResults, PagingFenceValue */
+    struct { UINT pq, num; const UINT *res, *handles; UINT *results; UINT64 fence; } *d = desc;
+    if (!d) return STATUS_INVALID_PARAMETER;
+    if (d->results) memset( d->results, 0, d->num * sizeof(UINT) );
+    d->fence = 0;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI D3DKMTGetMultisampleMethodList( void *desc )
+{
+    struct { UINT adapter, src, w, h, fmt; void *list; UINT count; } *d = desc;
+    if (!d) return STATUS_INVALID_PARAMETER;
+    d->count = 0;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI D3DKMTSetProcessSchedulingPriorityClass( HANDLE process, UINT priority )
+{
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI D3DKMTGetProcessSchedulingPriorityClass( HANDLE process, UINT *priority )
+{
+    if (!priority) return STATUS_INVALID_PARAMETER;
+    *priority = 2; /* D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL */
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI D3DKMTSetContextInProcessSchedulingPriority( const void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS WINAPI D3DKMTGetContextSchedulingPriority( void *desc )
+{
+    struct { UINT ctx; INT prio; } *d = desc;
+    if (!d) return STATUS_INVALID_PARAMETER;
+    d->prio = 0;
+    return STATUS_SUCCESS;
+}
+
+BOOLEAN WINAPI D3DKMTCheckExclusiveOwnerShip( void )
+{
+    return FALSE;
+}
+
+NTSTATUS WINAPI D3DKMTCheckMonitorPowerState( const void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS WINAPI D3DKMTCheckSharedResourceAccess( const void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS WINAPI D3DKMTConfigureSharedResource( const void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS WINAPI D3DKMTReleaseProcessVidPnSourceOwners( HANDLE process )
+{
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WINAPI D3DKMTPollDisplayChildren( const void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS WINAPI D3DKMTInvalidateActiveVidPn( const void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS WINAPI D3DKMTGetRuntimeData( void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+NTSTATUS WINAPI D3DKMTGetPresentHistory( void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+NTSTATUS WINAPI D3DKMTChangeSurfacePointer( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+NTSTATUS WINAPI D3DKMTCreateOverlay( void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS WINAPI D3DKMTUpdateOverlay( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS WINAPI D3DKMTFlipOverlay( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS WINAPI D3DKMTDestroyOverlay( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS WINAPI D3DKMTGetOverlayState( void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS WINAPI D3DKMTPresentMultiPlaneOverlay2( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS WINAPI D3DKMTCheckMultiPlaneOverlaySupport2( void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
