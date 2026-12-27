@@ -3836,7 +3836,13 @@ int CDECL _filbuf(FILE* file)
             return EOF;
     }
 
-    if(!(file->_flag & (MSVCRT__NOBUF | _IOMYBUF | MSVCRT__USERBUF))) {
+    /* MyOS: an unbuffered stream (setvbuf _IONBF) reads one byte, not its 2-byte _charbuf:
+     * Git's transport helper reads the helper's reply line through an unbuffered stream on a
+     * dup of the pipe fd and then reads pkt-lines from the original fd - the 2-byte refill took
+     * the first byte of the data behind the line when it was already in the pipe ("fatal:
+     * protocol error: bad line length character: 00ev").  Windows' named pipes complete a
+     * waiting read with the data of the first write, so the race does not show there. */
+    if(!(file->_flag & (_IOMYBUF | MSVCRT__USERBUF))) {
         int r;
         if ((r = _read(file->_file,&c,1)) != 1) {
             file->_flag |= (r == 0) ? _IOEOF : _IOERR;
