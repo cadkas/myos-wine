@@ -2807,6 +2807,84 @@ BOOL WINAPI DECLSPEC_HOTPATCH NeedCurrentDirectoryForExePathW( LPCWSTR name )
 }
 
 
+/* MyOS (0188): what a file that replaces another one takes over from it */
+static void replace_file_inherit( HANDLE from, HANDLE to )
+{
+    char buffer[4096], sd[2048];
+    FILE_BASIC_INFORMATION basic, now;
+    FILE_STREAM_INFORMATION *info = (FILE_STREAM_INFORMATION *)buffer;
+    IO_STATUS_BLOCK io;
+    ULONG len;
+
+    /* the streams the new one does not have */
+    if (!NtQueryInformationFile( from, &io, buffer, sizeof(buffer), FileStreamInformation ) && io.Information)
+    {
+        for (;;)
+        {
+            UNICODE_STRING name;
+            OBJECT_ATTRIBUTES attr;
+            HANDLE src, dst;
+
+            name.Buffer = info->StreamName;
+            name.Length = name.MaximumLength = info->StreamNameLength;
+            if (name.Length > 2 * sizeof(WCHAR) && name.Buffer[1] != ':')   /* "::$DATA" = the contents */
+            {
+                InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, from, NULL );
+                if (!NtOpenFile( &src, GENERIC_READ | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 FILE_SYNCHRONOUS_IO_NONALERT ))
+                {
+                    attr.RootDirectory = to;
+                    if (!NtCreateFile( &dst, GENERIC_WRITE | SYNCHRONIZE, &attr, &io, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                       FILE_CREATE, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0 ))
+                    {
+                        char *data = HeapAlloc( GetProcessHeap(), 0, 65536 );
+                        while (data && !NtReadFile( src, 0, NULL, NULL, &io, data, 65536, NULL, NULL ) && io.Information)
+                            if (NtWriteFile( dst, 0, NULL, NULL, &io, data, io.Information, NULL, NULL )) break;
+                        HeapFree( GetProcessHeap(), 0, data );
+                        NtClose( dst );
+                    }
+                    NtClose( src );
+                }
+            }
+            if (!info->NextEntryOffset) break;
+            info = (FILE_STREAM_INFORMATION *)((char *)info + info->NextEntryOffset);
+        }
+    }
+    if (!NtQuerySecurityObject( from, DACL_SECURITY_INFORMATION, sd, sizeof(sd), &len ))
+        NtSetSecurityObject( to, DACL_SECURITY_INFORMATION, sd );
+    if (!NtQueryInformationFile( from, &io, &basic, sizeof(basic), FileBasicInformation ))
+    {
+        memset( &now, 0, sizeof(now) );                                     /* 0 = as it is */
+        now.CreationTime = basic.CreationTime;
+        now.FileAttributes = (basic.FileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED)) | FILE_ATTRIBUTE_ARCHIVE;
+        NtSetInformationFile( to, &io, &now, sizeof(now), FileBasicInformation );
+    }
+}
+
+/* the open file gets the name; flags: FILE_RENAME_* */
+static NTSTATUS replace_file_rename( HANDLE file, const WCHAR *name, ULONG flags )
+{
+    FILE_RENAME_INFORMATION *info;
+    UNICODE_STRING nt_name;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+    ULONG size;
+
+    if (!RtlDosPathNameToNtPathName_U( name, &nt_name, NULL, NULL )) return STATUS_OBJECT_PATH_NOT_FOUND;
+    size = offsetof( FILE_RENAME_INFORMATION, FileName ) + nt_name.Length + sizeof(WCHAR);
+    if (!(info = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size ))) status = STATUS_NO_MEMORY;
+    else
+    {
+        info->Flags = flags;
+        info->FileNameLength = nt_name.Length;
+        memcpy( info->FileName, nt_name.Buffer, nt_name.Length );
+        status = NtSetInformationFile( file, &io, info, size, FileRenameInformationEx );
+        HeapFree( GetProcessHeap(), 0, info );
+    }
+    RtlFreeUnicodeString( &nt_name );
+    return status;
+}
+
 /***********************************************************************
  *	ReplaceFileW   (kernelbase.@)
  */
@@ -2814,8 +2892,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH ReplaceFileW( const WCHAR *replaced, const WCHAR *
                                             const WCHAR *backup, DWORD flags,
                                             void *exclude, void *reserved )
 {
-    UNICODE_STRING nt_replaced_name, nt_replacement_name;
-    HANDLE hReplacement = NULL;
+    UNICODE_STRING nt_name;
+    HANDLE old, new = 0;
     NTSTATUS status;
     IO_STATUS_BLOCK io;
     OBJECT_ATTRIBUTES attr;
@@ -2824,90 +2902,59 @@ BOOL WINAPI DECLSPEC_HOTPATCH ReplaceFileW( const WCHAR *replaced, const WCHAR *
     TRACE( "%s %s %s 0x%08lx %p %p\n", debugstr_w(replaced), debugstr_w(replacement), debugstr_w(backup),
            flags, exclude, reserved );
 
-    if (flags) FIXME("Ignoring flags %lx\n", flags);
-
-    /* First two arguments are mandatory */
     if (!replaced || !replacement)
     {
-        SetLastError(ERROR_INVALID_PARAMETER);
+        SetLastError( ERROR_INVALID_PARAMETER );
         return FALSE;
     }
 
-    /* Open the "replaced" file for reading */
-    if (!RtlDosPathNameToNtPathName_U( replaced, &nt_replaced_name, NULL, NULL ))
+    if (!RtlDosPathNameToNtPathName_U( replaced, &nt_name, NULL, NULL ))
     {
         SetLastError( ERROR_PATH_NOT_FOUND );
         return FALSE;
     }
-    InitializeObjectAttributes( &attr, &nt_replaced_name, OBJ_CASE_INSENSITIVE, 0, NULL );
-
-    /* Replacement should fail if replaced is READ_ONLY */
-    status = NtQueryAttributesFile(&attr, &info);
-    RtlFreeUnicodeString(&nt_replaced_name);
+    InitializeObjectAttributes( &attr, &nt_name, OBJ_CASE_INSENSITIVE, 0, NULL );
+    status = NtOpenFile( &old, GENERIC_READ | DELETE | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE );
+    RtlFreeUnicodeString( &nt_name );
     if (!set_ntstatus( status )) return FALSE;
-
-    if (info.FileAttributes & FILE_ATTRIBUTE_READONLY)
+    if (!NtQueryInformationFile( old, &io, &info, sizeof(info), FileBasicInformation ) && (info.FileAttributes & FILE_ATTRIBUTE_READONLY))
     {
+        NtClose( old );
         SetLastError( ERROR_ACCESS_DENIED );
         return FALSE;
     }
 
-    /*
-     * Open the replacement file for reading, writing, and deleting
-     * (writing and deleting are needed when finished)
-     */
-    if (!RtlDosPathNameToNtPathName_U( replacement, &nt_replacement_name, NULL, NULL ))
+    if (!RtlDosPathNameToNtPathName_U( replacement, &nt_name, NULL, NULL )) status = STATUS_OBJECT_PATH_NOT_FOUND;
+    else
     {
-        SetLastError( ERROR_PATH_NOT_FOUND );
+        attr.ObjectName = &nt_name;
+        status = NtOpenFile( &new, GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC | SYNCHRONIZE, &attr, &io, 0,
+                             FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT );
+        RtlFreeUnicodeString( &nt_name );
+    }
+    if (!set_ntstatus( status ))
+    {
+        NtClose( old );
         return FALSE;
     }
-    attr.ObjectName = &nt_replacement_name;
-    status = NtOpenFile( &hReplacement, GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC | SYNCHRONIZE,
-                         &attr, &io, 0, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT );
-    RtlFreeUnicodeString(&nt_replacement_name);
-    if (!set_ntstatus( status )) return FALSE;
-    NtClose( hReplacement );
 
-    /* If the user wants a backup then that needs to be performed first */
-    if (backup)
+    if (backup && (status = replace_file_rename( old, backup, FILE_RENAME_REPLACE_IF_EXISTS )))
     {
-        if (!MoveFileExW( replaced, backup, MOVEFILE_REPLACE_EXISTING )) return FALSE;
+        WARN( "no backup %s: %lx\n", debugstr_w(backup), status );
+        SetLastError( ERROR_UNABLE_TO_REMOVE_REPLACED );
     }
     else
     {
-        /* ReplaceFile() can replace an open target. To do this, we need to move
-         * it out of the way first. */
-        WCHAR temp_path[MAX_PATH], temp_file[MAX_PATH];
-        WCHAR* filePart;
-        DWORD cnt = GetFullPathNameW(replaced, ARRAY_SIZE( temp_path ), temp_path, &filePart);
-        if (!cnt) return FALSE;
-        if (cnt >= ARRAY_SIZE( temp_path ) || !filePart)
-        {
-            SetLastError( ERROR_PATH_NOT_FOUND );
-            return FALSE;
-        }
-        *filePart = 0;
-
-        if (!GetTempFileNameW( temp_path, L"rf", 0, temp_file ) ||
-            !MoveFileExW( replaced, temp_file, MOVEFILE_REPLACE_EXISTING ))
-            return FALSE;
-
-        DeleteFileW( temp_file );
+        replace_file_inherit( old, new );
+        /* in one step: whoever opens the name gets the old contents or the new ones */
+        status = replace_file_rename( new, replaced, backup ? 0 : FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS );
+        if (status) SetLastError( backup ? ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 : ERROR_UNABLE_TO_MOVE_REPLACEMENT );
     }
-
-    /*
-     * Now that the backup has been performed (if requested), copy the replacement
-     * into place
-     */
-    if (!MoveFileExW( replacement, replaced, 0 ))
-    {
-        /* on failure we need to indicate whether a backup was made */
-        if (!backup)
-            SetLastError( ERROR_UNABLE_TO_MOVE_REPLACEMENT );
-        else
-            SetLastError( ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 );
-        return FALSE;
-    }
+    NtClose( new );
+    NtClose( old );
+    if (status) return FALSE;
+    SetLastError( 0 );
     return TRUE;
 }
 
