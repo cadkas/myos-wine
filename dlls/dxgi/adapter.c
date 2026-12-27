@@ -17,7 +17,11 @@
  *
  */
 
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
 #include "dxgi_private.h"
+#include "winternl.h"
+#include "ddk/d3dkmthk.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
 
@@ -189,6 +193,36 @@ static HRESULT dxgi_adapter_get_desc(struct dxgi_adapter *adapter, DXGI_ADAPTER_
     desc->Flags = 0;
     desc->GraphicsPreemptionGranularity = 0; /* FIXME */
     desc->ComputePreemptionGranularity = 0; /* FIXME */
+
+    /* MyOS (0086): when a full WDDM adapter runs in the driver host, report its real PCI ids and memory sizes. */
+    if (SUCCEEDED(hr))
+    {
+        D3DKMT_OPENADAPTERFROMLUID open_desc = { .AdapterLuid = desc->AdapterLuid };
+        if (!D3DKMTOpenAdapterFromLuid(&open_desc))
+        {
+            struct { UINT idx, vendor, device, subvendor, subsys, rev, bus; } ids = { 0 };
+            ULONGLONG segs[3] = { 0 };
+            D3DKMT_QUERYADAPTERINFO qai = { open_desc.hAdapter, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, &ids, sizeof(ids) };
+            D3DKMT_CLOSEADAPTER close_desc = { open_desc.hAdapter };
+            if (!D3DKMTQueryAdapterInfo(&qai) && ids.vendor)
+            {
+                desc->VendorId = ids.vendor;
+                desc->DeviceId = ids.device;
+                desc->SubSysId = (ids.subsys << 16) | (ids.subvendor & 0xffff);
+                desc->Revision = ids.rev;
+                qai.Type = KMTQAITYPE_GETSEGMENTSIZE;
+                qai.pPrivateDriverData = segs;
+                qai.PrivateDriverDataSize = sizeof(segs);
+                if (!D3DKMTQueryAdapterInfo(&qai))
+                {
+                    desc->DedicatedVideoMemory = (SIZE_T)segs[0];
+                    desc->DedicatedSystemMemory = (SIZE_T)segs[1];
+                    desc->SharedSystemMemory = (SIZE_T)segs[2];
+                }
+            }
+            D3DKMTCloseAdapter(&close_desc);
+        }
+    }
 
     return hr;
 }
