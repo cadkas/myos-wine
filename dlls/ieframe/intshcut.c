@@ -625,7 +625,10 @@ static HRESULT WINAPI PersistFile_Save(IPersistFile *pFile, LPCOLESTR pszFileNam
             }
             else
             {
-               TRACE("Unable to get the IPropertyStorage.\n");
+               /* MyOS: the caller still has the property set open (WiX writes the icon and keeps it); the shortcut is good
+                * without the icon line */
+               WARN("Unable to get the IPropertyStorage, %#lx.\n", hr);
+               hr = S_OK;
             }
 
             CloseHandle(file);
