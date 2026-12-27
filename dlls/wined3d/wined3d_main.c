@@ -295,7 +295,8 @@ static BOOL wined3d_dll_init(HINSTANCE hInstDLL)
     /* We need our own window class for a fake window which we use to retrieve GL capabilities */
     /* We might need CS_OWNDC in the future if we notice strange things on Windows.
      * Various articles/posts about OpenGL problems on Windows recommend this. */
-    wc.style                = CS_HREDRAW | CS_VREDRAW;
+    /* MyOS (0169): it is needed - Intel's driver remembers the context of the window it set up last */
+    wc.style                = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
     wc.lpfnWndProc          = DefWindowProcA;
     wc.cbClsExtra           = 0;
     wc.cbWndExtra           = 0;
