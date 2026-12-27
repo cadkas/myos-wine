@@ -2913,12 +2913,26 @@ static DWORD read_line( struct request *request, char *buffer, DWORD *len )
     return ERROR_SUCCESS;
 }
 
-#define MAX_REPLY_LEN   1460
+/* MyOS (0107): one header line may be as long as Windows' header limit (64 KB): a CUP proof signed with
+ * ML-DSA is about 4900 characters, and 1460 cut it off (Google's updater: RESPONSE_NOT_TRUSTED) */
+#define MAX_REPLY_LEN   65536
 #define INITIAL_HEADER_BUFFER_LEN  512
+
+static DWORD read_reply_buf( struct request *request, char *buffer );
 
 static DWORD read_reply( struct request *request )
 {
-    char buffer[MAX_REPLY_LEN];
+    char *buffer = malloc( MAX_REPLY_LEN );
+    DWORD ret;
+
+    if (!buffer) return ERROR_OUTOFMEMORY;
+    ret = read_reply_buf( request, buffer );
+    free( buffer );
+    return ret;
+}
+
+static DWORD read_reply_buf( struct request *request, char *buffer )
+{
     DWORD ret, buflen, len, offset, crlf_len = 2; /* lstrlenW(crlf) */
     const char *status_text, *ptr;
     WCHAR *versionW, *status_textW, *raw_headers;
