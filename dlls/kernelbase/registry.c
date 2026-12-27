@@ -458,9 +458,15 @@ static HKEY create_special_root_hkey( HKEY hkey, DWORD access )
     else
     {
         UNICODE_STRING name;
+        NTSTATUS status;
 
         RtlInitUnicodeString( &name, root_key_names[idx] );
-        if (create_key( &hkey, 0, name, 0, access, NULL, NULL )) return 0;
+        /* MyOS: opening an existing predefined root needs only read access.
+         * Restricted tokens may read it, while the kernel denies creation. */
+        status = open_key( &hkey, 0, &name, 0, access, FALSE );
+        if (status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_OBJECT_PATH_NOT_FOUND)
+            status = create_key( &hkey, 0, name, 0, access, NULL, NULL );
+        if (status) return 0;
         TRACE( "%s -> %p\n", debugstr_w(name.Buffer), hkey );
     }
 
