@@ -2235,7 +2235,7 @@ static void seed_myos_pci_display_devices(void)
     static LONG seeded = 0;
     enum_fn_t fn;
     HMODULE ntdll;
-    unsigned int i;
+    unsigned int i, rev;
 
     if (InterlockedExchange(&seeded, 1)) return;
     ntdll = GetModuleHandleW(L"ntdll.dll");
@@ -2251,6 +2251,9 @@ static void seed_myos_pci_display_devices(void)
         DWORD disp = 0, cf = 0, dummy = 0;
         if (fn(i, &d) != 0) break;
         if (d.bus != 1 /* PCI */ || (d.class_code >> 16) != 0x03 /* Display */) continue;
+        /* MyOS (0096): Windows' order is SUBSYS_<subsystem><subvendor>; the revision is in flags 16..23 */
+        d.subsys = ((d.subsys & 0xFFFF) << 16) | (d.subsys >> 16);
+        rev = (d.flags >> 16) & 0xFF;
 
         /* Check if an instance for this VEN&DEV already exists under Enum\PCI */
         {
@@ -2289,10 +2292,11 @@ static void seed_myos_pci_display_devices(void)
                             p += wcslen(p) + 1;
                         }
                     }
-                    if (!has_short)
+                    (void)has_short;     /* MyOS (0096): always rewrite - an older entry has the wrong SUBSYS / REV */
                     {
                         int pos = 0;
-                        pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\%s", existing_sub) + 1;
+                        pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X&REV_%02X",
+                                        d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys, rev) + 1;
                         pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X",
                                         d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys) + 1;
                         pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&CC_%06X",
@@ -2319,14 +2323,14 @@ static void seed_myos_pci_display_devices(void)
         }
 
         swprintf(kpath, ARRAY_SIZE(kpath),
-                 L"SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X&REV_00\\00000000",
-                 d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys);
+                 L"SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X&REV_%02X\\00000000",
+                 d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys, rev);
         if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kpath, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, &disp) != ERROR_SUCCESS)
             continue;
         {
             int pos = 0;
-            pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X&REV_00",
-                            d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys) + 1;
+            pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X&REV_%02X",
+                            d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys, rev) + 1;
             pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X",
                             d.vendor & 0xFFFF, d.device & 0xFFFF, d.subsys) + 1;
             pos += swprintf(hwid + pos, ARRAY_SIZE(hwid) - pos, L"PCI\\VEN_%04X&DEV_%04X&CC_%06X",
