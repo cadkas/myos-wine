@@ -70,6 +70,8 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
 {
     TRACE("(%p, %p)\n", hwnd, margins);
 
+    if (!margins || !IsWindow(hwnd) || (GetWindowLongW(hwnd, GWL_STYLE) & (WS_CHILD | WS_POPUP)) == WS_CHILD) return E_INVALIDARG;
+
     /* MyOS: remember that the window asked for glass; the MyOS Wine driver blends a window's
      * alpha channel only then (or for layered windows) */
     if (hwnd && margins)
@@ -91,9 +93,12 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
  */
 HRESULT WINAPI DwmGetColorizationColor(DWORD *colorization, BOOL *opaque_blend)
 {
-    FIXME("(%p, %p) stub\n", colorization, opaque_blend);
+    TRACE("(%p, %p)\n", colorization, opaque_blend);
 
-    return E_NOTIMPL;
+    if (!colorization || !opaque_blend) return E_INVALIDARG;
+    *colorization = 0xc40067c0;         /* the accent colour of MyOS */
+    *opaque_blend = TRUE;
+    return S_OK;
 }
 
 /**********************************************************************
@@ -105,7 +110,7 @@ HRESULT WINAPI DwmInvalidateIconicBitmaps(HWND hwnd)
 
     if (!once++) FIXME("(%p) stub\n", hwnd);
 
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 /**********************************************************************
@@ -121,13 +126,30 @@ static void set_frame_property(HWND hwnd, const WCHAR *name, ULONG_PTR value)
     if (IsWindowVisible(hwnd)) RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN);
 }
 
+/* Windows 11: 1 = can be set, 2 = can be read, 4 = a rectangle (margins) */
+static unsigned int attribute_kind(DWORD attribute)
+{
+    static const unsigned char kinds[41] = { 0, 2, 1, 1, 1, 6, 1, 1, 0, 6, 1, 1, 1, 1, 2, 2, 3, 1, 0, 3, 3, 0,0,0,0,0,0,0,0,0,0,0,0, 3, 1, 1, 1, 2, 3, 1, 5 };
+
+    return attribute < ARRAY_SIZE(kinds) ? kinds[attribute] : 0;
+}
+
+static BOOL is_control(HWND hwnd)
+{
+    return (GetWindowLongW(hwnd, GWL_STYLE) & (WS_CHILD | WS_POPUP)) == WS_CHILD;
+}
+
 HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attribute, DWORD size)
 {
     static BOOL once;
     DWORD value;
 
     if (!IsWindow(hwnd)) return E_HANDLE;
-    if (attribute && size >= sizeof(value))
+    if (!attribute || size < sizeof(value)) return E_INVALIDARG;
+    if (attribute_kind(attributenum) & 4 && size < sizeof(RECT)) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    if (attributenum != DWMWA_NCRENDERING_ENABLED && attributenum != DWMWA_CLOAKED && !(attribute_kind(attributenum) & 1)) return E_INVALIDARG;
+    if (is_control(hwnd)) return E_HANDLE;
+    if (!(attribute_kind(attributenum) & 1)) return E_INVALIDARG;
     {
         value = *(const DWORD *)attribute;
         switch (attributenum)
@@ -146,6 +168,14 @@ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attr
             set_frame_property(hwnd, attributenum == DWMWA_BORDER_COLOR ? L"MyOSDwmBorder" :
                                attributenum == DWMWA_CAPTION_COLOR ? L"MyOSDwmCaption" : L"MyOSDwmText",
                                value >= 0xfffffffe ? 0 : (value & 0xffffff) | 0x1000000);
+            return S_OK;
+        case DWMWA_WINDOW_CORNER_PREFERENCE:
+            if (value > 4) return E_INVALIDARG;
+            set_frame_property(hwnd, L"MyOSDwmCorner", value);          /* 0 = as Windows likes, 1 = none, 2 = round, 3 = a little */
+            return S_OK;
+        case DWMWA_SYSTEMBACKDROP_TYPE:
+            /* 2 = Mica, 3 = acrylic, 4 = Mica of the tabs; the driver lays the tone under what the program left transparent */
+            set_frame_property(hwnd, L"MyOSBackdrop", value);
             return S_OK;
         }
     }
@@ -212,7 +242,8 @@ HRESULT WINAPI DwmEnableBlurBehindWindow(HWND hWnd, const DWM_BLURBEHIND *pBlurB
 {
     FIXME("%p %p\n", hWnd, pBlurBuf);
 
-    return E_NOTIMPL;
+    if (!pBlurBuf || !IsWindow(hWnd) || is_control(hWnd)) return E_INVALIDARG;
+    return S_OK;
 }
 
 /**********************************************************************
@@ -241,6 +272,34 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
         return E_HANDLE;
     if (!IsWindow(hwnd))
         return E_HANDLE;
+    if (!pv_attribute || size < sizeof(DWORD)) return E_INVALIDARG;
+    if (attribute_kind(attribute) & 4 && size < sizeof(RECT)) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    if ((attribute_kind(attribute) & 6) == 2)
+    {
+        DWORD value = 0;
+
+        switch (attribute)
+        {
+        case DWMWA_NCRENDERING_ENABLED:
+            value = (GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && !GetPropW(hwnd, L"MyOSDwmNoFrame");
+            break;
+        case 19:
+        case DWMWA_USE_IMMERSIVE_DARK_MODE:
+            value = !!GetPropW(hwnd, L"MyOSDwmDark");
+            break;
+        case DWMWA_WINDOW_CORNER_PREFERENCE:
+            value = (DWORD_PTR)GetPropW(hwnd, L"MyOSDwmCorner");
+            break;
+        case DWMWA_VISIBLE_FRAME_BORDER_THICKNESS:
+            value = max(1, GetDpiForWindow(hwnd) / 96);
+            break;
+        case DWMWA_SYSTEMBACKDROP_TYPE:
+            value = (DWORD_PTR)GetPropW(hwnd, L"MyOSBackdrop");
+            break;
+        }
+        *(DWORD *)pv_attribute = value;
+        return S_OK;
+    }
 
     switch (attribute) {
     case DWMWA_EXTENDED_FRAME_BOUNDS:
@@ -248,11 +307,7 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
         RECT *rect = (RECT *)pv_attribute;
         DPI_AWARENESS_CONTEXT context;
 
-        if (!rect)
-            return E_INVALIDARG;
-        if (size < sizeof(*rect))
-            return E_NOT_SUFFICIENT_BUFFER;
-        if (GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD)
+        if (is_control(hwnd))
             return E_HANDLE;
 
         /* DWM frame bounds are always in physical coords */
@@ -266,16 +321,6 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
         break;
     }
     /* MyOS */
-    case DWMWA_NCRENDERING_ENABLED:
-    case DWMWA_CLOAKED:
-    case DWMWA_USE_IMMERSIVE_DARK_MODE:
-        if (!pv_attribute) return E_INVALIDARG;
-        if (size < sizeof(DWORD)) return E_NOT_SUFFICIENT_BUFFER;
-        *(DWORD *)pv_attribute = attribute == DWMWA_CLOAKED ? 0 :
-                                 attribute == DWMWA_USE_IMMERSIVE_DARK_MODE ? !!GetPropW(hwnd, L"MyOSDwmDark") :
-                                 (GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && !GetPropW(hwnd, L"MyOSDwmNoFrame");
-        hr = S_OK;
-        break;
     case DWMWA_CAPTION_BUTTON_BOUNDS:
     {
         RECT *rect = pv_attribute, window;
@@ -283,8 +328,6 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
         UINT dpi = GetDpiForWindow(hwnd);
         int frame, height, width;
 
-        if (!rect) return E_INVALIDARG;
-        if (size < sizeof(*rect)) return E_NOT_SUFFICIENT_BUFFER;
         SetRectEmpty(rect);
         if ((style & (WS_CAPTION | WS_SYSMENU)) == (WS_CAPTION | WS_SYSMENU) && GetWindowRect(hwnd, &window))
         {
@@ -299,8 +342,8 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
         break;
     }
     default:
-        FIXME("attribute %ld not implemented.\n", attribute);
-        hr = E_NOTIMPL;
+        WARN("attribute %ld cannot be read.\n", attribute);
+        hr = E_INVALIDARG;
         break;
     }
 
@@ -314,6 +357,7 @@ HRESULT WINAPI DwmRegisterThumbnail(HWND dest, HWND src, PHTHUMBNAIL thumbnail_i
 {
     FIXME("(%p %p %p) stub\n", dest, src, thumbnail_id);
 
+    if (!thumbnail_id || !IsWindow(dest) || !IsWindow(src) || dest == src || is_control(dest) || is_control(src) || src == GetDesktopWindow()) return E_INVALIDARG;
     return E_NOTIMPL;
 }
 
