@@ -899,6 +899,36 @@ static NTSTATUS get_key_property( const struct key *key, const WCHAR *prop, UCHA
         return STATUS_SUCCESS;
     }
 
+    /* MyOS: lengths of asymmetric keys - BCRYPT_KEY_LENGTH (bits) and BCRYPT_SIGNATURE_LENGTH
+     * (bytes of a signature), as Windows answers them */
+    if (!is_symmetric_key( key ) && (!wcscmp( prop, BCRYPT_KEY_LENGTH ) || !wcscmp( prop, BCRYPT_SIGNATURE_LENGTH )))
+    {
+        DWORD value, bytes = (key->u.a.bitlen + 7) / 8;
+        if (!wcscmp( prop, BCRYPT_KEY_LENGTH )) value = key->u.a.bitlen;
+        else switch (key->alg_id)
+        {
+        case ALG_ID_RSA:
+        case ALG_ID_RSA_SIGN:
+            value = bytes;
+            break;
+        case ALG_ID_ECDSA:
+        case ALG_ID_ECDSA_P256:
+        case ALG_ID_ECDSA_P384:
+        case ALG_ID_ECDSA_P521:
+            value = 2 * bytes;
+            break;
+        case ALG_ID_DSA:
+            value = key->u.a.bitlen <= 1024 ? 40 : 2 * (key->u.a.bitlen <= 2048 ? 28 : 32);
+            break;
+        default:
+            return STATUS_NOT_SUPPORTED;
+        }
+        *ret_size = sizeof(DWORD);
+        if (size < sizeof(DWORD)) return STATUS_BUFFER_TOO_SMALL;
+        if (buf) *(DWORD *)buf = value;
+        return STATUS_SUCCESS;
+    }
+
     switch (key->alg_id)
     {
     case ALG_ID_3DES:
