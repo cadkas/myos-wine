@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include "netstat.h"
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include "wine/debug.h"
 
@@ -125,22 +126,54 @@ static WCHAR *NETSTAT_load_message(UINT id) {
     return msg;
 }
 
-static WCHAR *NETSTAT_port_name(UINT port, WCHAR name[])
+static BOOL show_all, show_pid, show_program;       /* -a, -o, -b (MyOS, 0167) */
+
+/* "address:port"; the port in network order */
+static WCHAR *NETSTAT_endpoint(WCHAR *out, int family, const void *addr, DWORD scope, DWORD port)
 {
-    /* FIXME: can we get the name? */
-    swprintf(name, 32, L"%d", htons((WORD)port));
-    return name;
+    WCHAR ip[INET6_ADDRSTRLEN], zone[16] = L"";
+
+    if (!InetNtopW(family, addr, ip, ARRAY_SIZE(ip))) lstrcpyW(ip, L"?");
+    if (family == AF_INET6 && scope) swprintf(zone, ARRAY_SIZE(zone), L"%%%lu", scope);
+    swprintf(out, MAX_HOSTNAME_LEN + 32, family == AF_INET6 ? L"[%s%s]:%d" : L"%s%s:%d", ip, zone, ntohs((WORD)port));
+    return out;
 }
 
-static WCHAR *NETSTAT_host_name(UINT ip, WCHAR name[])
+static void NETSTAT_line(const WCHAR *proto, const WCHAR *local, const WCHAR *remote, const WCHAR *state, DWORD pid)
 {
-    UINT nip;
+    if (show_pid) NETSTAT_wprintf(L"  %-6s %-22s %-22s %-15s %lu\n", proto, local, remote, state, pid);
+    else if (*state) NETSTAT_wprintf(L"  %-6s %-22s %-22s %s\n", proto, local, remote, state);
+    else NETSTAT_wprintf(L"  %-6s %-22s %s\n", proto, local, remote);
+    if (show_program)
+    {
+        WCHAR path[MAX_PATH], *name = NULL;
+        DWORD len = ARRAY_SIZE(path);
+        HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : NULL;
 
-    /* FIXME: can we get the name? */
-    nip = htonl(ip);
-    swprintf(name, MAX_HOSTNAME_LEN, L"%d.%d.%d.%d",
-             (nip >> 24) & 0xFF, (nip >> 16) & 0xFF, (nip >> 8) & 0xFF, (nip) & 0xFF);
-    return name;
+        if (process && QueryFullProcessImageNameW(process, 0, path, &len)) name = wcsrchr(path, '\\');
+        if (name) NETSTAT_wprintf(L" [%s]\n", name + 1);
+        else NETSTAT_wprintf(L" Can not obtain ownership information\n");
+        if (process) CloseHandle(process);
+    }
+}
+
+/* a table of iphlpapi; the caller frees it */
+static void *NETSTAT_table(BOOL udp, int family)
+{
+    void *table = NULL;
+    DWORD size = 4096, err;
+
+    do
+    {
+        HeapFree(GetProcessHeap(), 0, table);
+        if (!(table = HeapAlloc(GetProcessHeap(), 0, size))) return NULL;
+        err = udp ? GetExtendedUdpTable(table, &size, TRUE, family, UDP_TABLE_OWNER_PID, 0)
+                  : GetExtendedTcpTable(table, &size, TRUE, family, TCP_TABLE_OWNER_PID_ALL, 0);
+        size += 1024;           /* it may grow until the next call */
+    } while (err == ERROR_INSUFFICIENT_BUFFER);
+    if (!err) return table;
+    HeapFree(GetProcessHeap(), 0, table);
+    return NULL;
 }
 
 static void NETSTAT_conn_header(void)
@@ -150,7 +183,8 @@ static void NETSTAT_conn_header(void)
     lstrcpyW(local, NETSTAT_load_message(IDS_TCP_LOCAL_ADDR));
     lstrcpyW(remote, NETSTAT_load_message(IDS_TCP_REMOTE_ADDR));
     lstrcpyW(state, NETSTAT_load_message(IDS_TCP_STATE));
-    NETSTAT_wprintf(L"  %-6s %-22s %-22s %s\n", NETSTAT_load_message(IDS_TCP_PROTO), local, remote, state);
+    if (show_pid) NETSTAT_wprintf(L"  %-6s %-22s %-22s %-15s PID\n", NETSTAT_load_message(IDS_TCP_PROTO), local, remote, state);
+    else NETSTAT_wprintf(L"  %-6s %-22s %-22s %s\n", NETSTAT_load_message(IDS_TCP_PROTO), local, remote, state);
 }
 
 static void NETSTAT_eth_stats(void)
@@ -207,42 +241,33 @@ static void NETSTAT_eth_stats(void)
     HeapFree(GetProcessHeap(), 0, table);
 }
 
-static void NETSTAT_tcp_table(void)
+static void NETSTAT_tcp_table(int family)
 {
-    PMIB_TCPTABLE table;
-    DWORD err, size, i;
-    WCHAR HostIp[MAX_HOSTNAME_LEN], HostPort[32];
-    WCHAR RemoteIp[MAX_HOSTNAME_LEN], RemotePort[32];
-    WCHAR Host[MAX_HOSTNAME_LEN + 32];
-    WCHAR Remote[MAX_HOSTNAME_LEN + 32];
+    WCHAR local[MAX_HOSTNAME_LEN + 32], remote[MAX_HOSTNAME_LEN + 32];
+    void *data = NETSTAT_table(FALSE, family);
+    DWORD i;
 
-    size = sizeof(MIB_TCPTABLE);
-    do
+    if (!data) return;
+    for (i = 0; i < *(DWORD *)data; i++)
     {
-        table = HeapAlloc(GetProcessHeap(), 0, size);
-        err = GetTcpTable(table, &size, TRUE);
-        if (err != NO_ERROR) HeapFree(GetProcessHeap(), 0, table);
-    } while (err == ERROR_INSUFFICIENT_BUFFER);
+        const MIB_TCPROW_OWNER_PID *v4 = &((MIB_TCPTABLE_OWNER_PID *)data)->table[i];
+        const MIB_TCP6ROW_OWNER_PID *v6 = &((MIB_TCP6TABLE_OWNER_PID *)data)->table[i];
+        DWORD state = family == AF_INET6 ? v6->dwState : v4->dwState;
 
-    if (err) return;
-
-    for (i = 0; i < table->dwNumEntries; i++)
-    {
-        if ((table->table[i].dwState ==  MIB_TCP_STATE_CLOSE_WAIT) ||
-            (table->table[i].dwState ==  MIB_TCP_STATE_ESTAB) ||
-            (table->table[i].dwState ==  MIB_TCP_STATE_TIME_WAIT))
+        if ((state == MIB_TCP_STATE_LISTEN && !show_all) || state >= ARRAY_SIZE(tcpstatesW)) continue;
+        if (family == AF_INET6)
         {
-            NETSTAT_host_name(table->table[i].dwLocalAddr, HostIp);
-            NETSTAT_port_name(table->table[i].dwLocalPort, HostPort);
-            NETSTAT_host_name(table->table[i].dwRemoteAddr, RemoteIp);
-            NETSTAT_port_name(table->table[i].dwRemotePort, RemotePort);
-
-            swprintf(Host, ARRAY_SIZE(Host), L"%s:%s", HostIp, HostPort);
-            swprintf(Remote, ARRAY_SIZE(Remote), L"%s:%s", RemoteIp, RemotePort);
-            NETSTAT_wprintf(L"  %-6s %-22s %-22s %s\n", L"TCP", Host, Remote, tcpstatesW[table->table[i].dwState]);
+            NETSTAT_endpoint(local, family, v6->ucLocalAddr, v6->dwLocalScopeId, v6->dwLocalPort);
+            NETSTAT_endpoint(remote, family, v6->ucRemoteAddr, v6->dwRemoteScopeId, state == MIB_TCP_STATE_LISTEN ? 0 : v6->dwRemotePort);
         }
+        else
+        {
+            NETSTAT_endpoint(local, family, &v4->dwLocalAddr, 0, v4->dwLocalPort);
+            NETSTAT_endpoint(remote, family, &v4->dwRemoteAddr, 0, state == MIB_TCP_STATE_LISTEN ? 0 : v4->dwRemotePort);
+        }
+        NETSTAT_line(L"TCP", local, remote, tcpstatesW[state], family == AF_INET6 ? v6->dwOwningPid : v4->dwOwningPid);
     }
-    HeapFree(GetProcessHeap(), 0, table);
+    HeapFree(GetProcessHeap(), 0, data);
 }
 
 static void NETSTAT_tcp_stats(void)
@@ -263,32 +288,23 @@ static void NETSTAT_tcp_stats(void)
     }
 }
 
-static void NETSTAT_udp_table(void)
+static void NETSTAT_udp_table(int family)
 {
-    PMIB_UDPTABLE table;
-    DWORD err, size, i;
-    WCHAR HostIp[MAX_HOSTNAME_LEN], HostPort[32];
-    WCHAR Host[MAX_HOSTNAME_LEN + 32];
+    WCHAR local[MAX_HOSTNAME_LEN + 32];
+    void *data = NETSTAT_table(TRUE, family);
+    DWORD i;
 
-    size = sizeof(MIB_UDPTABLE);
-    do
+    if (!data) return;
+    for (i = 0; i < *(DWORD *)data; i++)
     {
-        table = HeapAlloc(GetProcessHeap(), 0, size);
-        err = GetUdpTable(table, &size, TRUE);
-        if (err != NO_ERROR) HeapFree(GetProcessHeap(), 0, table);
-    } while (err == ERROR_INSUFFICIENT_BUFFER);
+        const MIB_UDPROW_OWNER_PID *v4 = &((MIB_UDPTABLE_OWNER_PID *)data)->table[i];
+        const MIB_UDP6ROW_OWNER_PID *v6 = &((MIB_UDP6TABLE_OWNER_PID *)data)->table[i];
 
-    if (err) return;
-
-    for (i = 0; i < table->dwNumEntries; i++)
-    {
-        NETSTAT_host_name(table->table[i].dwLocalAddr, HostIp);
-        NETSTAT_port_name(table->table[i].dwLocalPort, HostPort);
-
-        swprintf(Host, ARRAY_SIZE(Host), L"%s:%s", HostIp, HostPort);
-        NETSTAT_wprintf(L"  %-6s %-22s *:*\n", L"UDP", Host);
+        if (family == AF_INET6) NETSTAT_endpoint(local, family, v6->ucLocalAddr, v6->dwLocalScopeId, v6->dwLocalPort);
+        else NETSTAT_endpoint(local, family, &v4->dwLocalAddr, 0, v4->dwLocalPort);
+        NETSTAT_line(L"UDP", local, L"*:*", L"", family == AF_INET6 ? v6->dwOwningPid : v4->dwOwningPid);
     }
-    HeapFree(GetProcessHeap(), 0, table);
+    HeapFree(GetProcessHeap(), 0, data);
 }
 
 static void NETSTAT_udp_stats(void)
@@ -318,10 +334,22 @@ static NETSTATPROTOCOLS NETSTAT_get_protocol(WCHAR name[])
     return PROT_UNKNOWN;
 }
 
+static int NETSTAT_usage(void)
+{
+    NETSTAT_wprintf(L"\nNETSTAT [-a] [-b] [-e] [-n] [-o] [-p TCP|UDP|TCPv6|UDPv6] [-s] [seconds]\n\n"
+                    L"  -a         connections and listening ports\n  -b         the program behind each of them\n  -e         Ethernet statistics\n"
+                    L"  -n         addresses and ports as numbers\n  -o         the process behind each of them (PID)\n"
+                    L"  -p         one protocol only\n  -s         statistics for each protocol\n  seconds    shows it again and again, Ctrl+C ends\n\n");
+    return 1;
+}
+
 int __cdecl wmain(int argc, WCHAR *argv[])
 {
     WSADATA wsa_data;
-    BOOL output_stats = FALSE;
+    BOOL output_stats = FALSE, eth_stats = FALSE;
+    NETSTATPROTOCOLS protocol = PROT_UNKNOWN;
+    DWORD interval = 0;
+    int i;
 
     if (WSAStartup(MAKEWORD(2, 2), &wsa_data))
     {
@@ -329,61 +357,50 @@ int __cdecl wmain(int argc, WCHAR *argv[])
         return 1;
     }
 
-    if (argc == 1)
+    for (i = 1; i < argc; i++)
     {
-        /* No options */
-        NETSTAT_conn_header();
-        NETSTAT_tcp_table();
-        return 0;
-    }
+        const WCHAR *p = argv[i];
 
-    while (argv[1] && argv[1][0] == '-')
-    {
-        switch (argv[1][1])
+        if (*p != '-' && *p != '/')
         {
-        case 'a':
-            NETSTAT_conn_header();
-            NETSTAT_tcp_table();
-            NETSTAT_udp_table();
-            return 0;
-        case 'e':
-            NETSTAT_eth_stats();
-            return 0;
-        case 's':
-            output_stats = TRUE;
-            break;
-        case 'p':
-            argv++; argc--;
-            if (argc == 1) return 1;
-            switch (NETSTAT_get_protocol(argv[1]))
-            {
-                case PROT_TCP:
-                    if (output_stats)
-                        NETSTAT_tcp_stats();
-                    NETSTAT_conn_header();
-                    NETSTAT_tcp_table();
-                    break;
-                case PROT_UDP:
-                    if (output_stats)
-                        NETSTAT_udp_stats();
-                    NETSTAT_conn_header();
-                    NETSTAT_udp_table();
-                    break;
-                default:
-                    WINE_FIXME("Protocol not yet implemented: %s\n", debugstr_w(argv[1]));
-            }
-            return 0;
-        default:
-            WINE_FIXME("Unknown option: %s\n", debugstr_w(argv[1]));
-            return 1;
+            if ((interval = wcstoul(p, NULL, 10))) continue;
+            return NETSTAT_usage();
         }
-        argv++; argc--;
+        if (!p[1]) return NETSTAT_usage();
+        while (*++p) switch (towlower(*p))
+        {
+        case 'a': show_all = TRUE; break;
+        case 'b': show_program = TRUE; break;
+        case 'e': eth_stats = TRUE; break;
+        case 'n': case 'f': case 'q': case 't': case 'x': case 'y': break;      /* numbers are what is shown anyway */
+        case 'o': show_pid = TRUE; break;
+        case 's': output_stats = TRUE; break;
+        case 'p':
+            if (++i >= argc || (protocol = NETSTAT_get_protocol(argv[i])) == PROT_UNKNOWN) return NETSTAT_usage();
+            p = L"p";
+            break;
+        default: return NETSTAT_usage();
+        }
     }
 
-    if (output_stats)
+    for (;;)
     {
-        NETSTAT_tcp_stats();
-        NETSTAT_udp_stats();
+        if (eth_stats) NETSTAT_eth_stats();
+        if (output_stats)
+        {
+            if (protocol == PROT_UNKNOWN || protocol == PROT_TCP) NETSTAT_tcp_stats();
+            if (protocol == PROT_UNKNOWN || protocol == PROT_UDP) NETSTAT_udp_stats();
+        }
+        if ((!eth_stats && !output_stats) || (output_stats && protocol != PROT_UNKNOWN))
+        {
+            NETSTAT_conn_header();
+            if (protocol == PROT_UNKNOWN || protocol == PROT_TCP) NETSTAT_tcp_table(AF_INET);
+            if (protocol == PROT_UNKNOWN || protocol == PROT_TCPV6) NETSTAT_tcp_table(AF_INET6);
+            if ((protocol == PROT_UNKNOWN && show_all) || protocol == PROT_UDP) NETSTAT_udp_table(AF_INET);
+            if ((protocol == PROT_UNKNOWN && show_all) || protocol == PROT_UDPV6) NETSTAT_udp_table(AF_INET6);
+        }
+        if (!interval) break;
+        Sleep(interval * 1000);
     }
 
     return 0;
