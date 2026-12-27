@@ -146,11 +146,13 @@
 @ stub InternetFortezzaCommand
 @ stub InternetGetCertByURL
 @ stub InternetGetCertByURLA
+@ stdcall InternetFreeCookies(ptr long)
 @ stdcall InternetGetConnectedState(ptr long)
 @ stdcall InternetGetConnectedStateEx(ptr ptr long long) InternetGetConnectedStateExA
 @ stdcall InternetGetConnectedStateExA(ptr ptr long long)
 @ stdcall InternetGetConnectedStateExW(ptr ptr long long)
 @ stdcall InternetGetCookieA(str str ptr ptr)
+@ stdcall InternetGetCookieEx2(wstr wstr long ptr ptr)
 @ stdcall InternetGetCookieExA(str str ptr ptr long ptr)
 @ stdcall InternetGetCookieExW(wstr wstr ptr ptr long ptr)
 @ stdcall InternetGetCookieW(wstr wstr ptr ptr)
@@ -183,6 +185,7 @@
 @ stub InternetSecurityProtocolToStringW
 @ stub InternetServerPushParse
 @ stdcall InternetSetCookieA(str str str)
+@ stdcall InternetSetCookieEx2(wstr ptr wstr long ptr)
 @ stdcall InternetSetCookieExA(str str str long long)
 @ stdcall InternetSetCookieExW(wstr wstr wstr long long)
 @ stdcall InternetSetCookieW(wstr wstr wstr)

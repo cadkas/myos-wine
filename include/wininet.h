@@ -1342,6 +1342,20 @@ BOOLAPI InternetEnumPerSiteCookieDecisionW(LPWSTR,ULONG *,ULONG *,ULONG);
 #define INTERNET_COOKIE_NON_SCRIPT      0x00001000
 #define INTERNET_COOKIE_HTTPONLY        0x00002000
 
+typedef struct {
+    WCHAR   *pwszName;
+    WCHAR   *pwszValue;
+    WCHAR   *pwszDomain;
+    WCHAR   *pwszPath;
+    DWORD    dwFlags;
+    FILETIME ftExpires;
+    BOOL     fExpiresSet;
+} INTERNET_COOKIE2;
+
+DWORD WINAPI InternetSetCookieEx2(const WCHAR*,const INTERNET_COOKIE2*,const WCHAR*,DWORD,DWORD*);
+DWORD WINAPI InternetGetCookieEx2(const WCHAR*,const WCHAR*,DWORD,INTERNET_COOKIE2**,DWORD*);
+void WINAPI InternetFreeCookies(INTERNET_COOKIE2*,DWORD);
+
 BOOLAPI InternetGetCookieExA(LPCSTR,LPCSTR,LPSTR,LPDWORD,DWORD,LPVOID);
 BOOLAPI InternetGetCookieExW(LPCWSTR,LPCWSTR,LPWSTR,LPDWORD,DWORD,LPVOID);
 #define InternetGetCookieEx WINELIB_NAME_AW(InternetGetCookieEx)

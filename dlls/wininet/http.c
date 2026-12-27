@@ -4394,7 +4394,7 @@ static void HTTP_InsertCookies(http_request_t *request)
     WCHAR *cookies;
     DWORD res;
 
-    res = get_cookie_header(request->server->name, request->path, &cookies);
+    res = get_cookie_header(request->server->name, request->path, request->server->is_https, &cookies);
     if(res != ERROR_SUCCESS || !cookies)
         return;
 

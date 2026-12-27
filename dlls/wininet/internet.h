@@ -389,7 +389,7 @@ BOOL GetAddress(const WCHAR*,INTERNET_PORT,SOCKADDR*,int*,char*);
 int GetAddresses(const WCHAR*,INTERNET_PORT,struct sockaddr_storage*,int);
 void server_set_addresses(server_t*,const struct sockaddr_storage*,int,int);
 
-DWORD get_cookie_header(const WCHAR*,const WCHAR*,WCHAR**);
+DWORD get_cookie_header(const WCHAR*,const WCHAR*,BOOL,WCHAR**);
 DWORD set_cookie(substr_t,substr_t,substr_t,substr_t,DWORD);
 
 void INTERNET_SetLastError(DWORD dwError);
