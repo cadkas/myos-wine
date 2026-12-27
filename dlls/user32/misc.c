@@ -543,3 +543,13 @@ LRESULT WINAPI ImeWndProcW( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam )
     if (!imm_ime_wnd_proc) return DefWindowProcW(hwnd, msg, wParam, lParam);
     return imm_ime_wnd_proc( hwnd, msg, wParam, lParam, FALSE );
 }
+
+/**********************************************************************
+ * GetPointerDevice [USER32.@]   (MyOS: no pointer devices beyond the mouse)
+ */
+BOOL WINAPI GetPointerDevice(HANDLE device, POINTER_DEVICE_INFO *info)
+{
+    FIXME("(%p %p): stub\n", device, info);
+    SetLastError(ERROR_NO_DATA);
+    return FALSE;
+}
