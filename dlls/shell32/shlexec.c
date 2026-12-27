@@ -1632,6 +1632,36 @@ static WCHAR *expand_environment( const WCHAR *str )
     return buf;
 }
 
+/* MyOS: documents.  A file whose type no Windows program is registered for is opened by the
+ * MyOS program for that type (pictures, music, video, text ...): RUN.EXE /open asks the
+ * desktop's association table and shows "Open with" when that has no entry either.  ntdll's
+ * __myos_start_native starts a MyOS program as one (a plain CreateProcess from a Windows
+ * program would take it through the Windows loader). */
+static BOOL myos_open_document( const WCHAR *file, const WCHAR *dir, const WCHAR *verb )
+{
+    typedef int (__cdecl *start_native_fn)(const WCHAR *path, const WCHAR *args);
+    start_native_fn start_native;
+    WCHAR full[MAX_PATH], arch[16], args[MAX_PATH + 16];
+    const WCHAR *opener = L"C:\\RUN.EXE";
+    DWORD attr;
+
+    if (verb && verb[0] && wcsicmp( verb, L"open" )) return FALSE;
+    if (!file || !file[0]) return FALSE;
+    start_native = (start_native_fn)GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "__myos_start_native" );
+    if (!start_native) return FALSE;
+    if (!SearchPathW( dir && dir[0] ? dir : NULL, file, NULL, ARRAY_SIZE(full), full, NULL ) &&
+        !GetFullPathNameW( file, ARRAY_SIZE(full), full, NULL ))
+        return FALSE;
+    attr = GetFileAttributesW( full );
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return FALSE;
+    if (GetEnvironmentVariableW( L"MYOS_ARCH", arch, ARRAY_SIZE(arch) ) && !wcsicmp( arch, L"ARM64" ))
+        opener = L"C:\\ARM64\\RUN.EXE";
+    if (GetFileAttributesW( opener ) == INVALID_FILE_ATTRIBUTES) return FALSE;
+    swprintf( args, ARRAY_SIZE(args), L"/open \"%s\"", full );
+    TRACE( "no Windows program for %s - handed to %s\n", debugstr_w(full), debugstr_w(opener) );
+    return start_native( opener, args ) > 0;
+}
+
 /*************************************************************************
  *	SHELL_execute [Internal]
  */
@@ -1791,6 +1821,12 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
     {
         retval = SHELL_execute_class( wszApplicationName, &sei_tmp, sei,
                                       execfunc );
+        /* MyOS: documents (see myos_open_document) - the path comes from the item ID list when
+         * there is no file name */
+        if (retval <= 32 &&
+            myos_open_document( sei_tmp.lpFile && sei_tmp.lpFile[0] ? sei_tmp.lpFile : wszApplicationName,
+                                sei_tmp.lpDirectory, sei_tmp.lpVerb ))
+            retval = 33;
         if (retval <= 32 && !(sei_tmp.fMask & SEE_MASK_FLAG_NO_UI))
             do_error_dialog(retval, sei_tmp.hwnd);
         free(wszApplicationName);
@@ -1952,6 +1988,12 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
     }
 
 end:
+    /* MyOS: documents (see myos_open_document).  Nothing is registered for the type, or the
+     * registered program is not there: Wine's registry names Internet Explorer for pictures
+     * and web pages. */
+    if ((retval == SE_ERR_NOASSOC || retval == SE_ERR_FNF || retval == SE_ERR_PNF) &&
+        myos_open_document( sei_tmp.lpFile, sei_tmp.lpDirectory, sei_tmp.lpVerb ))
+        retval = 33;
     TRACE("retval %Iu\n", retval);
 
     free(wszApplicationName);

@@ -63,6 +63,7 @@ typedef struct
     struct verb *verbs;
     size_t verb_count;
     WCHAR filetype[MAX_PATH];
+    BOOL myos_plain_open;   /* MyOS: documents.  The only verb is the "open" every file has. */
 
     /* item menu data */
     LPITEMIDLIST  pidl;  /* root pidl */
@@ -348,6 +349,12 @@ static void execute_verb(ContextMenu *menu, HWND hwnd, const WCHAR *verb)
         info.fMask = SEE_MASK_IDLIST | SEE_MASK_CLASSNAME;
         info.lpIDList = abs_pidl;
         info.lpClass = menu->filetype;
+        if (menu->myos_plain_open)
+        {
+            /* MyOS: documents.  No class to look a verb up in: the file's name decides. */
+            info.fMask = SEE_MASK_IDLIST;
+            info.lpClass = NULL;
+        }
         info.hwnd = hwnd;
         info.nShow = SW_SHOWNORMAL;
         info.lpVerb = verb;
@@ -1399,6 +1406,27 @@ HRESULT ItemMenu_Constructor(IShellFolder *parent, LPCITEMIDLIST pidl, const LPC
     This->desktop = FALSE;
 
     build_verb_list(This);
+    /* MyOS: documents.  A file of a type nothing is registered for has no verbs at all, and a
+     * file manager that opens files with "the default item of the context menu" (Open
+     * Salamander) then did nothing.  Windows offers "Open" for every file (it ends in "Open
+     * with"); here it ends in the MyOS program for the type (shlexec.c, myos_open_document). */
+    if (!This->verb_count && cidl == 1 && wcscmp(This->filetype, L"Folder") && wcsncmp(This->filetype, L"CLSID\\", 6))
+    {
+        WCHAR *desc = wcsdup(PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN ? L"\u00d6&ffnen" : L"&Open");
+        WCHAR *verb = wcsdup(L"open");
+        if (desc && verb && (This->verbs = malloc(sizeof(*This->verbs))))
+        {
+            This->verbs[0].verb = verb;
+            This->verbs[0].desc = desc;
+            This->verb_count = 1;
+            This->myos_plain_open = TRUE;
+        }
+        else
+        {
+            free(desc);
+            free(verb);
+        }
+    }
 
     hr = IContextMenu3_QueryInterface(&This->IContextMenu3_iface, riid, pObj);
     IContextMenu3_Release(&This->IContextMenu3_iface);
