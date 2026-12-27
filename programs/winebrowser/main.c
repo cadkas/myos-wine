@@ -148,10 +148,13 @@ static BOOL try_launch_win_browser( const WCHAR *exe_path, const WCHAR *url )
         cwd = workdir;
     }
 
-    /* If launching Firefox on MyOS, match FIREFOX.CMD sandbox env defaults when unset */
+    /* If launching Firefox on MyOS, match FIREFOX.CMD's defaults when unset: no socket process,
+     * no crash reporter.  On x86 Firefox's sandbox stays on (MyOS runs its sandboxed processes);
+     * on ARM64 it stays off like in FIREFOX64.CMD (the user's choice, 2026-12-16). */
     if (wcsstr( exe_path, L"firefox.exe" ) || wcsstr( exe_path, L"Firefox" ))
     {
         static const WCHAR *const moz_vars[] = {
+#ifdef __aarch64__
             L"MOZ_DISABLE_CONTENT_SANDBOX",
             L"MOZ_DISABLE_GPU_SANDBOX",
             L"MOZ_DISABLE_RDD_SANDBOX",
@@ -159,6 +162,7 @@ static BOOL try_launch_win_browser( const WCHAR *exe_path, const WCHAR *url )
             L"MOZ_DISABLE_VR_SANDBOX",
             L"MOZ_DISABLE_SOCKET_PROCESS_SANDBOX",
             L"MOZ_DISABLE_GMP_SANDBOX",
+#endif
             L"MOZ_DISABLE_SOCKET_PROCESS",
             L"MOZ_CRASHREPORTER_DISABLE",
         };
