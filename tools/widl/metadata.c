@@ -141,8 +141,19 @@ static void write_headers( UINT image_size )
 
     put_data( &dos_header, sizeof(dos_header) );
 
-    image_size += nt_header.OptionalHeader.SizeOfHeaders + sizeof(section_header);
-    nt_header.OptionalHeader.SizeOfImage = (image_size + 0x1fff) & ~0x1fff;
+    /* MyOS: SizeOfImage is the end of the one section in memory, rounded up to the section
+     * alignment (the section starts at SECTION_ALIGNMENT, not behind the headers in the file).
+     * It was derived from the file size, which is one or two pages short whenever the metadata's
+     * size modulo 8 KB exceeds 4 KB minus the headers: the .NET Framework's PE checks then refuse
+     * the file ("assembly manifest expected", 0x80131018) - windows.networking.winmd and
+     * windows.ui.xaml.winmd of Wine's own set were such files. */
+    {
+        UINT vsize = sizeof(cor_header) + sizeof(metadata_header) + 8;
+        for (i = 0; i < WINMD_STREAM_MAX; i++)
+            if (streams[i].data_size) vsize += streams[i].header_size + streams[i].data_size;
+        nt_header.OptionalHeader.SizeOfImage =
+            SECTION_ALIGNMENT + ((vsize + SECTION_ALIGNMENT - 1) & ~(SECTION_ALIGNMENT - 1));
+    }
 
     put_data( &nt_header, sizeof(nt_header) );
 
@@ -3569,12 +3580,19 @@ static void build_table_stream( const statement_list_t *stmts )
     add_userstring( &space, sizeof(space) );
     add_blob( NULL, 0 );
 
-    assembly_name = xstrdup( metadata_name );
+    /* MyOS: the assembly and the module are named after the file, without the folder the output
+     * is written to (Wine's build passes "include/windows.system.winmd": the assembly was called
+     * "include/windows.system") */
+    const char *file_name = metadata_name;
+    if ((ptr = strrchr( file_name, '/' ))) file_name = ptr + 1;
+    if ((ptr = strrchr( file_name, '\\' ))) file_name = ptr + 1;
+
+    assembly_name = xstrdup( file_name );
     if ((ptr = strrchr( assembly_name, '.' ))) *ptr = 0;
 
     add_typedef_row( 0, add_string("<Module>"), 0, 0, 1, 1 );
     add_assembly_row( add_string(assembly_name) );
-    add_module_row( add_string(metadata_name), add_guid(&guid) );
+    add_module_row( add_string(file_name), add_guid(&guid) );
     add_assemblyref_row( 0, add_blob(token, sizeof(token)), add_string("mscorlib") );
 
     build_tables( stmts );
