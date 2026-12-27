@@ -1160,10 +1160,59 @@ NTSTATUS WINAPI D3DKMTSetVidPnSourceOwner1( const void *desc )
 /***********************************************************************
  *           D3DKMTSignalSynchronizationObject2    (GDI32.@)
  */
+extern NTSTATUS WINAPI NtGdiDdDDISignalSynchronizationObjectFromGpu2( void * );
+extern NTSTATUS WINAPI NtGdiDdDDIWaitForSynchronizationObjectFromGpu( void * );
+
 NTSTATUS WINAPI D3DKMTSignalSynchronizationObject2( const void *desc )
 {
-    FIXME( "(%p): stub\n", desc );
-    return STATUS_NOT_IMPLEMENTED;
+    /* MyOS (0118): route D3DKMTSignalSynchronizationObject2 (used by Nvidia's Vulkan ICD for
+     * D3DDDI_CPU_NOTIFICATION and legacy fences) to win32u's SignalSynchronizationObjectFromGpu2. */
+    const struct {
+        UINT hContext;
+        UINT ObjectCount;
+        UINT ObjectHandleArray[32];
+        UINT Flags;
+        UINT BroadcastContextCount;
+        UINT BroadcastContext[64];
+        union {
+            UINT64 FenceValue;
+            HANDLE CpuEventHandle;
+            UINT64 Reserved[8];
+        };
+    } *d = desc;
+    struct {
+        UINT ObjectCount;
+        const UINT *ObjectHandleArray;
+        UINT Flags;
+        UINT BroadcastContextCount;
+        const UINT *BroadcastContextArray;
+        union {
+            UINT64 FenceValue;
+            HANDLE CpuEventHandle;
+            const UINT64 *MonitoredFenceValueArray;
+            UINT64 Reserved[8];
+        };
+    } gpu2;
+    UINT ctxs[65], ccnt = 0, cnt, i;
+    UINT64 vals[32];
+    if (!d) return STATUS_INVALID_PARAMETER;
+    if (d->hContext) ctxs[ccnt++] = d->hContext;
+    for (i = 0; i < d->BroadcastContextCount && i < 64; i++)
+        if (d->BroadcastContext[i]) ctxs[ccnt++] = d->BroadcastContext[i];
+    memset( &gpu2, 0, sizeof(gpu2) );
+    gpu2.Flags = d->Flags;
+    gpu2.BroadcastContextCount = ccnt;
+    gpu2.BroadcastContextArray = ccnt ? ctxs : NULL;
+    if (d->Flags & 2u) { /* D3DDDICB_SIGNALFLAGS.EnqueueCpuEvent */
+        gpu2.CpuEventHandle = d->CpuEventHandle;
+    } else {
+        cnt = d->ObjectCount <= 32 ? d->ObjectCount : 32;
+        for (i = 0; i < cnt; i++) vals[i] = d->FenceValue;
+        gpu2.ObjectCount = cnt;
+        gpu2.ObjectHandleArray = cnt ? d->ObjectHandleArray : NULL;
+        gpu2.MonitoredFenceValueArray = cnt ? vals : NULL;
+    }
+    return NtGdiDdDDISignalSynchronizationObjectFromGpu2( &gpu2 );
 }
 
 /***********************************************************************
@@ -1171,8 +1220,31 @@ NTSTATUS WINAPI D3DKMTSignalSynchronizationObject2( const void *desc )
  */
 NTSTATUS WINAPI D3DKMTWaitForSynchronizationObject2( const void *desc )
 {
-    FIXME( "(%p): stub\n", desc );
-    return STATUS_NOT_IMPLEMENTED;
+    const struct {
+        UINT hContext;
+        UINT ObjectCount;
+        UINT ObjectHandleArray[32];
+        union {
+            UINT64 FenceValue;
+            UINT64 Reserved[8];
+        };
+    } *d = desc;
+    struct {
+        UINT hContext;
+        UINT ObjectCount;
+        const UINT *ObjectHandleArray;
+        const UINT64 *MonitoredFenceValueArray;
+    } w;
+    UINT cnt, i;
+    UINT64 vals[32];
+    if (!d) return STATUS_INVALID_PARAMETER;
+    cnt = d->ObjectCount <= 32 ? d->ObjectCount : 32;
+    for (i = 0; i < cnt; i++) vals[i] = d->FenceValue;
+    w.hContext = d->hContext;
+    w.ObjectCount = cnt;
+    w.ObjectHandleArray = cnt ? d->ObjectHandleArray : NULL;
+    w.MonitoredFenceValueArray = cnt ? vals : NULL;
+    return NtGdiDdDDIWaitForSynchronizationObjectFromGpu( &w );
 }
 
 /* MyOS (0118): D3DKMT exports resolved by Nvidia's user-mode ICD (nvoglv64.dll) in DllMain */
