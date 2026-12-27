@@ -683,6 +683,14 @@ static BOOL start_debugger_atomic( EXCEPTION_POINTERS *epointers )
 {
     static HANDLE once;
 
+    if (!NtCurrentTeb()->Peb->SessionId)  /* MyOS (0164): services have no desktop to show a crash dialog on */
+    {
+        char buffer[256];
+        format_exception_msg( epointers, buffer, sizeof(buffer) );
+        MESSAGE( "wine: %s in a service (thread %04lx)\n", buffer, GetCurrentThreadId() );
+        return FALSE;
+    }
+
     if (once == 0)
     {
 	OBJECT_ATTRIBUTES attr;
