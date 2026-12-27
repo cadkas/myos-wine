@@ -3040,9 +3040,18 @@ PVOID WINAPI MmMapLockedPages( MDL *mdl, KPROCESSOR_MODE mode )
 PVOID WINAPI  MmMapLockedPagesSpecifyCache(PMDLX MemoryDescriptorList, KPROCESSOR_MODE AccessMode, MEMORY_CACHING_TYPE CacheType,
                                            PVOID BaseAddress, ULONG BugCheckOnFailure, MM_PAGE_PRIORITY Priority)
 {
-    FIXME("(%p, %u, %u, %p, %lu, %u): stub\n", MemoryDescriptorList, AccessMode, CacheType, BaseAddress, BugCheckOnFailure, Priority);
+    /* MyOS (0078): every buffer of the driver host is mapped in the process already - the pages of
+     * MmAllocatePagesForMdlEx (MappedSystemVa) or the memory the MDL was made for (graphics drivers) */
+    MDL *mdl = MemoryDescriptorList;
 
-    return NULL;
+    TRACE("(%p, %u, %u, %p, %lu, %u)\n", MemoryDescriptorList, AccessMode, CacheType, BaseAddress, BugCheckOnFailure, Priority);
+    if (!mdl) return NULL;
+    if (!(mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA) || !mdl->MappedSystemVa)
+    {
+        mdl->MappedSystemVa = (char *)mdl->StartVa + mdl->ByteOffset;
+        mdl->MdlFlags |= MDL_MAPPED_TO_SYSTEM_VA;
+    }
+    return mdl->MappedSystemVa;
 }
 
 /***********************************************************************

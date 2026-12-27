@@ -189,7 +189,7 @@
 @ stub ExRaiseDatatypeMisalignment
 @ stub ExRaiseException
 @ stub ExRaiseHardError
-@ stub ExRaiseStatus
+@ stdcall ExRaiseStatus(long) NTDLL.RtlRaiseStatus
 @ stdcall ExRegisterCallback(ptr ptr ptr)
 @ stub ExReinitializeResourceLite
 @ stdcall ExReleaseResourceForThreadLite(ptr long)
@@ -345,7 +345,7 @@
 @ stub IoAttachDeviceToDeviceStackSafe
 @ stdcall IoBuildAsynchronousFsdRequest(long ptr ptr long ptr ptr)
 @ stdcall IoBuildDeviceIoControlRequest(long ptr ptr long ptr long long ptr ptr)
-@ stub IoBuildPartialMdl
+@ stdcall IoBuildPartialMdl(ptr ptr ptr long) myos_IoBuildPartialMdl
 @ stdcall IoBuildSynchronousFsdRequest(long ptr ptr long ptr ptr ptr)
 @ stdcall IoCallDriver(ptr ptr)
 @ stub IoCancelFileOpen
@@ -439,7 +439,7 @@
 @ stub IoIsValidNameGraftingBuffer
 @ stdcall IoIsWdmVersionAvailable(long long)
 @ stub IoMakeAssociatedIrp
-@ stub IoOpenDeviceInterfaceRegistryKey
+@ stdcall IoOpenDeviceInterfaceRegistryKey(ptr long ptr) myos_IoOpenDeviceInterfaceRegistryKey
 @ stdcall IoOpenDeviceRegistryKey(ptr long long ptr)
 @ stub IoPageRead
 @ stub IoPnPDeliverServicePowerNotification
@@ -594,17 +594,17 @@
 @ stub KeInitializeMutant
 @ stdcall KeInitializeMutex(ptr long)
 @ stdcall -fastcall KeInitializeGuardedMutex(ptr)
-@ stub KeInitializeQueue
+@ stdcall KeInitializeQueue(ptr long) myos_KeInitializeQueue
 @ stdcall KeInitializeSemaphore(ptr long long)
 @ stdcall KeInitializeSpinLock(ptr) NTOSKRNL_KeInitializeSpinLock
 @ stdcall KeInitializeTimer(ptr)
 @ stdcall KeInitializeTimerEx(ptr long)
 @ stub KeInsertByKeyDeviceQueue
 @ stdcall KeInsertDeviceQueue(ptr ptr)
-@ stub KeInsertHeadQueue
-@ stdcall KeInsertQueue(ptr ptr)
+@ stdcall KeInsertHeadQueue(ptr ptr) myos_KeInsertHeadQueue
+@ stdcall KeInsertQueue(ptr ptr) myos_KeInsertQueue
 @ stub KeInsertQueueApc
-@ stdcall KeInsertQueueDpc(ptr ptr ptr)
+@ stdcall KeInsertQueueDpc(ptr ptr ptr) myos_KeInsertQueueDpc
 @ stub KeIsAttachedProcess
 @ stub KeIsExecutingDpc
 @ stdcall KeLeaveCriticalRegion()
@@ -613,7 +613,7 @@
 @ stub KeNumberProcessors
 @ stub KeProfileInterrupt
 @ stub KeProfileInterruptWithSource
-@ stub KePulseEvent
+@ stdcall KePulseEvent(ptr long long) myos_KePulseEvent
 @ stdcall KeQueryActiveProcessors()
 @ stdcall KeQueryActiveProcessorCountEx(long)
 @ stdcall KeQueryActiveProcessorCount(ptr)
@@ -647,14 +647,14 @@
 @ stub KeRemoveByKeyDeviceQueueIfBusy
 @ stdcall KeRemoveDeviceQueue(ptr)
 @ stub KeRemoveEntryDeviceQueue
-@ stub KeRemoveQueue
-@ stub KeRemoveQueueDpc
+@ stdcall KeRemoveQueue(ptr long ptr) myos_KeRemoveQueue
+@ stdcall KeRemoveQueueDpc(ptr) myos_KeRemoveQueueDpc
 @ stub KeRemoveSystemServiceTable
 @ stdcall KeResetEvent(ptr)
 @ stub KeRestoreFloatingPointState
 @ stdcall KeRevertToUserAffinityThread()
 @ stdcall KeRevertToUserAffinityThreadEx(long)
-@ stub KeRundownQueue
+@ stdcall KeRundownQueue(ptr) myos_KeRundownQueue
 @ stub KeSaveFloatingPointState
 @ stub KeSaveStateForHibernate
 @ extern KeServiceDescriptorTable
@@ -734,7 +734,7 @@
 @ stdcall MmFreeNonCachedMemory(ptr long)
 @ stdcall MmFreePagesFromMdl(ptr)
 @ stdcall MmGetPhysicalAddress(ptr)
-@ stub MmGetPhysicalMemoryRanges
+@ stdcall MmGetPhysicalMemoryRanges() myos_MmGetPhysicalMemoryRanges
 @ stdcall MmGetSystemRoutineAddress(ptr)
 @ stub MmGetVirtualForPhysical
 @ stub MmGrowKernelStack
@@ -790,7 +790,7 @@
 @ stub MmUnmapViewInSystemSpace
 @ stub MmUnmapViewOfSection
 @ stub MmUnsecureVirtualMemory
-@ stub MmUserProbeAddress
+@ extern MmUserProbeAddress myos_MmUserProbeAddress
 @ extern NlsAnsiCodePage ntdll.NlsAnsiCodePage
 @ stub NlsLeadByteInfo
 @ extern NlsMbCodePageTag ntdll.NlsMbCodePageTag
@@ -917,7 +917,7 @@
 @ stub PsCreateSystemProcess
 @ stdcall PsCreateSystemThread(ptr long ptr long ptr ptr ptr)
 @ stub PsDereferenceImpersonationToken
-@ stub PsDereferencePrimaryToken
+@ stdcall PsDereferencePrimaryToken(ptr) myos_PsDereferencePrimaryToken
 @ stub PsDisableImpersonation
 @ stub PsEstablishWin32Callouts
 @ stub PsGetContextThread
@@ -970,7 +970,7 @@
 @ stdcall PsLookupThreadByThreadId(ptr ptr)
 @ extern PsProcessType
 @ stub PsReferenceImpersonationToken
-@ stub PsReferencePrimaryToken
+@ stdcall PsReferencePrimaryToken(ptr) myos_PsReferencePrimaryToken
 @ stdcall PsReferenceProcessFilePointer(ptr ptr)
 @ stdcall PsReleaseProcessExitSynchronization(ptr)
 @ stdcall PsRemoveCreateThreadNotifyRoutine(ptr)
@@ -1377,7 +1377,7 @@
 @ stub SePrivilegeObjectAuditAlarm
 @ stub SePublicDefaultDacl
 @ stub SeQueryAuthenticationIdToken
-@ stub SeQueryInformationToken
+@ stdcall SeQueryInformationToken(ptr long ptr) myos_SeQueryInformationToken
 @ stub SeQuerySecurityDescriptorInfo
 @ stub SeQuerySessionIdToken
 @ stub SeRegisterLogonSessionTerminatedRoutine
@@ -1389,7 +1389,7 @@
 @ stdcall SeSinglePrivilegeCheck(int64 long)
 @ stub SeSystemDefaultDacl
 @ stub SeTokenImpersonationLevel
-@ stub SeTokenIsAdmin
+@ stdcall SeTokenIsAdmin(ptr) myos_SeTokenIsAdmin
 @ stub SeTokenIsRestricted
 @ stub SeTokenIsWriteRestricted
 @ extern SeTokenObjectType
@@ -1730,3 +1730,19 @@
 
 @ cdecl wine_ntoskrnl_main_loop(long)
 @ cdecl wine_enumerate_root_devices(wstr)
+# MyOS (0078): what the Windows Intel graphics driver needs
+@ stdcall EtwRegister(ptr ptr ptr ptr) myos_EtwRegister
+@ stdcall EtwProviderEnabled(int64 long int64) myos_EtwProviderEnabled
+@ stdcall EtwWrite(int64 ptr ptr long ptr) myos_EtwWrite
+@ stdcall EtwWriteTransfer(int64 ptr ptr ptr long ptr) myos_EtwWriteTransfer
+@ stdcall ExAllocateTimer(ptr ptr long) myos_ExAllocateTimer
+@ stdcall ExSetTimer(ptr int64 int64 ptr) myos_ExSetTimer
+@ stdcall ExCancelTimer(ptr ptr) myos_ExCancelTimer
+@ stdcall ExDeleteTimer(ptr long long ptr) myos_ExDeleteTimer
+@ stdcall FirstEntrySList(ptr) NTDLL.RtlFirstEntrySList
+@ stdcall IoQueryFullDriverPath(ptr ptr) myos_IoQueryFullDriverPath
+@ stdcall KeInitializeThreadedDpc(ptr ptr ptr) myos_KeInitializeThreadedDpc
+@ stdcall KeInvalidateAllCaches() myos_KeInvalidateAllCaches
+@ stdcall KeSetCoalescableTimer(ptr int64 long long ptr) myos_KeSetCoalescableTimer
+@ stdcall PoRegisterPowerSettingCallback(ptr ptr ptr ptr ptr) myos_PoRegisterPowerSettingCallback
+@ stdcall PoUnregisterPowerSettingCallback(ptr) myos_PoUnregisterPowerSettingCallback

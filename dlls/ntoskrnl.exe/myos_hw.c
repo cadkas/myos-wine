@@ -158,6 +158,7 @@ PVOID WINAPI MmMapIoSpace( PHYSICAL_ADDRESS addr, DWORD size, DWORD cache )
     struct drv_req r = { ~0u, 0, 0 };          /* the kernel finds the device by the address range */
 
     r.phys = addr.QuadPart; r.size = size;
+    r.value = cache;                           /* MmWriteCombined (2): a graphics aperture */
     if (drv_call( DRV_MAP_IO, &r ))
     {
         WARN( "no device memory at %s, %lu bytes\n", wine_dbgstr_longlong(addr.QuadPart), size );
@@ -256,7 +257,7 @@ PMDL WINAPI MmAllocatePagesForMdlEx( PHYSICAL_ADDRESS low, PHYSICAL_ADDRESS high
     MDL *mdl;
 
     if (!pages) return NULL;
-    if (pages > 1024) pages = 1024;                 /* one block of the driver host: 4 MB */
+    if (pages > 16384) pages = 16384;               /* one block of the driver host: 64 MB (graphics drivers) */
     while (pages)
     {
         if ((va = alloc_contiguous( pages << 12 )))
@@ -975,4 +976,332 @@ void WINAPI myos_RtlSetBit( struct myos_bitmap *map, ULONG bit )
 void WINAPI myos_RtlClearBit( struct myos_bitmap *map, ULONG bit )
 {
     if (map && bit < map->size) map->buffer[bit / 32] &= ~(1u << (bit % 32));
+}
+
+/* ---- MyOS (0078): ETW, high-resolution Ex timers and a few more - for the Windows Intel graphics
+ * driver (igdkmdn64.sys) in the WDDM host. ---- */
+
+/* the highest user-mode address + 1 page, as on 64-bit Windows (drivers compare user pointers with it) */
+ULONG_PTR myos_MmUserProbeAddress = 0x7fffffff0000;
+
+/* Event Tracing for Windows: nobody listens here.  A registration succeeds with a handle that is
+ * never enabled, so drivers skip their tracing. */
+NTSTATUS WINAPI myos_EtwRegister( const GUID *provider, void *callback, void *context, ULONGLONG *handle )
+{
+    static LONG next;
+    if (handle) *handle = 0x4d79000000000000ull | (ULONG)InterlockedIncrement( &next );
+    return STATUS_SUCCESS;
+}
+BOOLEAN WINAPI myos_EtwProviderEnabled( ULONGLONG handle, UCHAR level, ULONGLONG keyword ) { return FALSE; }
+NTSTATUS WINAPI myos_EtwWrite( ULONGLONG handle, const void *desc, const GUID *activity, ULONG count, void *data )
+{
+    return STATUS_SUCCESS;
+}
+NTSTATUS WINAPI myos_EtwWriteTransfer( ULONGLONG handle, const void *desc, const GUID *activity, const GUID *related,
+                                       ULONG count, void *data )
+{
+    return STATUS_SUCCESS;
+}
+
+/* Ex timers (Windows 8.1): a KTIMER with a DPC that calls the driver's callback.  Due time and period
+ * are in 100 ns units (negative due time = relative), KeSetTimerEx takes the period in ms. */
+struct myos_ex_timer
+{
+    KTIMER timer;
+    KDPC dpc;
+    void (WINAPI *callback)( struct myos_ex_timer *, void * );
+    void *context;
+};
+
+static void WINAPI ex_timer_dpc( KDPC *dpc, void *ctx, void *a1, void *a2 )
+{
+    struct myos_ex_timer *t = ctx;
+    if (t->callback) t->callback( t, t->context );
+}
+
+struct myos_ex_timer * WINAPI myos_ExAllocateTimer( void *callback, void *context, ULONG attributes )
+{
+    struct myos_ex_timer *t = ExAllocatePool( NonPagedPool, sizeof(*t) );
+    if (!t) return NULL;
+    memset( t, 0, sizeof(*t) );
+    t->callback = callback;
+    t->context = context;
+    KeInitializeTimerEx( &t->timer, NotificationTimer );
+    KeInitializeDpc( &t->dpc, ex_timer_dpc, t );
+    return t;
+}
+
+BOOLEAN WINAPI myos_ExSetTimer( struct myos_ex_timer *t, LONGLONG due, LONGLONG period, void *params )
+{
+    LARGE_INTEGER d;
+    LONG ms = period > 0 ? (LONG)(period / 10000) : 0;
+    if (!t) return FALSE;
+    if (period > 0 && !ms) ms = 1;
+    d.QuadPart = due;
+    return KeSetTimerEx( &t->timer, d, ms, &t->dpc );
+}
+
+BOOLEAN WINAPI myos_ExCancelTimer( struct myos_ex_timer *t, void *params )
+{
+    return t ? KeCancelTimer( &t->timer ) : FALSE;
+}
+
+BOOLEAN WINAPI myos_ExDeleteTimer( struct myos_ex_timer *t, BOOLEAN cancel, BOOLEAN wait, void *params )
+{
+    BOOLEAN was = FALSE;
+    if (!t) return FALSE;
+    if (cancel) was = KeCancelTimer( &t->timer );
+    ExFreePool( t );
+    return was;
+}
+
+/* the file the driver was loaded from (the caller frees the buffer with ExFreePool) */
+NTSTATUS WINAPI myos_IoQueryFullDriverPath( DRIVER_OBJECT *driver, UNICODE_STRING *path )
+{
+    LDR_DATA_TABLE_ENTRY *ldr;
+    void *base = NULL;
+    if (!driver || !path) return STATUS_INVALID_PARAMETER;
+    if (!RtlPcToFileHeader( (void *)driver->DriverInit, &base ) || !base ||
+        LdrFindEntryForAddress( base, &ldr )) return STATUS_NOT_FOUND;
+    path->Length = ldr->FullDllName.Length;
+    path->MaximumLength = ldr->FullDllName.Length + sizeof(WCHAR);
+    if (!(path->Buffer = ExAllocatePool( PagedPool, path->MaximumLength ))) return STATUS_NO_MEMORY;
+    memcpy( path->Buffer, ldr->FullDllName.Buffer, path->Length );
+    path->Buffer[path->Length / sizeof(WCHAR)] = 0;
+    return STATUS_SUCCESS;
+}
+
+/* a threaded DPC runs at passive level on Windows - here every DPC runs on a thread anyway */
+void WINAPI myos_KeInitializeThreadedDpc( KDPC *dpc, void *routine, void *context )
+{
+    KeInitializeDpc( dpc, routine, context );
+}
+
+/* WBINVD: not possible (and not needed) in the user-mode driver host */
+BOOLEAN WINAPI myos_KeInvalidateAllCaches( void ) { return TRUE; }
+
+BOOLEAN WINAPI myos_KeSetCoalescableTimer( KTIMER *timer, LARGE_INTEGER due, ULONG period, ULONG tolerable, KDPC *dpc )
+{
+    return KeSetTimerEx( timer, due, (LONG)period, dpc );
+}
+
+/* power settings (lid, display timeout ...): accepted, never reported */
+NTSTATUS WINAPI myos_PoRegisterPowerSettingCallback( DEVICE_OBJECT *dev, const GUID *setting, void *callback,
+                                                     void *context, void **handle )
+{
+    static LONG next;
+    if (handle) *handle = (void *)(ULONG_PTR)(0x4d790000 | InterlockedIncrement( &next ));
+    return STATUS_SUCCESS;
+}
+NTSTATUS WINAPI myos_PoUnregisterPowerSettingCallback( void *handle ) { return STATUS_SUCCESS; }
+
+/* ---- MyOS (0078, part 2): DPCs that run, kernel queues, physical memory ranges, partial MDLs ---- */
+
+/* KeInsertQueueDpc: the DPC runs on one worker thread of the driver host (Wine's was a stub that never
+ * ran it - an interrupt's deferred work was lost).  DpcListEntry links the queue. */
+static KSPIN_LOCK dpc_lock;
+static SINGLE_LIST_ENTRY *dpc_head, *dpc_tail;
+static KEVENT dpc_event;
+static LONG dpc_started;
+
+static void WINAPI dpc_worker( void *arg )
+{
+    for (;;)
+    {
+        KDPC *dpc = NULL;
+        KIRQL irql;
+        KeWaitForSingleObject( &dpc_event, Executive, KernelMode, FALSE, NULL );
+        for (;;)
+        {
+            KeAcquireSpinLock( &dpc_lock, &irql );
+            if (dpc_head)
+            {
+                dpc = CONTAINING_RECORD( dpc_head, KDPC, DpcListEntry );
+                dpc_head = dpc_head->Next;
+                if (!dpc_head) dpc_tail = NULL;
+                dpc->DpcListEntry.Next = NULL;
+                dpc->DpcData = NULL;                     /* no longer queued */
+            }
+            else dpc = NULL;
+            KeReleaseSpinLock( &dpc_lock, irql );
+            if (!dpc) break;
+            dpc->DeferredRoutine( dpc, dpc->DeferredContext, dpc->SystemArgument1, dpc->SystemArgument2 );
+        }
+    }
+}
+
+BOOLEAN WINAPI myos_KeInsertQueueDpc( KDPC *dpc, void *arg1, void *arg2 )
+{
+    KIRQL irql;
+    HANDLE thread;
+    if (!InterlockedCompareExchange( &dpc_started, 1, 0 ))
+    {
+        KeInitializeSpinLock( &dpc_lock );
+        KeInitializeEvent( &dpc_event, SynchronizationEvent, FALSE );
+        if (!PsCreateSystemThread( &thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, dpc_worker, NULL )) NtClose( thread );
+        InterlockedExchange( &dpc_started, 2 );
+    }
+    while (dpc_started != 2) YieldProcessor();
+    KeAcquireSpinLock( &dpc_lock, &irql );
+    if (dpc->DpcData) { KeReleaseSpinLock( &dpc_lock, irql ); return FALSE; }   /* already queued */
+    dpc->SystemArgument1 = arg1;
+    dpc->SystemArgument2 = arg2;
+    dpc->DpcData = (void *)1;
+    dpc->DpcListEntry.Next = NULL;
+    if (dpc_tail) dpc_tail->Next = &dpc->DpcListEntry; else dpc_head = &dpc->DpcListEntry;
+    dpc_tail = &dpc->DpcListEntry;
+    KeReleaseSpinLock( &dpc_lock, irql );
+    KeSetEvent( &dpc_event, IO_NO_INCREMENT, FALSE );
+    return TRUE;
+}
+
+BOOLEAN WINAPI myos_KeRemoveQueueDpc( KDPC *dpc )
+{
+    SINGLE_LIST_ENTRY **p, *prev = NULL;
+    KIRQL irql;
+    BOOLEAN found = FALSE;
+    if (dpc_started != 2) return FALSE;
+    KeAcquireSpinLock( &dpc_lock, &irql );
+    for (p = &dpc_head; *p; prev = *p, p = &(*p)->Next)
+        if (*p == &dpc->DpcListEntry)
+        {
+            *p = dpc->DpcListEntry.Next;
+            if (dpc_tail == &dpc->DpcListEntry) dpc_tail = prev;
+            dpc->DpcListEntry.Next = NULL;
+            dpc->DpcData = NULL;
+            found = TRUE;
+            break;
+        }
+    KeReleaseSpinLock( &dpc_lock, irql );
+    return found;
+}
+
+/* KQUEUE (0x40 bytes on x64: header, entry list at +0x18, current / maximum count, thread list).
+ * One lock for all queues; a remover polls once a millisecond. */
+struct myos_kqueue { UCHAR header[0x18]; LIST_ENTRY entries; ULONG current, maximum; LIST_ENTRY threads; };
+static KSPIN_LOCK kq_lock;
+static LONG kq_lock_init;
+static void kq_init_lock( void ) { if (!InterlockedCompareExchange( &kq_lock_init, 1, 0 )) KeInitializeSpinLock( &kq_lock ); }
+
+void WINAPI myos_KeInitializeQueue( struct myos_kqueue *q, ULONG count )
+{
+    kq_init_lock();
+    memset( q, 0, sizeof(*q) );
+    q->header[0] = 4;                                     /* QueueObject */
+    InitializeListHead( &q->entries );
+    InitializeListHead( &q->threads );
+    q->maximum = count;
+}
+
+static LONG kq_insert( struct myos_kqueue *q, LIST_ENTRY *e, BOOLEAN head )
+{
+    KIRQL irql;
+    LONG prev;
+    KeAcquireSpinLock( &kq_lock, &irql );
+    prev = q->current;
+    if (head) InsertHeadList( &q->entries, e ); else InsertTailList( &q->entries, e );
+    q->current++;
+    KeReleaseSpinLock( &kq_lock, irql );
+    return prev;
+}
+LONG WINAPI myos_KeInsertQueue( struct myos_kqueue *q, LIST_ENTRY *e ) { return kq_insert( q, e, FALSE ); }
+LONG WINAPI myos_KeInsertHeadQueue( struct myos_kqueue *q, LIST_ENTRY *e ) { return kq_insert( q, e, TRUE ); }
+
+LIST_ENTRY * WINAPI myos_KeRemoveQueue( struct myos_kqueue *q, KPROCESSOR_MODE mode, LARGE_INTEGER *timeout )
+{
+    LARGE_INTEGER now, end, ms;
+    ms.QuadPart = -10000;
+    if (timeout)
+    {
+        KeQuerySystemTime( &now );
+        end.QuadPart = timeout->QuadPart < 0 ? now.QuadPart - timeout->QuadPart : timeout->QuadPart;
+    }
+    for (;;)
+    {
+        LIST_ENTRY *e = NULL;
+        KIRQL irql;
+        KeAcquireSpinLock( &kq_lock, &irql );
+        if (!IsListEmpty( &q->entries )) { e = RemoveHeadList( &q->entries ); q->current--; }
+        KeReleaseSpinLock( &kq_lock, irql );
+        if (e) return e;
+        if (timeout)
+        {
+            KeQuerySystemTime( &now );
+            if (now.QuadPart >= end.QuadPart) return (LIST_ENTRY *)(ULONG_PTR)STATUS_TIMEOUT;
+        }
+        KeDelayExecutionThread( KernelMode, FALSE, &ms );
+    }
+}
+
+LIST_ENTRY * WINAPI myos_KeRundownQueue( struct myos_kqueue *q )
+{
+    LIST_ENTRY *first = NULL, *last;
+    KIRQL irql;
+    KeAcquireSpinLock( &kq_lock, &irql );
+    if (!IsListEmpty( &q->entries ))
+    {
+        first = q->entries.Flink; last = q->entries.Blink;
+        last->Flink = first; first->Blink = last;          /* the entries stay a ring without the head */
+        InitializeListHead( &q->entries );
+        q->current = 0;
+    }
+    KeReleaseSpinLock( &kq_lock, irql );
+    return first;
+}
+
+BOOLEAN WINAPI myos_KePulseEvent( KEVENT *event, KPRIORITY increment, BOOLEAN wait )
+{
+    LONG prev = KeSetEvent( event, increment, FALSE );
+    KeResetEvent( event );
+    return prev != 0;
+}
+
+/* physical memory: one range up to the highest page the system reports (the caller frees it) */
+typedef struct { PHYSICAL_ADDRESS BaseAddress; LARGE_INTEGER NumberOfBytes; } myos_phys_range;
+myos_phys_range * WINAPI myos_MmGetPhysicalMemoryRanges( void )
+{
+    SYSTEM_BASIC_INFORMATION sbi;
+    myos_phys_range *r = ExAllocatePool( NonPagedPool, 2 * sizeof(*r) );
+    if (!r) return NULL;
+    memset( r, 0, 2 * sizeof(*r) );
+    if (!NtQuerySystemInformation( SystemBasicInformation, &sbi, sizeof(sbi), NULL ))
+    {
+        r[0].BaseAddress.QuadPart = 0x1000;
+        r[0].NumberOfBytes.QuadPart = ((LONGLONG)sbi.MmHighestPhysicalPage + 1) * 0x1000 - 0x1000;
+    }
+    return r;
+}
+
+/* a partial MDL: a part of the source's pages (PFN entries are 8 bytes on x64 Windows) */
+void WINAPI myos_IoBuildPartialMdl( MDL *src, MDL *dst, void *va, ULONG len )
+{
+    ULONG_PTR start = (ULONG_PTR)src->StartVa + src->ByteOffset, first, n;
+    if (!len) len = (ULONG)(start + src->ByteCount - (ULONG_PTR)va);
+    dst->StartVa = (void *)((ULONG_PTR)va & ~(ULONG_PTR)0xfff);
+    dst->ByteOffset = (ULONG)((ULONG_PTR)va & 0xfff);
+    dst->ByteCount = len;
+    dst->MdlFlags = (dst->MdlFlags & ~(MDL_MAPPED_TO_SYSTEM_VA | MDL_SOURCE_IS_NONPAGED_POOL)) | MDL_PARTIAL |
+                    (src->MdlFlags & (MDL_MAPPED_TO_SYSTEM_VA | MDL_SOURCE_IS_NONPAGED_POOL));
+    dst->MappedSystemVa = (src->MdlFlags & (MDL_MAPPED_TO_SYSTEM_VA | MDL_SOURCE_IS_NONPAGED_POOL)) ? va : NULL;
+    dst->Process = src->Process;
+    first = ((ULONG_PTR)dst->StartVa - (ULONG_PTR)src->StartVa) >> 12;
+    n = (dst->ByteOffset + len + 0xfff) >> 12;
+    memcpy( (ULONG_PTR *)(dst + 1), (ULONG_PTR *)(src + 1) + first, n * sizeof(ULONG_PTR) );
+}
+
+NTSTATUS WINAPI myos_IoOpenDeviceInterfaceRegistryKey( UNICODE_STRING *link, ACCESS_MASK access, HANDLE *key )
+{
+    if (key) *key = NULL;
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+/* tokens: the driver host runs as an administrator */
+static ULONG_PTR dummy_token[16];
+void * WINAPI myos_PsReferencePrimaryToken( void *process ) { return dummy_token; }
+void WINAPI myos_PsDereferencePrimaryToken( void *token ) { }
+BOOLEAN WINAPI myos_SeTokenIsAdmin( void *token ) { return TRUE; }
+NTSTATUS WINAPI myos_SeQueryInformationToken( void *token, ULONG cls, void **info )
+{
+    if (info) *info = NULL;
+    return STATUS_NOT_IMPLEMENTED;
 }
