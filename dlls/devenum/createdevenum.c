@@ -781,6 +781,7 @@ static HRESULT WINAPI devenum_factory_CreateClassEnumerator(ICreateDevEnum *ifac
     {
         StringFromGUID2(class, guidstr, ARRAY_SIZE(guidstr));
         RegDeleteTreeW(key, guidstr);
+        RegCloseKey(key);
     }
 
     if (IsEqualGUID(class, &CLSID_LegacyAmFilterCategory))
