@@ -164,6 +164,21 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID 
     if (FAILED(hr))
     {
         ERR("Failed to find library for %s\n", debugstr_hstring(classid));
+        {
+            /* MyOS: who asked for a runtime class that does not exist here - the first 200 times,
+             * as return addresses (module + offset through the log's image map lines) */
+            static LONG shown;
+            if (InterlockedIncrement(&shown) <= 200)
+            {
+                void *frames[20];
+                char line[20 * 18 + 8];
+                USHORT i, n = RtlCaptureStackBackTrace(1, 20, frames, NULL);
+                int len = 0;
+                for (i = 0; i < n; i++) len += sprintf(line + len, " %p", frames[i]);
+                line[len] = 0;
+                ERR("[ROFAIL-BT]%s\n", line);
+            }
+        }
         return hr;
     }
 
