@@ -45,6 +45,144 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(reg);
 
+static const WCHAR appcontainer_mappings[] =
+    L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings\\";
+/* Authority in decimal or hex, followed by up to 15 decimal subauthorities. */
+#define SID_TEXT_CAPACITY (32 + 11 * SID_MAX_SUB_AUTHORITIES)
+typedef WCHAR appcontainer_key_path[ARRAY_SIZE(appcontainer_mappings) + 2 * SID_TEXT_CAPACITY + ARRAY_SIZE(L"\\Children\\")];
+
+static LSTATUS appcontainer_sid_text( PSID sid, WCHAR *buffer )
+{
+    UNICODE_STRING string = { 0, SID_TEXT_CAPACITY * sizeof(WCHAR), buffer };
+    NTSTATUS status = RtlConvertSidToUnicodeString( &string, sid, FALSE );
+
+    if (status) return RtlNtStatusToDosError( status );
+    buffer[string.Length / sizeof(WCHAR)] = 0;
+    return ERROR_SUCCESS;
+}
+
+static LSTATUS appcontainer_key( PSID sid, BOOL child_lookup, REGSAM access, HKEY *user, appcontainer_key_path path )
+{
+    WCHAR *suffix = path + ARRAY_SIZE(appcontainer_mappings) - 1;
+    LSTATUS err;
+
+    if (!sid || !RtlValidSid( sid )) return ERROR_INVALID_PARAMETER;
+    memcpy( path, appcontainer_mappings, sizeof(appcontainer_mappings) );
+    if (child_lookup)
+    {
+        DWORD storage[(SECURITY_MAX_SID_SIZE + sizeof(DWORD) - 1) / sizeof(DWORD)];
+        SID *parent = (SID *)storage;
+
+        memcpy( parent, sid, FIELD_OFFSET(SID, SubAuthority[SECURITY_PARENT_PACKAGE_RID_COUNT]) );
+        parent->SubAuthorityCount = SECURITY_PARENT_PACKAGE_RID_COUNT;
+        if ((err = appcontainer_sid_text( parent, suffix ))) return err;
+        wcscat( suffix, L"\\Children\\" );
+        suffix += wcslen( suffix );
+    }
+    if ((err = appcontainer_sid_text( sid, suffix ))) return err;
+    return RegOpenCurrentUser( access, user );
+}
+
+HRESULT WINAPI AppContainerRegisterSid( PSID sid, const WCHAR *moniker, const WCHAR *display )
+{
+    appcontainer_key_path path;
+    DWORD disposition;
+    HKEY user, key;
+    LSTATUS err;
+    SIZE_T moniker_len, display_len;
+
+    if (!moniker || !*moniker || !display || !*display) return E_INVALIDARG;
+    moniker_len = wcslen( moniker ) + 1;
+    display_len = wcslen( display ) + 1;
+    if (moniker_len > MAXDWORD / sizeof(WCHAR) || display_len > MAXDWORD / sizeof(WCHAR)) return E_INVALIDARG;
+    if ((err = appcontainer_key( sid, FALSE, KEY_CREATE_SUB_KEY, &user, path ))) return HRESULT_FROM_WIN32( err );
+    err = RegCreateKeyExW( user, path, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_CREATE_SUB_KEY | DELETE, NULL, &key, &disposition );
+    if (!err)
+    {
+        /* A repeated registration refreshes the display name and retains the original moniker. */
+        err = RegSetValueExW( key, L"DisplayName", 0, REG_SZ, (const BYTE *)display, display_len * sizeof(WCHAR) );
+        if (!err)
+        {
+            HKEY children;
+            err = RegCreateKeyExW( key, L"Children", 0, NULL, 0, KEY_READ, NULL, &children, NULL );
+            if (!err) RegCloseKey( children );
+        }
+        if (!err && disposition == REG_OPENED_EXISTING_KEY)
+        {
+            err = RegQueryValueExW( key, L"Moniker", NULL, NULL, NULL, NULL );
+            if (!err) err = ERROR_ALREADY_EXISTS;
+            else if (err == ERROR_FILE_NOT_FOUND) err = ERROR_SUCCESS;
+        }
+        if (!err) err = RegSetValueExW( key, L"Moniker", 0, REG_SZ, (const BYTE *)moniker, moniker_len * sizeof(WCHAR) );
+        if (err && disposition == REG_CREATED_NEW_KEY)
+        {
+            RegDeleteKeyExW( key, L"Children", 0, 0 );
+            NtDeleteKey( key );
+        }
+        RegCloseKey( key );
+    }
+    RegCloseKey( user );
+    return HRESULT_FROM_WIN32( err );
+}
+
+HRESULT WINAPI AppContainerLookupMoniker( PSID sid, WCHAR **moniker )
+{
+    static const SID_IDENTIFIER_AUTHORITY authority = { SECURITY_APP_PACKAGE_AUTHORITY };
+    appcontainer_key_path path;
+    SID *package = sid;
+    HKEY user, key;
+    WCHAR *result;
+    LSTATUS err;
+    DWORD size;
+
+    if (!moniker) return E_INVALIDARG;
+    *moniker = NULL;
+    if (!sid || !RtlValidSid( sid )) return E_INVALIDARG;
+    if (memcmp( &package->IdentifierAuthority, &authority, sizeof(authority) ) ||
+        (package->SubAuthorityCount != SECURITY_PARENT_PACKAGE_RID_COUNT && package->SubAuthorityCount != SECURITY_CHILD_PACKAGE_RID_COUNT) ||
+        package->SubAuthority[0] != SECURITY_APP_PACKAGE_BASE_RID)
+        return HRESULT_FROM_WIN32( ERROR_NOT_APPCONTAINER );
+    if ((err = appcontainer_key( sid, package->SubAuthorityCount == SECURITY_CHILD_PACKAGE_RID_COUNT, KEY_READ, &user, path ))) return HRESULT_FROM_WIN32( err );
+    err = RegOpenKeyExW( user, path, 0, KEY_QUERY_VALUE, &key );
+    if (!err)
+    {
+        size = 0;
+        err = RegGetValueW( key, NULL, L"Moniker", RRF_RT_REG_SZ, NULL, NULL, &size );
+        if (!err)
+        {
+            if (!(result = LocalAlloc( LMEM_FIXED, size ? size : sizeof(WCHAR) ))) err = ERROR_OUTOFMEMORY;
+            else
+            {
+                result[0] = 0;
+                err = RegGetValueW( key, NULL, L"Moniker", RRF_RT_REG_SZ, NULL, result, &size );
+                if (err) LocalFree( result );
+                else *moniker = result;
+            }
+        }
+        RegCloseKey( key );
+    }
+    RegCloseKey( user );
+    return HRESULT_FROM_WIN32( err );
+}
+
+HRESULT WINAPI AppContainerUnregisterSid( PSID sid )
+{
+    appcontainer_key_path path;
+    HKEY user;
+    LSTATUS err;
+
+    if ((err = appcontainer_key( sid, FALSE, KEY_WRITE, &user, path ))) return HRESULT_FROM_WIN32( err );
+    err = RegDeleteTreeW( user, path );
+    RegCloseKey( user );
+    return HRESULT_FROM_WIN32( err );
+}
+
+void WINAPI AppContainerFreeMemory( void *ptr )
+{
+    LocalFree( ptr );
+}
+
+
 #define HKEY_SPECIAL_ROOT_FIRST   HKEY_CLASSES_ROOT
 #define HKEY_SPECIAL_ROOT_LAST    HKEY_DYN_DATA
 
