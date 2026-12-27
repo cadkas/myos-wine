@@ -1919,12 +1919,30 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
 /***********************************************************************
  *           CoCreateInstanceEx    (combase.@)
  */
+/* MyOS: the registered activation filter (CoRegisterActivationFilter) picks the class */
+static IActivationFilter *myos_activation_filter;
+
+static HRESULT myos_filter_activation(REFCLSID rclsid, CLSID *clsid)
+{
+    IActivationFilter *filter = myos_activation_filter;
+    CLSID replacement;
+    HRESULT hr;
+
+    *clsid = *rclsid;
+    if (!filter) return S_OK;
+    replacement = *rclsid;
+    hr = IActivationFilter_HandleActivation(filter, ACTIVATIONTYPE_UNCATEGORIZED, rclsid, &replacement);
+    if (FAILED(hr)) return hr;
+    if (!IsEqualGUID(&replacement, &GUID_NULL)) *clsid = replacement;
+    return S_OK;
+}
+
 HRESULT WINAPI DECLSPEC_HOTPATCH CoCreateInstanceEx(REFCLSID rclsid, IUnknown *outer, DWORD cls_context,
         COSERVERINFO *server_info, ULONG count, MULTI_QI *results)
 {
     IClassFactory *factory;
     IUnknown *unk = NULL;
-    CLSID clsid;
+    CLSID clsid, filtered;
     HRESULT hr;
 
     TRACE("%s, %p, %#lx, %p, %lu, %p\n", debugstr_guid(rclsid), outer, cls_context, server_info, count, results);
@@ -1937,9 +1955,11 @@ HRESULT WINAPI DECLSPEC_HOTPATCH CoCreateInstanceEx(REFCLSID rclsid, IUnknown *o
 
     init_multi_qi(count, results, E_NOINTERFACE);
 
-    clsid = *rclsid;
+    if (FAILED(hr = myos_filter_activation(rclsid, &filtered))) return hr;
+
+    clsid = filtered;
     if (!(cls_context & CLSCTX_APPCONTAINER))
-        CoGetTreatAsClass(rclsid, &clsid);
+        CoGetTreatAsClass(&filtered, &clsid);
 
     if (FAILED(hr = com_get_class_object(&clsid, cls_context, NULL, &IID_IClassFactory, (void **)&factory)))
         return hr;
@@ -1965,9 +1985,17 @@ HRESULT WINAPI DECLSPEC_HOTPATCH CoCreateInstanceEx(REFCLSID rclsid, IUnknown *o
 HRESULT WINAPI DECLSPEC_HOTPATCH CoGetClassObject(REFCLSID rclsid, DWORD clscontext,
         COSERVERINFO *server_info, REFIID riid, void **obj)
 {
+    CLSID filtered;
+    HRESULT hr;
+
     TRACE("%s, %#lx, %s\n", debugstr_guid(rclsid), clscontext, debugstr_guid(riid));
 
-    return com_get_class_object(rclsid, clscontext, server_info, riid, obj);
+    if (FAILED(hr = myos_filter_activation(rclsid, &filtered)))
+    {
+        if (obj) *obj = NULL;
+        return hr;
+    }
+    return com_get_class_object(&filtered, clscontext, server_info, riid, obj);
 }
 
 /***********************************************************************
@@ -3430,9 +3458,19 @@ BOOL WINAPI CoIsOle1Class(REFCLSID clsid)
  */
 HRESULT WINAPI CoRegisterActivationFilter(IActivationFilter *filter)
 {
-    FIXME("%p stub\n", filter);
+    /* MyOS: a real registration.  The one process-wide filter is asked at every activation
+     * (CoCreateInstance(Ex), CoGetClassObject) and may name another class.  Microsoft Office
+     * registers one at start and ends with an assertion (tag 0x2322522) when this fails. */
+    TRACE("%p\n", filter);
 
-    return E_NOTIMPL;
+    if (!filter) return E_INVALIDARG;
+    IActivationFilter_AddRef(filter);
+    if (InterlockedCompareExchangePointer((void **)&myos_activation_filter, filter, NULL))
+    {
+        IActivationFilter_Release(filter);
+        return CO_E_ALREADYINITIALIZED;
+    }
+    return S_OK;
 }
 
 /***********************************************************************
