@@ -1118,6 +1118,42 @@ NTSTATUS WINAPI D3DKMTUnregisterTrimNotification( void *desc )
 }
 
 /***********************************************************************
+ *           D3DKMTCheckExclusiveOwnership    (GDI32.@)
+ *
+ * MyOS: these four are looked up by AMD's OpenGL thunk (atig6txx.dll), which hands out no D3DKMT
+ * function at all when gdi32 lacks one of its names.
+ */
+BOOLEAN WINAPI D3DKMTCheckExclusiveOwnership(void)
+{
+    return FALSE;
+}
+
+/***********************************************************************
+ *           D3DKMTQueryClockCalibration    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTQueryClockCalibration( void *desc )
+{
+    WARN( "(%p): not supported\n", desc );
+    return STATUS_NOT_SUPPORTED;
+}
+
+/***********************************************************************
+ *           D3DKMTSharedPrimaryLockNotification    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTSharedPrimaryLockNotification( const void *desc )
+{
+    return STATUS_SUCCESS;
+}
+
+/***********************************************************************
+ *           D3DKMTSharedPrimaryUnLockNotification    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTSharedPrimaryUnLockNotification( const void *desc )
+{
+    return STATUS_SUCCESS;
+}
+
+/***********************************************************************
  *           D3DKMTCreateNativeFence    (GDI32.@)
  *
  * MyOS: native fences (WDDM 3.1) and hardware queues are not there; the functions exist because a

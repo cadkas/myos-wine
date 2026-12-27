@@ -120,7 +120,11 @@
 @ stdcall D3DKMTCreateHwQueue(ptr) win32u.NtGdiDdDDICreateHwQueue
 @ stdcall D3DKMTCreateKeyedMutex(ptr) win32u.NtGdiDdDDICreateKeyedMutex
 @ stdcall D3DKMTCreateKeyedMutex2(ptr) win32u.NtGdiDdDDICreateKeyedMutex2
+@ stdcall D3DKMTCheckExclusiveOwnership()
 @ stdcall D3DKMTCreateNativeFence(ptr)
+@ stdcall D3DKMTQueryClockCalibration(ptr)
+@ stdcall D3DKMTSharedPrimaryLockNotification(ptr)
+@ stdcall D3DKMTSharedPrimaryUnLockNotification(ptr)
 @ stdcall D3DKMTCreateOverlay(ptr)
 @ stdcall D3DKMTCreatePagingQueue(ptr) win32u.NtGdiDdDDICreatePagingQueue
 @ stdcall D3DKMTCreateSynchronizationObject(ptr) win32u.NtGdiDdDDICreateSynchronizationObject
