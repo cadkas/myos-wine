@@ -323,6 +323,8 @@
 @ stdcall SetupDiEnumDeviceInterfaces(long ptr ptr long ptr)
 @ stdcall SetupDiEnumDriverInfoA(ptr ptr long long ptr)
 @ stdcall SetupDiEnumDriverInfoW(ptr ptr long long ptr)
+@ stdcall SetupDiGetActualModelsSectionA(ptr ptr str long ptr ptr)
+@ stdcall SetupDiGetActualModelsSectionW(ptr ptr wstr long ptr ptr)
 @ stdcall SetupDiGetActualSectionToInstallA(long str ptr long ptr ptr)
 @ stdcall SetupDiGetActualSectionToInstallExA(long str ptr ptr long ptr ptr ptr)
 @ stdcall SetupDiGetActualSectionToInstallExW(long wstr ptr ptr long ptr ptr ptr)
@@ -416,8 +418,8 @@
 @ stub SetupDiSetDriverInstallParamsA
 @ stub SetupDiSetDriverInstallParamsW
 @ stdcall SetupDiSetSelectedDevice(ptr ptr)
-@ stub SetupDiSetSelectedDriverA
-@ stub SetupDiSetSelectedDriverW
+@ stdcall SetupDiSetSelectedDriverA(ptr ptr ptr)
+@ stdcall SetupDiSetSelectedDriverW(ptr ptr ptr)
 @ stub SetupDiUnremoveDevice
 @ stdcall SetupDuplicateDiskSpaceListA(ptr ptr long long)
 @ stdcall SetupDuplicateDiskSpaceListW(ptr ptr long long)

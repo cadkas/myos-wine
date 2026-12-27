@@ -270,7 +270,9 @@ CONFIGRET WINAPI CM_Get_DevNode_Status(ULONG *status, ULONG *problem, DEVINST de
 CONFIGRET WINAPI CM_Get_DevNode_Status_Ex(ULONG *status, ULONG *problem, DEVINST dev,
                                           ULONG flags, HMACHINE machine)
 {
-    FIXME("%p %p 0x%08lx 0x%08lx %p: stub\n", status, problem, dev, flags, machine);
+    TRACE("%p %p 0x%08lx 0x%08lx %p\n", status, problem, dev, flags, machine);
+    if (status) *status = 0x0180200Au; /* DN_DRIVER_LOADED | DN_STARTED | DN_DISABLEABLE | DN_NT_ENUMERATOR | DN_NT_DRIVER */
+    if (problem) *problem = 0;
     return CR_SUCCESS;
 }
 
@@ -366,18 +368,6 @@ BOOL WINAPI SetupLogFileA(
     FIXME("(%p, %p, '%s', '%s', %ld, %p, %p, %p, %ld): stub\n", FileLogHandle,
         LogSectionName, SourceFileName, TargetFileName, Checksum, DiskTagfile,
         DiskDescription, OtherInfo, Flags);
-
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-/***********************************************************************
- *              SetupDiDestroyDriverInfoList  (SETUPAPI.@)
- */
-
-BOOL WINAPI SetupDiDestroyDriverInfoList(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData, DWORD DriverType)
-{
-    FIXME("%p %p %ld\n", DeviceInfoSet, DeviceInfoData, DriverType);
 
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;

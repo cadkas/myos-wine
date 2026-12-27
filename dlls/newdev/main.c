@@ -246,6 +246,8 @@ static BOOL hardware_id_matches(const WCHAR *id, const WCHAR *device_ids)
     return FALSE;
 }
 
+BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BOOL *reboot);
+
 /***********************************************************************
  *           UpdateDriverForPlugAndPlayDevicesW (NEWDEV.@)
  */
@@ -273,6 +275,19 @@ BOOL WINAPI UpdateDriverForPlugAndPlayDevicesW(HWND parent, const WCHAR *hardwar
             parent, debugstr_w(hardware_id), debugstr_w(inf_path), flags, reboot);
 
     if (reboot) *reboot = FALSE;
+
+    /* MyOS: route Display WDDM INF updates through our full DiInstallDriverW path */
+    if (inf_path && *inf_path)
+    {
+        HINF hinf = SetupOpenInfFileW(inf_path, NULL, INF_STYLE_WIN4, NULL);
+        if (hinf != INVALID_HANDLE_VALUE)
+        {
+            BOOL disp = is_display_inf(hinf);
+            SetupCloseInfFile(hinf);
+            if (disp)
+                return DiInstallDriverW(parent, inf_path, 0, reboot);
+        }
+    }
 
     if ((set = SetupDiGetClassDevsW(NULL, NULL, 0, DIGCF_ALLCLASSES)) == INVALID_HANDLE_VALUE)
         return FALSE;
@@ -313,6 +328,92 @@ BOOL WINAPI UpdateDriverForPlugAndPlayDevicesW(HWND parent, const WCHAR *hardwar
     return TRUE;
 }
 
+/* MyOS: register OpenCL ICD DLLs from DriverStore (Intel/AMD/Nvidia) and copy loaders if bundled */
+static void register_compute_runtimes(const WCHAR *store_dir, HKEY vkey)
+{
+    static const struct { const WCHAR *dll; BOOL wow64; } ocl_icds[] = {
+        { L"igdrcl64.dll",  FALSE }, { L"igdrcl32.dll",  TRUE },
+        { L"amdocl64.dll",  FALSE }, { L"amdocl.dll",    TRUE },
+        { L"nvopencl64.dll",FALSE }, { L"nvopencl32.dll",TRUE },
+    };
+    WCHAR win_dir[MAX_PATH], sysdir[MAX_PATH], wowdir[MAX_PATH], src[MAX_PATH], dst[MAX_PATH], bak[MAX_PATH];
+    unsigned i;
+
+    GetWindowsDirectoryW(win_dir, ARRAY_SIZE(win_dir));
+    swprintf(sysdir, ARRAY_SIZE(sysdir), L"%s\\System32", win_dir);
+    swprintf(wowdir, ARRAY_SIZE(wowdir), L"%s\\SysWOW64", win_dir);
+
+    /* 32-bit Vulkan loader if bundled alongside 64-bit */
+    swprintf(src, ARRAY_SIZE(src), L"%s\\vulkan-1-32.dll", store_dir);
+    swprintf(dst, ARRAY_SIZE(dst), L"%s\\vulkan-1.dll", wowdir);
+    swprintf(bak, ARRAY_SIZE(bak), L"%s\\vulkan-1.dll.myos.bak", wowdir);
+    if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES)
+    {
+        if (GetFileAttributesW(bak) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES)
+            CopyFileW(dst, bak, TRUE);
+        CopyFileW(src, dst, FALSE);
+    }
+
+    /* Nvidia CUDA loader DLLs -> System32\nvcuda.dll / SysWOW64\nvcuda.dll */
+    swprintf(src, ARRAY_SIZE(src), L"%s\\nvcuda_loader64.dll", store_dir);
+    swprintf(dst, ARRAY_SIZE(dst), L"%s\\nvcuda.dll", sysdir);
+    if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES)
+        CopyFileW(src, dst, FALSE);
+    swprintf(src, ARRAY_SIZE(src), L"%s\\nvcuda_loader32.dll", store_dir);
+    swprintf(dst, ARRAY_SIZE(dst), L"%s\\nvcuda.dll", wowdir);
+    if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES)
+        CopyFileW(src, dst, FALSE);
+
+    /* OpenCL ICD loader if shipped in package and missing in System32 / SysWOW64 */
+    swprintf(src, ARRAY_SIZE(src), L"%s\\OpenCL64.dll", store_dir);
+    if (GetFileAttributesW(src) == INVALID_FILE_ATTRIBUTES)
+        swprintf(src, ARRAY_SIZE(src), L"%s\\OpenCL.dll", store_dir);
+    swprintf(dst, ARRAY_SIZE(dst), L"%s\\OpenCL.dll", sysdir);
+    if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(dst) == INVALID_FILE_ATTRIBUTES)
+        CopyFileW(src, dst, FALSE);
+
+    swprintf(src, ARRAY_SIZE(src), L"%s\\OpenCL32.dll", store_dir);
+    swprintf(dst, ARRAY_SIZE(dst), L"%s\\OpenCL.dll", wowdir);
+    if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(dst) == INVALID_FILE_ATTRIBUTES)
+        CopyFileW(src, dst, FALSE);
+
+    /* Register any vendor OpenCL ICD found in store_dir under Khronos\OpenCL\Vendors */
+    for (i = 0; i < ARRAY_SIZE(ocl_icds); ++i)
+    {
+        swprintf(src, ARRAY_SIZE(src), L"%s\\%s", store_dir, ocl_icds[i].dll);
+        if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES)
+        {
+            HKEY vk = NULL;
+            DWORD zero = 0;
+            const WCHAR *keypath = ocl_icds[i].wow64
+                ? L"SOFTWARE\\WOW6432Node\\Khronos\\OpenCL\\Vendors"
+                : L"SOFTWARE\\Khronos\\OpenCL\\Vendors";
+            if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, keypath, 0, NULL, 0,
+                                 KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &vk, NULL))
+            {
+                RegSetValueExW(vk, src, 0, REG_DWORD, (const BYTE *)&zero, sizeof(zero));
+                RegCloseKey(vk);
+            }
+        }
+    }
+
+    /* Intel compute runtime verifies DriverStorePathForComputeRuntime against loaded DLL dir */
+    if (vkey)
+    {
+        WCHAR igdr[MAX_PATH], ze[MAX_PATH];
+        swprintf(igdr, ARRAY_SIZE(igdr), L"%s\\igdrcl64.dll", store_dir);
+        swprintf(ze, ARRAY_SIZE(ze), L"%s\\ze_intel_gpu64.dll", store_dir);
+        if (GetFileAttributesW(igdr) != INVALID_FILE_ATTRIBUTES ||
+            GetFileAttributesW(ze) != INVALID_FILE_ATTRIBUTES)
+        {
+            reg_set_sz(vkey, L"DriverStorePathForComputeRuntime", store_dir);
+        }
+    }
+}
+
 /***********************************************************************
  *           DiInstallDriverW (NEWDEV.@)
  */
@@ -350,6 +451,7 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
     disp = is_display_inf(hinf);
     if (!disp)
     {
+        register_compute_runtimes(store_dir, NULL);
         SetupCloseInfFile(hinf);
         TRACE("Non-display INF %s staged to %s.\n", debugstr_w(inf_path), debugstr_w(oem_inf));
         return TRUE;
@@ -497,15 +599,21 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
                 /* Save MyOS WDDM metadata in Control\Video\...\0000 for myosdxg, Device Manager & Settings */
                 if (vkey)
                 {
-                    WCHAR vk_json[MAX_PATH + 2];
-                    DWORD vk_sz = sizeof(vk_json) - 2 * sizeof(WCHAR), vk_type = 0;
-                    if (!RegQueryValueExW(vkey, L"VulkanDriverName", NULL, &vk_type, (BYTE *)vk_json, &vk_sz) && vk_type == REG_SZ)
+                    static const WCHAR *const vk_vals[] = { L"VulkanDriverName", L"VulkanDriverNameWow" };
+                    unsigned vi;
+                    for (vi = 0; vi < ARRAY_SIZE(vk_vals); ++vi)
                     {
-                        DWORD wc = vk_sz / sizeof(WCHAR);
-                        while (wc > 0 && vk_json[wc - 1] == 0) wc--;
-                        vk_json[wc] = 0; vk_json[wc + 1] = 0;
-                        RegSetValueExW(vkey, L"VulkanDriverName", 0, REG_MULTI_SZ, (const BYTE *)vk_json, (wc + 2) * sizeof(WCHAR));
+                        WCHAR vk_json[MAX_PATH + 2];
+                        DWORD vk_sz = sizeof(vk_json) - 2 * sizeof(WCHAR), vk_type = 0;
+                        if (!RegQueryValueExW(vkey, vk_vals[vi], NULL, &vk_type, (BYTE *)vk_json, &vk_sz) && vk_type == REG_SZ)
+                        {
+                            DWORD wc = vk_sz / sizeof(WCHAR);
+                            while (wc > 0 && vk_json[wc - 1] == 0) wc--;
+                            vk_json[wc] = 0; vk_json[wc + 1] = 0;
+                            RegSetValueExW(vkey, vk_vals[vi], 0, REG_MULTI_SZ, (const BYTE *)vk_json, (wc + 2) * sizeof(WCHAR));
+                        }
                     }
+                    register_compute_runtimes(store_dir, vkey);
                     reg_set_sz(vkey, L"MyosDriverStore", store_dir);
                     if (drv.Description[0]) reg_set_sz(vkey, L"DriverDesc", drv.Description);
                     if (drv_ver[0]) reg_set_sz(vkey, L"DriverVersion", drv_ver);
@@ -533,6 +641,7 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
         SetupSetDirectoryIdW(hinf, 13, NULL);
         SetupCloseInfFile(hinf);
         if (installed_any && reboot) *reboot = TRUE;
+        SetLastError(ERROR_SUCCESS);
         return TRUE;
     }
 }
@@ -734,6 +843,18 @@ BOOL WINAPI DiInstallDevice(HWND parent, HDEVINFO devinfo, SP_DEVINFO_DATA *devd
 {
     TRACE("%p %p %p %p %#lx %p\n", parent, devinfo, devdata, drvdata, flags, reboot);
     if (reboot) *reboot = FALSE;
+    if (devinfo && devdata && drvdata)
+    {
+        BYTE buf[sizeof(SP_DRVINFO_DETAIL_DATA_W) + 512];
+        SP_DRVINFO_DETAIL_DATA_W *det = (SP_DRVINFO_DETAIL_DATA_W *)buf;
+        memset(buf, 0, sizeof(buf));
+        det->cbSize = sizeof(*det);
+        if ((SetupDiGetDriverInfoDetailW(devinfo, devdata, drvdata, det, sizeof(buf), NULL) ||
+             GetLastError() == ERROR_INSUFFICIENT_BUFFER) && det->InfFileName[0])
+        {
+            return DiInstallDriverW(parent, det->InfFileName, 0, reboot);
+        }
+    }
     return TRUE;
 }
 

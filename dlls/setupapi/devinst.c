@@ -72,11 +72,15 @@ static const WCHAR Enum[] = L"System\\CurrentControlSet\\Enum";
 struct driver
 {
     DWORD rank;
+    DWORD type;
     WCHAR inf_path[MAX_PATH];
     WCHAR manufacturer[LINE_LEN];
     WCHAR mfg_key[LINE_LEN];
     WCHAR description[LINE_LEN];
     WCHAR section[LINE_LEN];
+    WCHAR provider[LINE_LEN];
+    WCHAR hwid[MAX_DEVICE_ID_LEN];
+    FILETIME inf_date;
 };
 
 /* is used to identify if a DeviceInfoSet pointer is
@@ -89,6 +93,10 @@ struct DeviceInfoSet
     GUID ClassGuid;
     HWND hwndParent;
     struct list devices;
+    SP_DEVINSTALL_PARAMS_W params;
+    struct driver *class_drivers;
+    unsigned int class_driver_count;
+    struct driver *selected_class_driver;
 };
 
 struct device
@@ -106,6 +114,9 @@ struct device
     struct driver        *drivers;
     unsigned int          driver_count;
     struct driver        *selected_driver;
+    struct driver        *class_drivers;
+    unsigned int          class_driver_count;
+    struct driver        *selected_class_driver;
 };
 
 struct device_iface
@@ -780,6 +791,7 @@ static void delete_device(struct device *device)
     RegCloseKey(device->key);
     free(device->instanceId);
     free(device->drivers);
+    free(device->class_drivers);
 
     LIST_FOR_EACH_ENTRY_SAFE(iface, next, &device->interfaces,
             struct device_iface, entry)
@@ -1241,7 +1253,7 @@ SetupDiCreateDeviceInfoListExW(const GUID *ClassGuid,
         return INVALID_HANDLE_VALUE;
     }
 
-    list = malloc(size);
+    list = calloc(1, size);
     if (!list)
     {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -1250,6 +1262,7 @@ SetupDiCreateDeviceInfoListExW(const GUID *ClassGuid,
 
     list->magic = SETUP_DEVICE_INFO_SET_MAGIC;
     list->hwndParent = hwndParent;
+    list->params.cbSize = sizeof(list->params);
     memcpy(&list->ClassGuid,
             ClassGuid ? ClassGuid : &GUID_NULL,
             sizeof(list->ClassGuid));
@@ -1701,6 +1714,157 @@ BOOL WINAPI SetupDiGetDeviceInstanceIdW(HDEVINFO devinfo, SP_DEVINFO_DATA *devic
 }
 
 /***********************************************************************
+ *              SetupDiGetActualModelsSectionW (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiGetActualModelsSectionW(PINFCONTEXT context, PSP_ALTPLATFORM_INFO altplatform,
+        PWSTR section_ext, DWORD size, PDWORD needed, PVOID reserved)
+{
+    WCHAR base[LINE_LEN], deco[LINE_LEN], cand[MAX_PATH], best[MAX_PATH] = { 0 };
+    const WCHAR *arch = NtPlatformExtension + 1;
+    DWORD tgt_maj = OsVersionInfo.dwMajorVersion;
+    DWORD tgt_min = OsVersionInfo.dwMinorVersion;
+    DWORD tgt_bld = OsVersionInfo.dwBuildNumber;
+    int best_score = -1;
+    DWORD j, fcnt, full_len;
+    BOOL wow64 = FALSE;
+
+    TRACE("context %p, altplatform %p, ext %p, size %lu, needed %p, reserved %p.\n",
+          context, altplatform, section_ext, size, needed, reserved);
+
+    if (!context || !context->Inf || reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!SetupGetStringFieldW(context, 1, base, ARRAY_SIZE(base), NULL) || !base[0])
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (IsWow64Process(GetCurrentProcess(), &wow64) && wow64)
+    {
+#ifdef __i386__
+        arch = L"NTamd64";
+#elif defined(__arm__)
+        arch = L"NTarm64";
+#endif
+    }
+
+    if (altplatform)
+    {
+        switch (altplatform->ProcessorArchitecture)
+        {
+        case PROCESSOR_ARCHITECTURE_AMD64: arch = L"NTamd64"; break;
+        case PROCESSOR_ARCHITECTURE_INTEL: arch = L"NTx86"; break;
+        case PROCESSOR_ARCHITECTURE_ARM64: arch = L"NTarm64"; break;
+        default: break;
+        }
+        if (altplatform->MajorVersion)
+        {
+            tgt_maj = altplatform->MajorVersion;
+            tgt_min = altplatform->MinorVersion;
+        }
+        /* In V2/V3 SP_ALTPLATFORM_INFO, Windows build may be left 0; keep OsVersionInfo.dwBuildNumber */
+    }
+    if (!tgt_maj) { tgt_maj = 10; tgt_min = 0; }
+    if (!tgt_bld) tgt_bld = 19045;
+
+    fcnt = SetupGetFieldCount(context);
+    for (j = 2; j <= fcnt && SetupGetStringFieldW(context, j, deco, ARRAY_SIZE(deco), NULL); ++j)
+    {
+        const WCHAR *p = deco;
+        const WCHAR *dot = wcschr(p, '.');
+        size_t alen = dot ? (size_t)(dot - p) : wcslen(p);
+        BOOL arch_exact = (alen == wcslen(arch) && !wcsnicmp(p, arch, alen));
+        BOOL arch_nt = (alen == 2 && !wcsnicmp(p, L"NT", 2));
+        DWORD maj = 0, min = 0, bld = 0;
+        int score;
+
+        if (!arch_exact && !arch_nt) continue;
+
+        /* Parse optional .Major.Minor.ProductType.SuiteMask.BuildNumber */
+        if (dot)
+        {
+            const WCHAR *q = dot + 1;
+            int part = 0;
+            while (*q && part < 5)
+            {
+                const WCHAR *next = wcschr(q, '.');
+                DWORD val = 0;
+                const WCHAR *d = q;
+                while (*d && d != next && *d >= '0' && *d <= '9') { val = val * 10 + (*d - '0'); d++; }
+                if (part == 0) maj = val;
+                else if (part == 1) min = val;
+                else if (part == 4) bld = val;
+                if (!next) break;
+                q = next + 1;
+                part++;
+            }
+        }
+
+        if (maj > tgt_maj) continue;
+        if (maj == tgt_maj && min > tgt_min) continue;
+        if (maj == tgt_maj && min == tgt_min && bld > 0 && bld > tgt_bld) continue;
+
+        if (wcslen(base) + 1 + wcslen(deco) >= ARRAY_SIZE(cand)) continue;
+        swprintf(cand, ARRAY_SIZE(cand), L"%s.%s", base, deco);
+        if (SetupGetLineCountW(context->Inf, cand) < 0) continue;
+
+        score = (arch_exact ? 1000000 : 0) + (int)(maj * 10000 + min * 100) + (bld ? 50 : 0) + (int)(bld / 1000);
+        if (score > best_score)
+        {
+            best_score = score;
+            lstrcpyW(best, cand);
+        }
+    }
+
+    if (!best[0] && fcnt < 2 && SetupGetLineCountW(context->Inf, base) >= 0)
+        lstrcpynW(best, base, ARRAY_SIZE(best));
+
+    if (!best[0])
+    {
+        SetLastError(ERROR_SECTION_NOT_FOUND);
+        return FALSE;
+    }
+
+    full_len = lstrlenW(best);
+    if (needed) *needed = full_len + 1;
+    if (section_ext && size)
+    {
+        if (size < full_len + 1)
+        {
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return FALSE;
+        }
+        lstrcpyW(section_ext, best);
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *              SetupDiGetActualModelsSectionA (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiGetActualModelsSectionA(PINFCONTEXT context, PSP_ALTPLATFORM_INFO altplatform,
+        PSTR section_ext, DWORD size, PDWORD needed, PVOID reserved)
+{
+    WCHAR extW[MAX_PATH];
+    BOOL ret = SetupDiGetActualModelsSectionW(context, altplatform, extW, ARRAY_SIZE(extW), NULL, reserved);
+    if (ret)
+    {
+        DWORD req = WideCharToMultiByte(CP_ACP, 0, extW, -1, NULL, 0, NULL, NULL);
+        if (needed) *needed = req;
+        if (section_ext && size)
+        {
+            if (size < req) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+            WideCharToMultiByte(CP_ACP, 0, extW, -1, section_ext, size, NULL, NULL);
+        }
+    }
+    return ret;
+}
+
+/***********************************************************************
  *              SetupDiGetActualSectionToInstallExA (SETUPAPI.@)
  */
 BOOL WINAPI SetupDiGetActualSectionToInstallExA(HINF hinf, const char *section, SP_ALTPLATFORM_INFO *altplatform,
@@ -1758,17 +1922,69 @@ BOOL WINAPI SetupDiGetActualSectionToInstallExW(HINF hinf, const WCHAR *section,
     TRACE("hinf %p, section %s, altplatform %p, ext %p, size %ld, needed %p, extptr %p, reserved %p.\n",
             hinf, debugstr_w(section), altplatform, section_ext, size, needed, extptr, reserved);
 
-    if (altplatform)
-        FIXME("SP_ALTPLATFORM_INFO unsupported\n");
-
     lstrcpyW(buffer, section);
     len = lstrlenW(buffer);
 
     if (OsVersionInfo.dwPlatformId == VER_PLATFORM_WIN32_NT)
     {
-        /* Test section name with '.NTx86' extension */
-        lstrcpyW(&buffer[len], NtPlatformExtension);
-        line_count = SetupGetLineCountW(hinf, buffer);
+        const WCHAR *arch_ext = NtPlatformExtension;
+        BOOL wow64 = FALSE;
+
+        if (altplatform)
+        {
+            switch (altplatform->ProcessorArchitecture)
+            {
+            case PROCESSOR_ARCHITECTURE_AMD64: arch_ext = L".NTamd64"; break;
+            case PROCESSOR_ARCHITECTURE_INTEL: arch_ext = L".NTx86"; break;
+            case PROCESSOR_ARCHITECTURE_ARM64: arch_ext = L".NTarm64"; break;
+            default: break;
+            }
+        }
+        else if (IsWow64Process(GetCurrentProcess(), &wow64) && wow64)
+        {
+#ifdef __i386__
+            arch_ext = L".NTamd64";
+#elif defined(__arm__)
+            arch_ext = L".NTarm64";
+#endif
+        }
+
+        /* First check if [Manufacturer] declares a decorated models section for this target */
+        {
+            INFCONTEXT mctx;
+            WCHAR mkey[LINE_LEN], ver[LINE_LEN], cand[MAX_PATH];
+            DWORD mi, mj;
+            for (mi = 0; line_count == -1 && SetupGetLineByIndexW(hinf, L"Manufacturer", mi, &mctx); ++mi)
+            {
+                if (!SetupGetStringFieldW(&mctx, 1, mkey, ARRAY_SIZE(mkey), NULL)) continue;
+                if (wcsicmp(mkey, section) != 0) continue;
+                for (mj = 2; SetupGetStringFieldW(&mctx, mj, ver, ARRAY_SIZE(ver), NULL); ++mj)
+                {
+                    const WCHAR *dot = wcschr(ver, '.');
+                    size_t alen = dot ? (size_t)(dot - ver) : wcslen(ver);
+                    if (wcsnicmp(ver, arch_ext + 1, alen) != 0 && wcsnicmp(ver, L"NT", alen) != 0)
+                        continue;
+                    if (len + 1 + wcslen(ver) < ARRAY_SIZE(cand))
+                    {
+                        swprintf(cand, ARRAY_SIZE(cand), L"%s.%s", section, ver);
+                        line_count = SetupGetLineCountW(hinf, cand);
+                        if (line_count != -1) { lstrcpyW(buffer, cand); break; }
+                    }
+                }
+            }
+        }
+
+        if (line_count == -1)
+        {
+            lstrcpyW(&buffer[len], arch_ext);
+            line_count = SetupGetLineCountW(hinf, buffer);
+        }
+
+        if (line_count == -1 && wcscmp(arch_ext, NtPlatformExtension) != 0)
+        {
+            lstrcpyW(&buffer[len], NtPlatformExtension);
+            line_count = SetupGetLineCountW(hinf, buffer);
+        }
 
         if (line_count == -1)
         {
@@ -2814,6 +3030,7 @@ BOOL WINAPI SetupDiDestroyDeviceInfoList(HDEVINFO devinfo)
     {
         delete_device(device);
     }
+    free(set->class_drivers);
     free(set);
 
     SetLastError(ERROR_SUCCESS);
@@ -4095,6 +4312,14 @@ BOOL WINAPI SetupDiGetDeviceInstallParamsW(HDEVINFO devinfo,
         return FALSE;
     }
 
+    if (!device_data)
+    {
+        struct DeviceInfoSet *set = get_device_set(devinfo);
+        if (!set) return FALSE;
+        *params = set->params;
+        return TRUE;
+    }
+
     if (!(device = get_device(devinfo, device_data)))
         return FALSE;
 
@@ -4175,6 +4400,14 @@ BOOL WINAPI SetupDiSetDeviceInstallParamsW(HDEVINFO devinfo,
     {
         SetLastError(ERROR_INVALID_USER_BUFFER);
         return FALSE;
+    }
+
+    if (!device_data)
+    {
+        struct DeviceInfoSet *set = get_device_set(devinfo);
+        if (!set) return FALSE;
+        set->params = *params;
+        return TRUE;
     }
 
     if (!(device = get_device(devinfo, device_data)))
@@ -5136,21 +5369,45 @@ static BOOL find_decorated_models_section(HINF hinf, INFCONTEXT *mfg_ctx, const 
     return FALSE;
 }
 
-static void enum_compat_drivers_from_file(struct device *device, const WCHAR *path)
+static void enum_drivers_from_file(struct driver **out_drivers, unsigned int *out_count,
+        struct device *device, const WCHAR *path, DWORD type, const GUID *filter_class)
 {
     WCHAR mfg_key[LINE_LEN], id[MAX_DEVICE_ID_LEN];
-    DWORD i, j, k, driver_count = device->driver_count;
-    struct driver driver, *drivers = device->drivers;
+    DWORD i, j, k, driver_count = *out_count;
+    unsigned int cap = driver_count;
+    struct driver driver, *drivers = *out_drivers;
     INFCONTEXT ctx;
     BOOL found;
     HINF hinf;
+    HANDLE file;
 
-    TRACE("Enumerating drivers from %s.\n", debugstr_w(path));
+    TRACE("Enumerating %s drivers from %s.\n", type == SPDIT_CLASSDRIVER ? "class" : "compat", debugstr_w(path));
 
     if ((hinf = SetupOpenInfFileW(path, NULL, INF_STYLE_WIN4, NULL)) == INVALID_HANDLE_VALUE)
         return;
 
-    lstrcpyW(driver.inf_path, path);
+    if (type == SPDIT_CLASSDRIVER && filter_class && !IsEqualGUID(filter_class, &GUID_NULL))
+    {
+        GUID inf_class;
+        WCHAR cname[MAX_CLASS_NAME_LEN];
+        if (SetupDiGetINFClassW(path, &inf_class, cname, ARRAY_SIZE(cname), NULL) &&
+            !IsEqualGUID(&inf_class, filter_class))
+        {
+            SetupCloseInfFile(hinf);
+            return;
+        }
+    }
+
+    memset(&driver, 0, sizeof(driver));
+    driver.type = type;
+    lstrcpynW(driver.inf_path, path, ARRAY_SIZE(driver.inf_path));
+    if (SetupFindFirstLineW(hinf, L"Version", L"Provider", &ctx))
+        SetupGetStringFieldW(&ctx, 1, driver.provider, ARRAY_SIZE(driver.provider), NULL);
+    if ((file = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE)
+    {
+        GetFileTime(file, NULL, NULL, &driver.inf_date);
+        CloseHandle(file);
+    }
 
     for (i = 0; SetupGetLineByIndexW(hinf, L"Manufacturer", i, &ctx); ++i)
     {
@@ -5172,12 +5429,29 @@ static void enum_compat_drivers_from_file(struct device *device, const WCHAR *pa
         for (j = 0; SetupGetLineByIndexW(hinf, driver.mfg_key, j, &ctx); ++j)
         {
             driver.rank = 0;
-            for (k = 2, found = FALSE; SetupGetStringFieldW(&ctx, k, id, ARRAY_SIZE(id), NULL); ++k)
+            driver.hwid[0] = 0;
+            if (type == SPDIT_CLASSDRIVER)
             {
-                if ((found = device_matches_id(device, L"HardwareId", id, &driver.rank))) break;
-                driver.rank += 0x2000;
-                if ((found = device_matches_id(device, L"CompatibleIDs", id, &driver.rank))) break;
-                driver.rank = 0x1000 + min(0x0100 * (k - 2), 0xf00);
+                found = SetupGetStringFieldW(&ctx, 2, driver.hwid, ARRAY_SIZE(driver.hwid), NULL);
+                if (!found) found = TRUE;
+            }
+            else
+            {
+                for (k = 2, found = FALSE; SetupGetStringFieldW(&ctx, k, id, ARRAY_SIZE(id), NULL); ++k)
+                {
+                    if ((found = device_matches_id(device, L"HardwareId", id, &driver.rank)))
+                    {
+                        lstrcpynW(driver.hwid, id, ARRAY_SIZE(driver.hwid));
+                        break;
+                    }
+                    driver.rank += 0x2000;
+                    if ((found = device_matches_id(device, L"CompatibleIDs", id, &driver.rank)))
+                    {
+                        lstrcpynW(driver.hwid, id, ARRAY_SIZE(driver.hwid));
+                        break;
+                    }
+                    driver.rank = 0x1000 + min(0x0100 * (k - 2), 0xf00);
+                }
             }
 
             if (found)
@@ -5185,20 +5459,63 @@ static void enum_compat_drivers_from_file(struct device *device, const WCHAR *pa
                 SetupGetStringFieldW(&ctx, 0, driver.description, ARRAY_SIZE(driver.description), NULL);
                 SetupGetStringFieldW(&ctx, 1, driver.section, ARRAY_SIZE(driver.section), NULL);
 
-                TRACE("Found compatible driver: rank %#lx manufacturer %s, desc %s.\n",
-                        driver.rank, debugstr_w(driver.manufacturer), debugstr_w(driver.description));
-
-                driver_count++;
-                drivers = realloc(drivers, driver_count * sizeof(*drivers));
-                drivers[driver_count - 1] = driver;
+                if (driver_count >= cap)
+                {
+                    cap = cap ? cap * 2 : 64;
+                    drivers = realloc(drivers, cap * sizeof(*drivers));
+                }
+                drivers[driver_count++] = driver;
             }
         }
     }
 
     SetupCloseInfFile(hinf);
 
-    device->drivers = drivers;
-    device->driver_count = driver_count;
+    *out_drivers = drivers;
+    *out_count = driver_count;
+}
+
+/***********************************************************************
+ *              SetupDiDestroyDriverInfoList (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiDestroyDriverInfoList(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data, DWORD type)
+{
+    struct DeviceInfoSet *set;
+    struct device *device = NULL;
+
+    TRACE("devinfo %p, device_data %p, type %#lx.\n", devinfo, device_data, type);
+
+    if (!(set = get_device_set(devinfo)))
+        return FALSE;
+
+    if (device_data)
+    {
+        if (!(device = get_device(devinfo, device_data)))
+            return FALSE;
+        if (type == SPDIT_COMPATDRIVER)
+        {
+            free(device->drivers);
+            device->drivers = NULL;
+            device->driver_count = 0;
+            device->selected_driver = NULL;
+        }
+        else if (type == SPDIT_CLASSDRIVER)
+        {
+            free(device->class_drivers);
+            device->class_drivers = NULL;
+            device->class_driver_count = 0;
+            device->selected_class_driver = NULL;
+        }
+    }
+    else if (type == SPDIT_CLASSDRIVER)
+    {
+        free(set->class_drivers);
+        set->class_drivers = NULL;
+        set->class_driver_count = 0;
+        set->selected_class_driver = NULL;
+    }
+
+    return TRUE;
 }
 
 /***********************************************************************
@@ -5206,23 +5523,65 @@ static void enum_compat_drivers_from_file(struct device *device, const WCHAR *pa
  */
 BOOL WINAPI SetupDiBuildDriverInfoList(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data, DWORD type)
 {
-    struct device *device;
+    struct DeviceInfoSet *set;
+    struct device *device = NULL;
+    SP_DEVINSTALL_PARAMS_W *params;
+    struct driver **list_ptr;
+    unsigned int *count_ptr;
+    const GUID *filter_class = NULL;
 
     TRACE("devinfo %p, device_data %p, type %#lx.\n", devinfo, device_data, type);
 
-    if (type != SPDIT_COMPATDRIVER)
+    if (type != SPDIT_COMPATDRIVER && type != SPDIT_CLASSDRIVER)
     {
         FIXME("Unhandled type %#lx.\n", type);
         SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
         return FALSE;
     }
 
-    if (!(device = get_device(devinfo, device_data)))
+    if (!(set = get_device_set(devinfo)))
         return FALSE;
 
-    if (device->params.Flags & DI_ENUMSINGLEINF)
+    if (type == SPDIT_COMPATDRIVER)
     {
-        enum_compat_drivers_from_file(device, device->params.DriverPath);
+        if (!(device = get_device(devinfo, device_data)))
+            return FALSE;
+        free(device->drivers);
+        device->drivers = NULL;
+        device->driver_count = 0;
+        device->selected_driver = NULL;
+        params = &device->params;
+        list_ptr = &device->drivers;
+        count_ptr = &device->driver_count;
+    }
+    else if (device_data)
+    {
+        if (!(device = get_device(devinfo, device_data)))
+            return FALSE;
+        free(device->class_drivers);
+        device->class_drivers = NULL;
+        device->class_driver_count = 0;
+        device->selected_class_driver = NULL;
+        params = &device->params;
+        list_ptr = &device->class_drivers;
+        count_ptr = &device->class_driver_count;
+        if (!(params->Flags & DI_ENUMSINGLEINF)) filter_class = &device->class;
+    }
+    else
+    {
+        free(set->class_drivers);
+        set->class_drivers = NULL;
+        set->class_driver_count = 0;
+        set->selected_class_driver = NULL;
+        params = &set->params;
+        list_ptr = &set->class_drivers;
+        count_ptr = &set->class_driver_count;
+        if (!(params->Flags & DI_ENUMSINGLEINF)) filter_class = &set->ClassGuid;
+    }
+
+    if (params->Flags & DI_ENUMSINGLEINF)
+    {
+        enum_drivers_from_file(list_ptr, count_ptr, device, params->DriverPath, type, filter_class);
     }
     else
     {
@@ -5230,8 +5589,8 @@ BOOL WINAPI SetupDiBuildDriverInfoList(HDEVINFO devinfo, SP_DEVINFO_DATA *device
         WIN32_FIND_DATAW find_data;
         HANDLE find_handle;
 
-        if (device->params.DriverPath[0])
-            lstrcpyW(dir, device->params.DriverPath);
+        if (params->DriverPath[0])
+            lstrcpyW(dir, params->DriverPath);
         else
             lstrcpyW(dir, L"C:/windows/inf");
         lstrcatW(dir, L"\\*");
@@ -5244,14 +5603,14 @@ BOOL WINAPI SetupDiBuildDriverInfoList(HDEVINFO devinfo, SP_DEVINFO_DATA *device
             {
                 lstrcpyW(file, dir);
                 lstrcpyW(file + lstrlenW(file) - 1, find_data.cFileName);
-                enum_compat_drivers_from_file(device, file);
+                enum_drivers_from_file(list_ptr, count_ptr, device, file, type, filter_class);
             } while (FindNextFileW(find_handle, &find_data));
 
             FindClose(find_handle);
         }
     }
 
-    if (device->driver_count)
+    if (type == SPDIT_COMPATDRIVER && device && device->driver_count)
     {
         WCHAR classname[MAX_CLASS_NAME_LEN], guidstr[39];
         GUID class;
@@ -5270,21 +5629,13 @@ BOOL WINAPI SetupDiBuildDriverInfoList(HDEVINFO devinfo, SP_DEVINFO_DATA *device
 
 static BOOL copy_driver_data(SP_DRVINFO_DATA_W *data, const struct driver *driver)
 {
-    INFCONTEXT ctx;
-    HINF hinf;
-
-    if ((hinf = SetupOpenInfFileW(driver->inf_path, NULL, INF_STYLE_WIN4, NULL)) == INVALID_HANDLE_VALUE)
-        return FALSE;
-
-    data->ProviderName[0] = 0;
-    if (SetupFindFirstLineW(hinf, L"Version", L"Provider", &ctx))
-        SetupGetStringFieldW(&ctx, 1, data->ProviderName, ARRAY_SIZE(data->ProviderName), NULL);
-    wcscpy(data->Description, driver->description);
-    wcscpy(data->MfgName, driver->manufacturer);
-    data->DriverType = SPDIT_COMPATDRIVER;
+    lstrcpynW(data->ProviderName, driver->provider, ARRAY_SIZE(data->ProviderName));
+    lstrcpynW(data->Description, driver->description, ARRAY_SIZE(data->Description));
+    lstrcpynW(data->MfgName, driver->manufacturer, ARRAY_SIZE(data->MfgName));
+    data->DriverType = driver->type ? driver->type : SPDIT_COMPATDRIVER;
     data->Reserved = (ULONG_PTR)driver;
-
-    SetupCloseInfFile(hinf);
+    if (data->cbSize >= sizeof(SP_DRVINFO_DATA_V2_W))
+        data->DriverDate = driver->inf_date;
 
     return TRUE;
 }
@@ -5296,6 +5647,8 @@ static void driver_data_wtoa(SP_DRVINFO_DATA_A *a, const SP_DRVINFO_DATA_W *w)
     WideCharToMultiByte(CP_ACP, 0, w->Description, -1, a->Description, sizeof(a->Description), NULL, NULL);
     WideCharToMultiByte(CP_ACP, 0, w->MfgName, -1, a->MfgName, sizeof(a->MfgName), NULL, NULL);
     WideCharToMultiByte(CP_ACP, 0, w->ProviderName, -1, a->ProviderName, sizeof(a->ProviderName), NULL, NULL);
+    if (a->cbSize >= sizeof(SP_DRVINFO_DATA_V2_A))
+        a->DriverDate = w->DriverDate;
 }
 
 /***********************************************************************
@@ -5304,28 +5657,98 @@ static void driver_data_wtoa(SP_DRVINFO_DATA_A *a, const SP_DRVINFO_DATA_W *w)
 BOOL WINAPI SetupDiEnumDriverInfoW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
         DWORD type, DWORD index, SP_DRVINFO_DATA_W *driver_data)
 {
+    struct DeviceInfoSet *set;
     struct device *device;
+    struct driver *list;
+    unsigned int count;
 
     TRACE("devinfo %p, device_data %p, type %#lx, index %lu, driver_data %p.\n",
             devinfo, device_data, type, index, driver_data);
 
-    if (type != SPDIT_COMPATDRIVER)
+    if (type != SPDIT_COMPATDRIVER && type != SPDIT_CLASSDRIVER)
     {
         FIXME("Unhandled type %#lx.\n", type);
         SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
         return FALSE;
     }
 
-    if (!(device = get_device(devinfo, device_data)))
+    if (!(set = get_device_set(devinfo)))
         return FALSE;
 
-    if (index >= device->driver_count)
+    if (type == SPDIT_COMPATDRIVER)
+    {
+        if (!(device = get_device(devinfo, device_data)))
+            return FALSE;
+        list = device->drivers;
+        count = device->driver_count;
+    }
+    else if (device_data)
+    {
+        if (!(device = get_device(devinfo, device_data)))
+            return FALSE;
+        list = device->class_drivers;
+        count = device->class_driver_count;
+    }
+    else
+    {
+        list = set->class_drivers;
+        count = set->class_driver_count;
+    }
+
+    if (index >= count)
     {
         SetLastError(ERROR_NO_MORE_ITEMS);
         return FALSE;
     }
 
-    return copy_driver_data(driver_data, &device->drivers[index]);
+    return copy_driver_data(driver_data, &list[index]);
+}
+
+/***********************************************************************
+ *              SetupDiSetSelectedDriverW (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiSetSelectedDriverW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
+        SP_DRVINFO_DATA_W *driver_data)
+{
+    struct DeviceInfoSet *set;
+    struct device *device;
+    struct driver *drv = driver_data ? (struct driver *)driver_data->Reserved : NULL;
+
+    TRACE("devinfo %p, device_data %p, driver_data %p.\n", devinfo, device_data, driver_data);
+
+    if (!(set = get_device_set(devinfo)))
+        return FALSE;
+
+    if (device_data)
+    {
+        if (!(device = get_device(devinfo, device_data)))
+            return FALSE;
+        if (driver_data && driver_data->DriverType == SPDIT_CLASSDRIVER)
+            device->selected_class_driver = drv;
+        else
+            device->selected_driver = drv;
+    }
+    else
+    {
+        set->selected_class_driver = drv;
+    }
+
+    return TRUE;
+}
+
+/***********************************************************************
+ *              SetupDiSetSelectedDriverA (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiSetSelectedDriverA(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
+        SP_DRVINFO_DATA_A *driver_data)
+{
+    SP_DRVINFO_DATA_W drvW;
+    if (!driver_data) return SetupDiSetSelectedDriverW(devinfo, device_data, NULL);
+    memset(&drvW, 0, sizeof(drvW));
+    drvW.cbSize = sizeof(drvW);
+    drvW.DriverType = driver_data->DriverType;
+    drvW.Reserved = driver_data->Reserved;
+    return SetupDiSetSelectedDriverW(devinfo, device_data, &drvW);
 }
 
 /***********************************************************************
@@ -5436,47 +5859,74 @@ BOOL WINAPI SetupDiGetDriverInfoDetailW(HDEVINFO devinfo, SP_DEVINFO_DATA *devic
         return FALSE;
     }
 
-    if ((hinf = SetupOpenInfFileW(driver->inf_path, NULL, INF_STYLE_WIN4, NULL)) == INVALID_HANDLE_VALUE)
-        return FALSE;
-
-    SetupFindFirstLineW(hinf, driver->mfg_key, driver->description, &ctx);
-    for (i = 2; SetupGetStringFieldW(&ctx, i, id, ARRAY_SIZE(id), NULL); ++i)
-        id_size += wcslen(id) + 1;
-
-    size_needed = FIELD_OFFSET(SP_DRVINFO_DETAIL_DATA_W, HardwareID[id_size]);
-    if (ret_size)
-        *ret_size = size_needed;
-    if (!detail_data)
-        return TRUE;
-
-    detail_data->CompatIDsLength = detail_data->CompatIDsOffset = 0;
-    detail_data->HardwareID[0] = 0;
-
-    if (size >= size_needed)
+    if (driver->hwid[0])
     {
-        id_size = 0;
-        for (i = 2; SetupGetStringFieldW(&ctx, i, id, ARRAY_SIZE(id), NULL); ++i)
+        id_size = wcslen(driver->hwid) + 2;
+        size_needed = FIELD_OFFSET(SP_DRVINFO_DETAIL_DATA_W, HardwareID[id_size]);
+        if (ret_size)
+            *ret_size = size_needed;
+        if (!detail_data)
+            return TRUE;
+
+        detail_data->CompatIDsLength = detail_data->CompatIDsOffset = 0;
+        detail_data->HardwareID[0] = 0;
+        if (size >= size_needed)
         {
-            wcscpy(&detail_data->HardwareID[id_size], id);
-            if (i == 3)
-                detail_data->CompatIDsOffset = id_size;
-            id_size += wcslen(id) + 1;
+            wcscpy(detail_data->HardwareID, driver->hwid);
+            detail_data->HardwareID[wcslen(driver->hwid) + 1] = 0;
         }
-        detail_data->HardwareID[id_size++] = 0;
-        if (i > 3)
-            detail_data->CompatIDsLength = id_size - detail_data->CompatIDsOffset;
+        detail_data->InfDate = driver->inf_date;
+        lstrcpynW(detail_data->SectionName, driver->section, ARRAY_SIZE(detail_data->SectionName));
+        lstrcpynW(detail_data->InfFileName, driver->inf_path, ARRAY_SIZE(detail_data->InfFileName));
+        lstrcpynW(detail_data->DrvDescription, driver->description, ARRAY_SIZE(detail_data->DrvDescription));
     }
+    else
+    {
+        if ((hinf = SetupOpenInfFileW(driver->inf_path, NULL, INF_STYLE_WIN4, NULL)) == INVALID_HANDLE_VALUE)
+            return FALSE;
 
-    SetupCloseInfFile(hinf);
+        SetupFindFirstLineW(hinf, driver->mfg_key, driver->description, &ctx);
+        for (i = 2; SetupGetStringFieldW(&ctx, i, id, ARRAY_SIZE(id), NULL); ++i)
+            id_size += wcslen(id) + 1;
 
-    if ((file = CreateFileW(driver->inf_path, 0, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE)
-        return FALSE;
-    GetFileTime(file, NULL, NULL, &detail_data->InfDate);
-    CloseHandle(file);
+        size_needed = FIELD_OFFSET(SP_DRVINFO_DETAIL_DATA_W, HardwareID[id_size]);
+        if (ret_size)
+            *ret_size = size_needed;
+        if (!detail_data)
+        {
+            SetupCloseInfFile(hinf);
+            return TRUE;
+        }
 
-    wcscpy(detail_data->SectionName, driver->section);
-    wcscpy(detail_data->InfFileName, driver->inf_path);
-    wcscpy(detail_data->DrvDescription, driver->description);
+        detail_data->CompatIDsLength = detail_data->CompatIDsOffset = 0;
+        detail_data->HardwareID[0] = 0;
+
+        if (size >= size_needed)
+        {
+            id_size = 0;
+            for (i = 2; SetupGetStringFieldW(&ctx, i, id, ARRAY_SIZE(id), NULL); ++i)
+            {
+                wcscpy(&detail_data->HardwareID[id_size], id);
+                if (i == 3)
+                    detail_data->CompatIDsOffset = id_size;
+                id_size += wcslen(id) + 1;
+            }
+            detail_data->HardwareID[id_size++] = 0;
+            if (i > 3)
+                detail_data->CompatIDsLength = id_size - detail_data->CompatIDsOffset;
+        }
+
+        SetupCloseInfFile(hinf);
+
+        if ((file = CreateFileW(driver->inf_path, 0, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE)
+            return FALSE;
+        GetFileTime(file, NULL, NULL, &detail_data->InfDate);
+        CloseHandle(file);
+
+        lstrcpynW(detail_data->SectionName, driver->section, ARRAY_SIZE(detail_data->SectionName));
+        lstrcpynW(detail_data->InfFileName, driver->inf_path, ARRAY_SIZE(detail_data->InfFileName));
+        lstrcpynW(detail_data->DrvDescription, driver->description, ARRAY_SIZE(detail_data->DrvDescription));
+    }
 
     if (size < size_needed)
     {
