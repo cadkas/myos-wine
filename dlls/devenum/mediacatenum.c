@@ -933,6 +933,7 @@ static HRESULT WINAPI enum_moniker_Next(IEnumMoniker *iface, ULONG celt, IMonike
             This->sw_index++;
             if ((res = RegOpenKeyExW(This->sw_key, buffer, 0, KEY_QUERY_VALUE, &hkey)))
                 break;
+            RegCloseKey(hkey);
 
             moniker = filter_moniker_create(&This->class, buffer);
         }
@@ -943,6 +944,7 @@ static HRESULT WINAPI enum_moniker_Next(IEnumMoniker *iface, ULONG celt, IMonike
 
             if ((res = RegOpenKeyExW(This->cm_key, buffer, 0, KEY_QUERY_VALUE, &hkey)))
                 break;
+            RegCloseKey(hkey);
 
             moniker = codec_moniker_create(&This->class, buffer);
         }
