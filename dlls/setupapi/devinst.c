@@ -5710,6 +5710,42 @@ BOOL WINAPI SetupDiInstallDevice(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data)
         } while (SetupFindNextMatchLineW(&ctx, L"AddService", &ctx));
     }
 
+    /* MyOS (0100): the values Windows writes into every driver key; vendor code reads them
+     * (driver version checks, device lists) */
+    {
+        WCHAR text[LINE_LEN], hwid[512];
+        DWORD hwsize = sizeof(hwid) - 2 * sizeof(WCHAR);
+        INFCONTEXT vctx;
+
+        RegSetValueExW(driver_key, L"DriverDesc", 0, REG_SZ, (BYTE *)driver->description,
+                (wcslen(driver->description) + 1) * sizeof(WCHAR));
+        if (SetupFindFirstLineW(hinf, L"Version", L"Provider", &vctx)
+                && SetupGetStringFieldW(&vctx, 1, text, ARRAY_SIZE(text), NULL) && text[0])
+            RegSetValueExW(driver_key, L"ProviderName", 0, REG_SZ, (BYTE *)text, (wcslen(text) + 1) * sizeof(WCHAR));
+        if (SetupFindFirstLineW(hinf, L"Version", L"DriverVer", &vctx))
+        {
+            if (SetupGetStringFieldW(&vctx, 1, text, ARRAY_SIZE(text), NULL) && text[0])
+            {
+                SYSTEMTIME st;
+                FILETIME ft;
+                WCHAR *end;
+
+                RegSetValueExW(driver_key, L"DriverDate", 0, REG_SZ, (BYTE *)text, (wcslen(text) + 1) * sizeof(WCHAR));
+                memset(&st, 0, sizeof(st));         /* month / day / year, separated by / or - */
+                st.wMonth = (WORD)wcstoul(text, &end, 10);
+                if (*end == '/' || *end == '-') st.wDay = (WORD)wcstoul(end + 1, &end, 10);
+                if (*end == '/' || *end == '-') st.wYear = (WORD)wcstoul(end + 1, &end, 10);
+                if (st.wYear && SystemTimeToFileTime(&st, &ft))
+                    RegSetValueExW(driver_key, L"DriverDateData", 0, REG_BINARY, (BYTE *)&ft, sizeof(ft));
+            }
+            if (SetupGetStringFieldW(&vctx, 2, text, ARRAY_SIZE(text), NULL) && text[0])
+                RegSetValueExW(driver_key, L"DriverVersion", 0, REG_SZ, (BYTE *)text, (wcslen(text) + 1) * sizeof(WCHAR));
+        }
+        memset(hwid, 0, sizeof(hwid));               /* the device's first hardware id */
+        if (!RegQueryValueExW(device->key, L"HardwareID", NULL, NULL, (BYTE *)hwid, &hwsize) && hwid[0])
+            RegSetValueExW(driver_key, L"MatchingDeviceId", 0, REG_SZ, (BYTE *)hwid, (wcslen(hwid) + 1) * sizeof(WCHAR));
+    }
+
     SetupTermDefaultQueueCallback(callback_ctx);
     SetupCloseInfFile(hinf);
 
