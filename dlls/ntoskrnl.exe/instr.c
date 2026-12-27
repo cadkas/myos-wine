@@ -636,6 +636,23 @@ static void fake_syscall_function(void)
  * Emulate a privileged instruction.
  * Returns exception continuation status.
  */
+/* MyOS (0112): CR4 as a 64-bit Windows kernel has it on this CPU */
+static void myos_cpuid( int leaf, int sub, int r[4] )
+{
+    __asm__ volatile( "cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub) );
+}
+
+static DWORD64 myos_cr4_value(void)
+{
+    int r1[4];
+    DWORD64 cr4 = 0x20 | 0x80 | 0x200 | 0x400;   /* PAE, PGE, OSFXSR, OSXMMEXCPT */
+
+    myos_cpuid( 1, 0, r1 );
+    if (r1[3] & (1 << 3)) cr4 |= 0x10;            /* PSE */
+    if (r1[2] & (1 << 27)) cr4 |= 0x40000;        /* OSXSAVE: XSAVE is on */
+    return cr4;                                   /* no FSGSBASE: MyOS does not let user mode use rdgsbase */
+}
+
 static DWORD emulate_instruction( EXCEPTION_RECORD *rec, CONTEXT *context )
 {
     static const char *reg_names[16] = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
@@ -731,10 +748,10 @@ static DWORD emulate_instruction( EXCEPTION_RECORD *rec, CONTEXT *context )
             TRACE( "mov cr%u,%s at %Ix\n", reg, reg_names[rm], context->Rip );
             switch (reg)
             {
-            case 0: *data = 0x10; break; /* FIXME: set more bits ? */
+            case 0: *data = 0x80050033; break;   /* MyOS (0112): PE MP ET NE WP AM PG, as a 64-bit kernel runs */
             case 2: *data = 0; break;
             case 3: *data = 0; break;
-            case 4: *data = 0; break;
+            case 4: *data = myos_cr4_value(); break;
             case 8: *data = 0; break;
             default: return ExceptionContinueSearch;
             }
