@@ -126,8 +126,12 @@ static void wined3d_swapchain_vk_destroy_vulkan_swapchain(struct wined3d_swapcha
         VK_CALL(vkDestroySemaphore(device_vk->vk_device, swapchain_vk->vk_semaphores[i].presentable, NULL));
     }
     free(swapchain_vk->vk_semaphores);
-    VK_CALL(vkDestroySwapchainKHR(device_vk->vk_device, swapchain_vk->vk_swapchain, NULL));
-    VK_CALL(vkDestroySurfaceKHR(vk_info->instance, swapchain_vk->vk_surface, NULL));
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        VK_CALL(vkDestroySwapchainKHR(device_vk->vk_device, swapchain_vk->vk_swapchain, NULL));
+        VK_CALL(vkDestroySurfaceKHR(vk_info->instance, swapchain_vk->vk_surface, NULL));
+        wined3d_icd_leave(icd_depth);
+    }
 }
 
 static void wined3d_swapchain_vk_destroy_object(void *object)
@@ -1058,7 +1062,12 @@ static HRESULT wined3d_swapchain_vk_recreate(struct wined3d_swapchain_vk *swapch
 
     wined3d_swapchain_vk_destroy_vulkan_swapchain(swapchain_vk);
 
-    return wined3d_swapchain_vk_create_vulkan_swapchain(swapchain_vk);
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        HRESULT hr = wined3d_swapchain_vk_create_vulkan_swapchain(swapchain_vk);
+        wined3d_icd_leave(icd_depth);
+        return hr;
+    }
 }
 
 static void wined3d_swapchain_vk_set_swap_interval(struct wined3d_swapchain_vk *swapchain_vk,
@@ -1201,7 +1210,12 @@ static VkResult wined3d_swapchain_vk_blit(struct wined3d_swapchain_vk *swapchain
     present_desc.pSwapchains = &swapchain_vk->vk_swapchain;
     present_desc.pImageIndices = &image_idx;
     present_desc.pResults = NULL;
-    if ((vr = VK_CALL(vkQueuePresentKHR(device_vk->graphics_queue.vk_queue, &present_desc))))
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        vr = VK_CALL(vkQueuePresentKHR(device_vk->graphics_queue.vk_queue, &present_desc));
+        wined3d_icd_leave(icd_depth);
+    }
+    if (vr)
         WARN("Present returned vr %s.\n", wined3d_debug_vkresult(vr));
     return vr;
 }
@@ -1809,7 +1823,12 @@ HRESULT wined3d_swapchain_vk_init(struct wined3d_swapchain_vk *swapchain_vk, str
         return hr;
     }
 
-    if (FAILED(hr = wined3d_swapchain_vk_create_vulkan_swapchain(swapchain_vk)))
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        hr = wined3d_swapchain_vk_create_vulkan_swapchain(swapchain_vk);
+        wined3d_icd_leave(icd_depth);
+    }
+    if (FAILED(hr))
     {
         WARN("Failed to create a Vulkan swapchain, hr %#lx.\n", hr);
         return hr;

@@ -343,7 +343,12 @@ static BOOL wined3d_caps_gl_ctx_create(struct wined3d_adapter_gl *adapter_gl, st
     pfd.cColorBits = 32;
     pfd.iLayerType = PFD_MAIN_PLANE;
 
-    if (!(iPixelFormat = ChoosePixelFormat(ctx->dc, &pfd)))
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        iPixelFormat = ChoosePixelFormat(ctx->dc, &pfd);
+        wined3d_icd_leave(icd_depth);
+    }
+    if (!iPixelFormat)
     {
         /* If this happens something is very wrong as ChoosePixelFormat barely fails. */
         ERR("Failed to find a suitable pixel format.\n");
@@ -353,7 +358,12 @@ static BOOL wined3d_caps_gl_ctx_create(struct wined3d_adapter_gl *adapter_gl, st
     SetPixelFormat(ctx->dc, iPixelFormat, &pfd);
 
     /* Create a GL context. */
-    if (!(ctx->gl_ctx = wglCreateContext(ctx->dc)))
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        ctx->gl_ctx = wglCreateContext(ctx->dc);
+        wined3d_icd_leave(icd_depth);
+    }
+    if (!ctx->gl_ctx)
     {
         WARN("Failed to create default context for capabilities initialization.\n");
         goto fail;

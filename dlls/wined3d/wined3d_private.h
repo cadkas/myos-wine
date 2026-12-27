@@ -488,6 +488,9 @@ struct wined3d_settings
 };
 
 extern struct wined3d_settings wined3d_settings;
+/* MyOS (0087): suspend wined3d_cs & force NO3D for re-entrant DXGI calls from WDDM ICDs */
+LONG wined3d_icd_enter(void);
+void wined3d_icd_leave(LONG depth);
 
 enum wined3d_shader_resource_type
 {

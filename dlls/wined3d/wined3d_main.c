@@ -90,6 +90,7 @@ static CRITICAL_SECTION_DEBUG wined3d_cs_debug =
     0, 0, {(DWORD_PTR)(__FILE__ ": wined3d_cs")}
 };
 static CRITICAL_SECTION wined3d_cs = {&wined3d_cs_debug, -1, 0, 0, 0, 0};
+static volatile LONG wined3d_icd_depth;
 
 static CRITICAL_SECTION wined3d_wndproc_cs;
 static CRITICAL_SECTION_DEBUG wined3d_wndproc_cs_debug =
@@ -150,7 +151,8 @@ struct wined3d * CDECL wined3d_create(uint32_t flags)
         return NULL;
     }
 
-    if (wined3d_settings.renderer == WINED3D_RENDERER_NO3D)
+    /* MyOS (0087): re-entrant CreateDXGIFactory1 from an ICD during vk/wgl init uses NO3D */
+    if (wined3d_settings.renderer == WINED3D_RENDERER_NO3D || wined3d_icd_depth > 0)
         flags |= WINED3D_NO3D;
 
     if (FAILED(hr = wined3d_init(object, flags)))
@@ -544,6 +546,29 @@ void WINAPI wined3d_mutex_lock(void)
 void WINAPI wined3d_mutex_unlock(void)
 {
     LeaveCriticalSection(&wined3d_cs);
+}
+
+/* MyOS (0087): temporarily unwind wined3d_cs across external Vulkan/WGL ICD init calls
+ * so ICD worker threads calling CreateDXGIFactory1() do not deadlock on wined3d_cs. */
+LONG wined3d_icd_enter(void)
+{
+    LONG depth = 0, i;
+    InterlockedIncrement(&wined3d_icd_depth);
+    if (wined3d_cs.OwningThread == ULongToHandle(GetCurrentThreadId()))
+    {
+        depth = wined3d_cs.RecursionCount;
+        for (i = 0; i < depth; ++i)
+            LeaveCriticalSection(&wined3d_cs);
+    }
+    return depth;
+}
+
+void wined3d_icd_leave(LONG depth)
+{
+    LONG i;
+    for (i = 0; i < depth; ++i)
+        EnterCriticalSection(&wined3d_cs);
+    InterlockedDecrement(&wined3d_icd_depth);
 }
 
 static void wined3d_wndproc_mutex_lock(void)

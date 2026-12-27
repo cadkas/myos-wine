@@ -93,8 +93,9 @@ static BOOL wined3d_load_vulkan(struct wined3d_vk_info *vk_info)
 {
     struct vulkan_ops *vk_ops = &vk_info->vk_ops;
 
-    if (!(vk_info->vulkan_lib = LoadLibraryA("winevulkan.dll"))
-            && !(vk_info->vulkan_lib = LoadLibraryA("vulkan-1.dll")))
+    /* MyOS (0087): prefer native vulkan-1.dll (WDDM ICD loader) over winevulkan.dll */
+    if (!(vk_info->vulkan_lib = LoadLibraryA("vulkan-1.dll"))
+            && !(vk_info->vulkan_lib = LoadLibraryA("winevulkan.dll")))
     {
         WARN("Failed to load vulkan-1.dll.\n");
         return FALSE;
@@ -408,7 +409,12 @@ static HRESULT adapter_vk_create_device(struct wined3d *wined3d, const struct wi
     device_info.ppEnabledExtensionNames = adapter_vk->device_extensions;
     device_info.pEnabledFeatures = &physical_device_info.features2.features;
 
-    if ((vr = VK_CALL(vkCreateDevice(physical_device, &device_info, NULL, &vk_device))) < 0)
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        vr = VK_CALL(vkCreateDevice(physical_device, &device_info, NULL, &vk_device));
+        wined3d_icd_leave(icd_depth);
+    }
+    if (vr < 0)
     {
         WARN("Failed to create Vulkan device, vr %s.\n", wined3d_debug_vkresult(vr));
         vk_device = VK_NULL_HANDLE;
@@ -2058,7 +2064,12 @@ static BOOL wined3d_init_vulkan(struct wined3d_vk_info *vk_info)
     memset(vk_info->supported, 0, sizeof(vk_info->supported));
     vk_info->supported[WINED3D_VK_EXT_NONE] = TRUE;
 
-    if ((vr = VK_CALL(vkCreateInstance(&instance_info, NULL, &instance))) < 0)
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        vr = VK_CALL(vkCreateInstance(&instance_info, NULL, &instance));
+        wined3d_icd_leave(icd_depth);
+    }
+    if (vr < 0)
     {
         WARN("Failed to create Vulkan instance, vr %s.\n", wined3d_debug_vkresult(vr));
         goto fail;
@@ -2109,7 +2120,12 @@ static VkPhysicalDevice get_vulkan_physical_device(struct wined3d_vk_info *vk_in
     uint32_t count;
     VkResult vr;
 
-    if ((vr = VK_CALL(vkEnumeratePhysicalDevices(vk_info->instance, &count, NULL))) < 0)
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        vr = VK_CALL(vkEnumeratePhysicalDevices(vk_info->instance, &count, NULL));
+        wined3d_icd_leave(icd_depth);
+    }
+    if (vr < 0)
     {
         WARN("Failed to enumerate physical devices, vr %s.\n", wined3d_debug_vkresult(vr));
         return VK_NULL_HANDLE;
@@ -2126,7 +2142,12 @@ static VkPhysicalDevice get_vulkan_physical_device(struct wined3d_vk_info *vk_in
         count = 1;
     }
 
-    if ((vr = VK_CALL(vkEnumeratePhysicalDevices(vk_info->instance, &count, physical_devices))) < 0)
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        vr = VK_CALL(vkEnumeratePhysicalDevices(vk_info->instance, &count, physical_devices));
+        wined3d_icd_leave(icd_depth);
+    }
+    if (vr < 0)
     {
         WARN("Failed to get physical devices, vr %s.\n", wined3d_debug_vkresult(vr));
         return VK_NULL_HANDLE;

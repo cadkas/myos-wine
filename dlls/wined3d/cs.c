@@ -3688,7 +3688,10 @@ struct wined3d_cs *wined3d_cs_create(struct wined3d_device *device,
         }
     }
 
+    /* MyOS (0087): run the command stream synchronously for Vulkan and Zink. */
     if (wined3d_settings.cs_multithreaded & WINED3D_CSMT_ENABLE
+            && wined3d_get_renderer() != WINED3D_RENDERER_VULKAN
+            && !(getenv("GALLIUM_DRIVER") && !strcmp(getenv("GALLIUM_DRIVER"), "zink"))
             && !RtlIsCriticalSectionLockedByThread(NtCurrentTeb()->Peb->LoaderLock))
     {
         cs->c.ops = &wined3d_cs_mt_ops;

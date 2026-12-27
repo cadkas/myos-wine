@@ -667,9 +667,18 @@ static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended)
     factory->refcount = 1;
     wined3d_private_store_init(&factory->private_store);
 
-    wined3d_mutex_lock();
-    factory->wined3d = wined3d_create(0);
-    wined3d_mutex_unlock();
+    /* MyOS (0087): break recursion when a hardware Vulkan/Zink ICD calls CreateDXGIFactory1
+     * while wined3d_create(0) is initializing the 3D backend. */
+    {
+        static LONG in_dxgi_init;
+        DWORD flags = 0;
+        wined3d_mutex_lock();
+        if (in_dxgi_init++)
+            flags = WINED3D_NO3D;
+        factory->wined3d = wined3d_create(flags);
+        --in_dxgi_init;
+        wined3d_mutex_unlock();
+    }
     if (!factory->wined3d)
     {
         wined3d_private_store_cleanup(&factory->private_store);
