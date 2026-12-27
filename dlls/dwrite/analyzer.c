@@ -234,10 +234,18 @@ system_fallback_config[] =
 {
     /* Latin, Combining Diacritical Marks */
     { "0000-007F, 0080-00FF, 0100-017F, 0180-024F, "
-      "0250-02AF, 02B0-02FF, 0300-036F", L"Tahoma" },
+      "0250-02AF, 02B0-02FF, 0300-036F", L"Tahoma, DejaVu Sans" },
 
     /* Cyrillic, Cyrillic Supplement */
-    { "0400-052F",              L"Tahoma" },
+    { "0400-052F",              L"Tahoma, DejaVu Sans" },
+
+    /* MyOS: fallback for punctuation and symbols.  Nothing was named for these blocks, and a
+     * character the program's font lacks (a non-breaking hyphen U+2011, an arrow, a check mark)
+     * was drawn as a missing-glyph box.  DejaVu Sans covers them; Noto fonts first where Wine
+     * names them elsewhere. */
+    { "2000-206F, 2070-209F, 20A0-20CF, 2100-214F, 2150-218F, 2190-21FF, "
+      "2200-22FF, 2300-23FF, 2440-245F, 2460-24FF, 2500-257F, 2580-259F, "
+      "25A0-25FF, 2600-26FF, 2B00-2BFF", L"DejaVu Sans, Noto Sans Symbols, Noto Sans Symbols2" },
 
     { "0530-058F, FB10-FB1C",   L"Noto Sans Armenian" },
 
@@ -309,7 +317,7 @@ system_fallback_config[] =
     { "1C50-1C7F",              L"Noto Sans Ol Chiki" },
 
     /* Dingbats - 2700-27BF */
-    { "2700-27BF",              L"Noto Sans Symbols2, Noto Sans Symbols 2" },
+    { "2700-27BF",              L"Noto Sans Symbols2, Noto Sans Symbols 2, DejaVu Sans" },
 
     { "2C80-2CFF",              L"Noto Sans Coptic" },
     { "2D30-2D7F",              L"Noto Sans Tifinagh" },
@@ -375,7 +383,7 @@ system_fallback_config[] =
     { "FF00-FFEF",              L"Noto Sans CJK SC", L"zh-Hans" },
     { "FF00-FFEF",              L"Noto Sans CJK TC", L"zh-Hant" },
     { "FF00-FFEF",              L"Noto Sans CJK KR", L"ko" },
-    { "FF00-FFEF",              L"Noto Sans CJK JP" },
+    { "FF00-FFEF",              L"Noto Sans CJK JP, MyOS Symbols, DejaVu Sans" },
 
     { "1F800-1F8FF",            L"Noto Sans Symbols2, Noto Sans Symbols 2" },
 };
