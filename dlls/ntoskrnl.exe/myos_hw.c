@@ -154,7 +154,7 @@ static struct { void *va; unsigned __int64 phys; SIZE_T size; } dma[1024];
 /***********************************************************************
  *           MmMapIoSpace   (NTOSKRNL.EXE.@)
  */
-PVOID WINAPI MmMapIoSpace( PHYSICAL_ADDRESS addr, DWORD size, DWORD cache )
+PVOID WINAPI MmMapIoSpace( PHYSICAL_ADDRESS addr, SIZE_T size, DWORD cache )
 {
     struct drv_req r = { ~0u, 0, 0 };          /* the kernel finds the device by the address range */
 
@@ -162,10 +162,10 @@ PVOID WINAPI MmMapIoSpace( PHYSICAL_ADDRESS addr, DWORD size, DWORD cache )
     r.value = cache;                           /* MmWriteCombined (2): a graphics aperture */
     if (drv_call( DRV_MAP_IO, &r ))
     {
-        WARN( "no device memory at %s, %lu bytes\n", wine_dbgstr_longlong(addr.QuadPart), size );
+        WARN( "no device memory at %s, %Iu bytes\n", wine_dbgstr_longlong(addr.QuadPart), size );
         return NULL;
     }
-    TRACE( "%s, %lu bytes -> %p\n", wine_dbgstr_longlong(addr.QuadPart), size, (void *)(ULONG_PTR)r.va );
+    TRACE( "%s, %Iu bytes -> %p\n", wine_dbgstr_longlong(addr.QuadPart), size, (void *)(ULONG_PTR)r.va );
     return (void *)(ULONG_PTR)r.va;
 }
 
@@ -914,7 +914,8 @@ void * WINAPI IoGetDmaAdapter( DEVICE_OBJECT *pdo, void *description, ULONG *map
  */
 PVOID WINAPI MmMapIoSpaceEx( PHYSICAL_ADDRESS addr, SIZE_T size, ULONG protect )
 {
-    return MmMapIoSpace( addr, size, 0 /* MmNonCached */ );
+    DWORD cache = (protect & 0x400 /* PAGE_WRITECOMBINE */) ? 2 /* MmWriteCombined */ : 0 /* MmNonCached */;
+    return MmMapIoSpace( addr, size, cache );
 }
 
 /* Bug check callbacks: a driver wants to be told when the system stops with a bug check.  A driver
@@ -1585,7 +1586,7 @@ NTSTATUS WINAPI myos_MmCopyMemory( void *target, ULONGLONG source, SIZE_T len, U
         void *va;
 
         addr.QuadPart = source & ~(ULONGLONG)0xfff;
-        if (!(va = MmMapIoSpace( addr, (DWORD)(off + len), 0 )))
+        if (!(va = MmMapIoSpace( addr, off + len, 0 )))
         {
             ERR( "MmCopyMemory: physical %s + %lu is not device or firmware memory - not copied\n",
                  wine_dbgstr_longlong(source), (unsigned long)len );

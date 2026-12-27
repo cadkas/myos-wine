@@ -3173,7 +3173,7 @@ PVOID WINAPI  MmMapLockedPagesSpecifyCache(PMDLX MemoryDescriptorList, KPROCESSO
     /* MyOS (0099): device memory described by page frame numbers (MmAllocateMdlForIoSpace) */
     if ((mdl->MdlFlags & MDL_IO_SPACE) && !mdl->StartVa && !(mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA))
     {
-        extern PVOID WINAPI MmMapIoSpace( PHYSICAL_ADDRESS addr, DWORD size, DWORD cache );
+        extern PVOID WINAPI MmMapIoSpace( PHYSICAL_ADDRESS addr, SIZE_T size, DWORD cache );
         const ULONG64 *pfn = (const ULONG64 *)(mdl + 1);
         ULONG pages = (mdl->ByteOffset + mdl->ByteCount + 0xfff) >> 12, i;
         PHYSICAL_ADDRESS addr;
@@ -3186,7 +3186,7 @@ PVOID WINAPI  MmMapLockedPagesSpecifyCache(PMDLX MemoryDescriptorList, KPROCESSO
                 return NULL;
             }
         addr.QuadPart = pfn[0] << 12;
-        if (!(va = MmMapIoSpace( addr, pages << 12, CacheType )))
+        if (!(va = MmMapIoSpace( addr, (SIZE_T)pages << 12, CacheType )))
         {
             ERR( "I/O space MDL: %s + %lu pages could not be mapped\n", wine_dbgstr_longlong(addr.QuadPart), pages );
             return NULL;

@@ -749,8 +749,8 @@
 @ stdcall MmLockPagableDataSection(ptr)
 @ stub MmLockPagableImageSection
 @ stdcall MmLockPagableSectionByHandle(ptr)
-@ stdcall MmMapIoSpace(int64 long long)
-@ stdcall MmMapIoSpaceEx(int64 long long)
+@ stdcall MmMapIoSpace(int64 ptr long)
+@ stdcall MmMapIoSpaceEx(int64 ptr long)
 @ stdcall MyosHwInterruptVector(long long)
 @ stdcall MyosHwPciBar(long long long ptr ptr ptr)
 @ stdcall MyosHwPciConfig(long long ptr long long long)
@@ -783,7 +783,7 @@
 @ stub MmTrimAllSystemPagableMemory
 @ stdcall MmUnlockPagableImageSection(ptr)
 @ stdcall MmUnlockPages(ptr)
-@ stdcall MmUnmapIoSpace(ptr long)
+@ stdcall MmUnmapIoSpace(ptr ptr)
 @ stdcall MmUnmapLockedPages(ptr ptr)
 @ stdcall MmUnmapReservedMapping(ptr long ptr)
 @ stub MmUnmapVideoDisplay
