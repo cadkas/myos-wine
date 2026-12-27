@@ -92,6 +92,40 @@ BOOL GetAddress(const WCHAR *name, INTERNET_PORT port, struct sockaddr *psa, int
     return TRUE;
 }
 
+/* MyOS (0143): all addresses of a name, IPv4 and IPv6 in turn; returns their number */
+int GetAddresses(const WCHAR *name, INTERNET_PORT port, struct sockaddr_storage *addrs, int max)
+{
+    struct sockaddr_storage found[2][MAX_SERVER_ADDRS];
+    int i, n[2] = {0, 0}, count = 0;
+    ADDRINFOW *res, *ai, hints;
+
+    for (i = 0; i < 2; i++)
+    {
+        memset( &hints, 0, sizeof(hints) );
+        hints.ai_family = i ? AF_INET6 : AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (GetAddrInfoW( name, NULL, &hints, &res )) continue;
+        for (ai = res; ai && n[i] < MAX_SERVER_ADDRS; ai = ai->ai_next)
+        {
+            struct sockaddr_storage *addr = &found[i][n[i]];
+
+            if (ai->ai_family != hints.ai_family || ai->ai_addrlen > sizeof(*addr)) continue;
+            memset( addr, 0, sizeof(*addr) );
+            memcpy( addr, ai->ai_addr, ai->ai_addrlen );
+            if (i) ((struct sockaddr_in6 *)addr)->sin6_port = htons(port);
+            else ((struct sockaddr_in *)addr)->sin_port = htons(port);
+            n[i]++;
+        }
+        FreeAddrInfoW( res );
+    }
+    for (i = 0; i < MAX_SERVER_ADDRS; i++)
+    {
+        if (i < n[0] && count < max) addrs[count++] = found[0][i];
+        if (i < n[1] && count < max) addrs[count++] = found[1][i];
+    }
+    return count;
+}
+
 /*
  * Helper function for sending async Callbacks
  */

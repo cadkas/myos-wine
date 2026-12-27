@@ -723,43 +723,45 @@ BOOL netconn_is_alive( struct netconn *netconn )
     return len == 1 || (len == -1 && err == WSAEWOULDBLOCK);
 }
 
-static DWORD resolve_hostname( const WCHAR *name, INTERNET_PORT port, DWORD flags, struct sockaddr_storage *sa )
+/* MyOS (0143): all addresses of the name, IPv4 and IPv6 in turn, at most *count.  Only the first IPv4 address was taken
+ * and kept for good: behind a name whose first server did not answer every request failed (Office's download). */
+static DWORD resolve_hostname( const WCHAR *name, INTERNET_PORT port, DWORD flags, struct sockaddr_storage *sa,
+                               unsigned int *count )
 {
-    ADDRINFOW *res, hints;
-    int ret;
+    struct sockaddr_storage found[2][MAX_HOST_ADDRS];
+    unsigned int i, n[2] = {0, 0}, max = *count;
+    ADDRINFOW *res, *ai, hints;
 
-    memset( &hints, 0, sizeof(hints) );
-    /* Prefer IPv4 to IPv6 addresses, since some web servers do not listen on
-     * their IPv6 addresses even though they have IPv6 addresses in the DNS.
-     */
-    hints.ai_family = AF_INET;
-    hints.ai_flags  = flags;
-
-    ret = GetAddrInfoW( name, NULL, &hints, &res );
-    if (ret != 0)
+    for (i = 0; i < 2; i++)
     {
-        TRACE("failed to get IPv4 address of %s, retrying with IPv6\n", debugstr_w(name));
-        hints.ai_family = AF_INET6;
-        ret = GetAddrInfoW( name, NULL, &hints, &res );
-        if (ret != 0)
+        memset( &hints, 0, sizeof(hints) );
+        hints.ai_family   = i ? AF_INET6 : AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_flags    = flags;
+        if (GetAddrInfoW( name, NULL, &hints, &res )) continue;
+        for (ai = res; ai && n[i] < MAX_HOST_ADDRS; ai = ai->ai_next)
         {
-            TRACE("failed to get address of %s\n", debugstr_w(name));
-            return ERROR_WINHTTP_NAME_NOT_RESOLVED;
+            struct sockaddr_storage *addr = &found[i][n[i]];
+
+            if (ai->ai_family != hints.ai_family || ai->ai_addrlen > sizeof(*addr)) continue;
+            memset( addr, 0, sizeof(*addr) );
+            memcpy( addr, ai->ai_addr, ai->ai_addrlen );
+            if (i) ((struct sockaddr_in6 *)addr)->sin6_port = htons( port );
+            else ((struct sockaddr_in *)addr)->sin_port = htons( port );
+            n[i]++;
         }
-    }
-    memcpy( sa, res->ai_addr, res->ai_addrlen );
-    switch (res->ai_family)
-    {
-    case AF_INET:
-        ((struct sockaddr_in *)sa)->sin_port = htons( port );
-        break;
-    case AF_INET6:
-        ((struct sockaddr_in6 *)sa)->sin6_port = htons( port );
-        break;
+        FreeAddrInfoW( res );
     }
 
-    FreeAddrInfoW( res );
-    return ERROR_SUCCESS;
+    *count = 0;
+    for (i = 0; i < MAX_HOST_ADDRS; i++)
+    {
+        if (i < n[0] && *count < max) sa[(*count)++] = found[0][i];
+        if (i < n[1] && *count < max) sa[(*count)++] = found[1][i];
+    }
+    if (*count) return ERROR_SUCCESS;
+    TRACE("failed to get address of %s\n", debugstr_w(name));
+    return ERROR_WINHTTP_NAME_NOT_RESOLVED;
 }
 
 struct async_resolve
@@ -768,7 +770,8 @@ struct async_resolve
     WCHAR                   *hostname;
     INTERNET_PORT            port;
     DWORD                    flags;
-    struct sockaddr_storage  addr;
+    struct sockaddr_storage  addr[MAX_HOST_ADDRS];
+    unsigned int             count;
     DWORD                    result;
     HANDLE                   done;
 };
@@ -808,16 +811,18 @@ static void CALLBACK resolve_proc( TP_CALLBACK_INSTANCE *instance, void *ctx )
 {
     struct async_resolve *async = ctx;
 
-    async->result = resolve_hostname( async->hostname, async->port, async->flags, &async->addr );
+    async->count = MAX_HOST_ADDRS;
+    async->result = resolve_hostname( async->hostname, async->port, async->flags, async->addr, &async->count );
     SetEvent( async->done );
     async_resolve_release( async );
 }
 
-DWORD netconn_resolve( const WCHAR *hostname, INTERNET_PORT port, DWORD flags, struct sockaddr_storage *addr, int timeout )
+DWORD netconn_resolve( const WCHAR *hostname, INTERNET_PORT port, DWORD flags, struct sockaddr_storage *addr,
+                       unsigned int *count, int timeout )
 {
     DWORD ret;
 
-    if (!timeout) ret = resolve_hostname( hostname, port, flags, addr );
+    if (!timeout) ret = resolve_hostname( hostname, port, flags, addr, count );
     else
     {
         struct async_resolve *async;
@@ -835,8 +840,9 @@ DWORD netconn_resolve( const WCHAR *hostname, INTERNET_PORT port, DWORD flags, s
         if (WaitForSingleObject( async->done, timeout ) != WAIT_OBJECT_0) ret = ERROR_WINHTTP_TIMEOUT;
         else
         {
-            *addr = async->addr;
             ret = async->result;
+            *count = min( *count, async->count );
+            if (!ret) memcpy( addr, async->addr, *count * sizeof(*addr) );
         }
         async_resolve_release( async );
     }

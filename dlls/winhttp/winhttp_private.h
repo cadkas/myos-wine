@@ -87,6 +87,8 @@ struct session
     unsigned int websocket_send_buffer_size;
 };
 
+#define MAX_HOST_ADDRS 8
+
 struct connect
 {
     struct object_header hdr;
@@ -97,8 +99,11 @@ struct connect
     WCHAR *password;
     INTERNET_PORT hostport;
     INTERNET_PORT serverport;
-    struct sockaddr_storage sockaddr;
+    struct sockaddr_storage sockaddr;   /* the one in use */
     BOOL resolved;
+    /* MyOS (0143): every address of the name, the one that answered last first */
+    struct sockaddr_storage addrs[MAX_HOST_ADDRS];
+    unsigned int addr_count;
 };
 
 struct netconn
@@ -440,7 +445,7 @@ void netconn_release( struct netconn * );
 DWORD netconn_create( struct hostdata *, const struct sockaddr_storage *, int, struct netconn ** );
 void netconn_unload( void );
 DWORD netconn_recv( struct netconn *, void *, size_t, int, int * );
-DWORD netconn_resolve( const WCHAR *, INTERNET_PORT, DWORD, struct sockaddr_storage *, int );
+DWORD netconn_resolve( const WCHAR *, INTERNET_PORT, DWORD, struct sockaddr_storage *, unsigned int *, int );
 DWORD netconn_secure_connect( struct netconn *, WCHAR *, DWORD, CredHandle *, BOOL );
 DWORD netconn_send( struct netconn *, const void *, size_t, int *, WSAOVERLAPPED * );
 BOOL netconn_wait_overlapped_result( struct netconn *conn, WSAOVERLAPPED *ovr, DWORD *len );

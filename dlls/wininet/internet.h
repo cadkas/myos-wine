@@ -31,12 +31,17 @@
 
 extern HMODULE WININET_hModule;
 
+#define MAX_SERVER_ADDRS 8
+
 typedef struct {
     WCHAR *name;
     INTERNET_PORT port;
     BOOL is_https;
     struct sockaddr_storage addr;
     int addr_len;
+    /* MyOS (0143): every address of the name, the one that answered last first (addr = the first); server_addresses() */
+    struct sockaddr_storage addrs[MAX_SERVER_ADDRS];
+    int addr_count;
     char addr_str[INET6_ADDRSTRLEN];
 
     WCHAR *scheme_host_port;
@@ -381,6 +386,8 @@ DWORD HTTP_Connect(appinfo_t*,LPCWSTR,
         DWORD dwInternalFlags, HINTERNET*);
 
 BOOL GetAddress(const WCHAR*,INTERNET_PORT,SOCKADDR*,int*,char*);
+int GetAddresses(const WCHAR*,INTERNET_PORT,struct sockaddr_storage*,int);
+void server_set_addresses(server_t*,const struct sockaddr_storage*,int,int);
 
 DWORD get_cookie_header(const WCHAR*,const WCHAR*,WCHAR**);
 DWORD set_cookie(substr_t,substr_t,substr_t,substr_t,DWORD);

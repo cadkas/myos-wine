@@ -1807,7 +1807,9 @@ static WCHAR *detect_autoproxyconfig_url_dns(void)
         }
         wcscpy( name, L"wpad" );
         wcscat( name, p );
-        if (!netconn_resolve( name, 0, AI_ALL | AI_DNS_ONLY, &addr, 5000 ))
+        unsigned int count = 1;
+
+        if (!netconn_resolve( name, 0, AI_ALL | AI_DNS_ONLY, &addr, &count, 5000 ))
         {
             if ((ret = build_wpad_url( name, &addr )))
             {

@@ -286,37 +286,54 @@ static void set_socket_blocking(netconn_t *conn, BOOL is_blocking)
     conn->is_blocking = is_blocking;
 }
 
-static DWORD create_netconn_socket(server_t *server, netconn_t *netconn, DWORD timeout)
+/* MyOS (0143): the addresses of a server, `first` of them in front (0 = the order they came in); none = ask for them again.
+ * One address was kept per server and for good - when it did not answer, no request of the process got through. */
+static SRWLOCK server_addr_lock = SRWLOCK_INIT;
+
+void server_set_addresses(server_t *server, const struct sockaddr_storage *addrs, int count, int first)
+{
+    int i, n = 0;
+
+    AcquireSRWLockExclusive(&server_addr_lock);
+    if (count) {
+        server->addrs[n++] = addrs[first];
+        for (i = 0; i < count; i++) if (i != first) server->addrs[n++] = addrs[i];
+        server->addr = server->addrs[0];
+        if (server->addr.ss_family == AF_INET)
+            inet_ntop(AF_INET, &((struct sockaddr_in *)&server->addr)->sin_addr, server->addr_str, sizeof(server->addr_str));
+        else
+            inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&server->addr)->sin6_addr, server->addr_str, sizeof(server->addr_str));
+        server->addr_len = server->addr.ss_family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
+    }
+    else server->addr_len = 0;
+    server->addr_count = n;
+    ReleaseSRWLockExclusive(&server_addr_lock);
+}
+
+static DWORD connect_socket(netconn_t *netconn, const struct sockaddr_storage *addr, DWORD timeout)
 {
     int result;
-    ULONG flag;
-    DWORD res;
 
-    init_winsock();
-
-    assert(server->addr_len);
-    result = netconn->socket = socket(server->addr.ss_family, SOCK_STREAM, 0);
+    result = netconn->socket = socket(addr->ss_family, SOCK_STREAM, 0);
     if(result != -1) {
         set_socket_blocking(netconn, FALSE);
-        result = connect(netconn->socket, (struct sockaddr*)&server->addr, server->addr_len);
+        result = connect(netconn->socket, (const struct sockaddr*)addr,
+                         addr->ss_family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6));
         if(result == -1)
         {
-            res = WSAGetLastError();
+            DWORD res = WSAGetLastError();
             if (res == WSAEINPROGRESS || res == WSAEWOULDBLOCK) {
-                FD_SET set;
+                FD_SET set, set_error;
                 int res;
                 socklen_t len = sizeof(res);
-                TIMEVAL timeout_timeval = {0, timeout*1000};
+                TIMEVAL timeout_timeval = {timeout / 1000, (timeout % 1000) * 1000};
 
                 FD_ZERO(&set);
                 FD_SET(netconn->socket, &set);
-                res = select(netconn->socket+1, NULL, &set, NULL, &timeout_timeval);
-                if(!res || res == SOCKET_ERROR) {
-                    closesocket(netconn->socket);
-                    netconn->socket = -1;
-                    return ERROR_INTERNET_CANNOT_CONNECT;
-                }
-                if (!getsockopt(netconn->socket, SOL_SOCKET, SO_ERROR, (void *)&res, &len) && !res)
+                FD_ZERO(&set_error);                     /* where a connect that failed shows up */
+                FD_SET(netconn->socket, &set_error);
+                res = select(netconn->socket+1, NULL, &set, &set_error, &timeout_timeval);
+                if(res > 0 && !getsockopt(netconn->socket, SOL_SOCKET, SO_ERROR, (void *)&res, &len) && !res)
                     result = 0;
             }
         }
@@ -326,8 +343,35 @@ static DWORD create_netconn_socket(server_t *server, netconn_t *netconn, DWORD t
             netconn->socket = -1;
         }
     }
-    if(result == -1)
-        return ERROR_INTERNET_CANNOT_CONNECT;
+    return result == -1 ? ERROR_INTERNET_CANNOT_CONNECT : ERROR_SUCCESS;
+}
+
+static DWORD create_netconn_socket(server_t *server, netconn_t *netconn, DWORD timeout)
+{
+    struct sockaddr_storage addrs[MAX_SERVER_ADDRS];
+    int result, count, i;
+    DWORD res = ERROR_INTERNET_CANNOT_CONNECT;
+    ULONG flag;
+
+    init_winsock();
+
+    AcquireSRWLockShared(&server_addr_lock);
+    count = server->addr_count;
+    memcpy(addrs, server->addrs, count * sizeof(*addrs));
+    ReleaseSRWLockShared(&server_addr_lock);
+    if (!count) count = GetAddresses(server->name, server->port, addrs, ARRAY_SIZE(addrs));
+
+    for (i = 0; i < count; i++) {
+        DWORD limit = timeout;
+        if (i + 1 < count && limit > 4000) limit = 4000;                /* the next address is waiting */
+        if (!(res = connect_socket(netconn, &addrs[i], limit))) break;
+        TRACE("%s address %d of %d did not answer\n", debugstr_w(server->name), i + 1, count);
+    }
+    if (res != ERROR_SUCCESS) {
+        server_set_addresses(server, NULL, 0, 0);
+        return res;
+    }
+    server_set_addresses(server, addrs, count, i);
 
     flag = 1;
     result = setsockopt(netconn->socket, IPPROTO_TCP, TCP_NODELAY, (void*)&flag, sizeof(flag));

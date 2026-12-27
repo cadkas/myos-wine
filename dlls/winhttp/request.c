@@ -1998,6 +1998,8 @@ static DWORD open_connection( struct request *request )
     struct hostdata *host = NULL, *iter;
     struct netconn *netconn = NULL;
     struct connect *connect;
+    struct sockaddr_storage addrs[MAX_HOST_ADDRS];
+    unsigned int i, count = 0;
     WCHAR *addressW = NULL;
     INTERNET_PORT port;
     DWORD ret, len;
@@ -2060,25 +2062,32 @@ static DWORD open_connection( struct request *request )
         netconn = NULL;
     }
 
-    if (!connect->resolved && netconn)
+    if (netconn) connect->sockaddr = netconn->sockaddr;
+    else
     {
-        connect->sockaddr = netconn->sockaddr;
-        connect->resolved = TRUE;
+        EnterCriticalSection( &connection_pool_cs );
+        if (connect->resolved)
+        {
+            count = connect->addr_count;
+            memcpy( addrs, connect->addrs, count * sizeof(*addrs) );
+        }
+        LeaveCriticalSection( &connection_pool_cs );
     }
 
-    if (!connect->resolved)
+    if (!netconn && !count)
     {
         len = lstrlenW( host->hostname ) + 1;
         send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_RESOLVING_NAME, host->hostname, len );
 
-        if ((ret = netconn_resolve( host->hostname, port, 0, &connect->sockaddr, request->resolve_timeout )))
+        count = MAX_HOST_ADDRS;
+        if ((ret = netconn_resolve( host->hostname, port, 0, addrs, &count, request->resolve_timeout )))
         {
             release_host( host );
             return ret;
         }
-        connect->resolved = TRUE;
+        connect->sockaddr = addrs[0];
 
-        if (!(addressW = addr_to_str( &connect->sockaddr )))
+        if (!(addressW = addr_to_str( &addrs[0] )))
         {
             release_host( host );
             return ERROR_OUTOFMEMORY;
@@ -2089,23 +2098,39 @@ static DWORD open_connection( struct request *request )
 
     if (!netconn)
     {
-        if (!addressW && !(addressW = addr_to_str( &connect->sockaddr )))
+        for (i = 0; ; i++)       /* MyOS (0143): one address after the other */
         {
-            release_host( host );
-            return ERROR_OUTOFMEMORY;
-        }
+            int timeout = request->connect_timeout;
 
-        TRACE("connecting to %s:%u\n", debugstr_w(addressW), port);
+            if (i + 1 < count && (timeout <= 0 || timeout > 4000)) timeout = 4000;    /* the next address is waiting */
+            free( addressW );
+            if (!(addressW = addr_to_str( &addrs[i] )))
+            {
+                release_host( host );
+                return ERROR_OUTOFMEMORY;
+            }
 
-        len = lstrlenW( addressW ) + 1;
-        send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER, addressW, len );
+            TRACE("connecting to %s:%u\n", debugstr_w(addressW), port);
 
-        if ((ret = netconn_create( host, &connect->sockaddr, request->connect_timeout, &netconn )))
-        {
+            len = lstrlenW( addressW ) + 1;
+            send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER, addressW, len );
+
+            connect->sockaddr = addrs[i];
+            if (!(ret = netconn_create( host, &addrs[i], timeout, &netconn ))) break;
+            if (i + 1 < count) continue;
+
+            connect->resolved = FALSE;
             free( addressW );
             release_host( host );
             return ret;
         }
+        EnterCriticalSection( &connection_pool_cs );
+        connect->addrs[0] = addrs[i];
+        for (len = 0, connect->addr_count = 1; len < count; len++)
+            if (len != i) connect->addrs[connect->addr_count++] = addrs[len];
+        connect->resolved = TRUE;
+        LeaveCriticalSection( &connection_pool_cs );
+
         netconn_set_timeout( netconn, TRUE, request->send_timeout );
         netconn_set_timeout( netconn, FALSE, request_receive_response_timeout( request ));
 
