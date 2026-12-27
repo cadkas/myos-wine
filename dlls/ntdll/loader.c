@@ -511,6 +511,102 @@ static ULONG_PTR allocate_stub( const char *dll, const char *name )
 static inline ULONG_PTR allocate_stub( const char *dll, const char *name ) { return 0xdeadbeef; }
 #endif  /* __i386__ */
 
+/* MyOS (0180): functions that are only winebuild's placeholders, which end the program that calls one: sub $12,%esp; movl $name,4(%esp);
+ * movl $dll,(%esp); call __wine_spec_unimplemented_stub, behind the hot patch bytes.  Programs count on their being there, so the address of a piece
+ * of code is given out that answers "not supported" and takes the arguments off the stack - when it is known how many bytes that are. */
+#ifdef __i386__
+#include "myos_unimpl.h"
+#include "myos_argbytes.h"
+
+#pragma pack(push,1)
+struct answering_stub
+{
+    BYTE        pushl1;     /* pushl $name */
+    const char *name;
+    BYTE        pushl2;     /* pushl $dll */
+    const char *dll;
+    BYTE        call;       /* call missing_function */
+    DWORD       entry;
+    BYTE        add[3];     /* addl $8,%esp */
+    BYTE        ret;        /* ret $args */
+    WORD        args;
+};
+#pragma pack(pop)
+
+static ULONGLONG __cdecl missing_function( const char *dll, const char *name )
+{
+    void *caller = ((void **)&dll)[2];
+    static struct { const char *name; void *caller; LONG count; } seen[64];
+    ULONG last, answer = unimpl_answer( dll, name, &last );
+    unsigned int i;
+
+    if (last) RtlSetLastWin32Error( last );
+    for (i = 0; i < ARRAY_SIZE(seen); i++)
+    {
+        if (!seen[i].name) { seen[i].name = name; seen[i].caller = caller; }
+        if (seen[i].name == name && seen[i].caller == caller) break;
+    }
+    if (i < ARRAY_SIZE(seen) && InterlockedIncrement( &seen[i].count ) <= 3)
+        ERR( "%p calls %s.%s, which Wine does not have: answered with %lx%s\n", caller, dll, name, answer, seen[i].count == 3 ? " (no more lines for this one)" : "" );
+    return answer;
+}
+
+static int argument_bytes( const char *name )
+{
+    unsigned int hash = 0x811c9dc5, lo = 0, hi = ARRAY_SIZE(arg_hash);
+
+    while (*name) hash = (hash ^ (BYTE)*name++) * 0x01000193;
+    while (lo < hi)
+    {
+        unsigned int mid = (lo + hi) / 2;
+        if (arg_hash[mid] == hash) return arg_words[mid] * 4;
+        if (arg_hash[mid] < hash) lo = mid + 1; else hi = mid;
+    }
+    return -1;
+}
+
+/* the address to give out for an export; otherwise: for a placeholder nobody knows the arguments of */
+static void *answering_export( void *proc, void *otherwise )
+{
+#define ANSWERING_SIZE 0x20000
+    static struct answering_stub *stubs;
+    static unsigned int count;
+    const BYTE *p = proc;
+    const char *name;
+    unsigned int i;
+    int bytes;
+
+    if (!p) return proc;
+    for (i = 0; i < 16 && *p == 0x90; i++) p++;
+    if (p[0] != 0x83 || p[1] != 0xec || p[2] != 0x0c || p[3] != 0xc7 || p[4] != 0x44 || p[5] != 0x24 || p[6] != 0x04 ||
+        p[11] != 0xc7 || p[12] != 0x04 || p[13] != 0x24 || p[18] != 0xe8) return proc;
+    name = *(const char * const *)(p + 7);
+    if (!((ULONG_PTR)name >> 16) || (bytes = argument_bytes( name )) < 0) return otherwise;
+    for (i = 0; i < count; i++) if (stubs[i].name == name) return &stubs[i];
+    if (count >= ANSWERING_SIZE / sizeof(*stubs)) return otherwise;
+    if (!stubs)
+    {
+        SIZE_T size = ANSWERING_SIZE;
+        if (NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&stubs, 0, &size, MEM_COMMIT, PAGE_EXECUTE_READWRITE )) return otherwise;
+    }
+    stubs[i].pushl1 = 0x68;
+    stubs[i].name   = name;
+    stubs[i].pushl2 = 0x68;
+    stubs[i].dll    = *(const char * const *)(p + 14);
+    stubs[i].call   = 0xe8;
+    stubs[i].entry  = (BYTE *)missing_function - (BYTE *)(&stubs[i].entry + 1);
+    stubs[i].add[0] = 0x83;
+    stubs[i].add[1] = 0xc4;
+    stubs[i].add[2] = 0x08;
+    stubs[i].ret    = 0xc2;
+    stubs[i].args   = bytes;
+    count++;
+    return &stubs[i];
+}
+#else
+static inline void *answering_export( void *proc, void *otherwise ) { return proc; }
+#endif
+
 /* call ldr notifications */
 static void call_ldr_notifications( ULONG reason, LDR_DATA_TABLE_ENTRY *module )
 {
@@ -1235,6 +1331,7 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
                      name, ordinal, debugstr_w(wm->ldr.FullDllName.Buffer),
                      (void *)thunk_list->u1.Function );
             }
+            else thunk_list->u1.Function = (ULONG_PTR)answering_export( (void *)thunk_list->u1.Function, (void *)thunk_list->u1.Function );
             TRACE_(imports)("--- Ordinal %s.%d = %p\n", name, ordinal, (void *)thunk_list->u1.Function );
         }
         else  /* import by name */
@@ -1251,6 +1348,7 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
                      name, pe_name->Name, debugstr_w(wm->ldr.FullDllName.Buffer),
                      (void *)thunk_list->u1.Function );
             }
+            else thunk_list->u1.Function = (ULONG_PTR)answering_export( (void *)thunk_list->u1.Function, (void *)thunk_list->u1.Function );
             TRACE_(imports)("--- %s %s.%d = %p\n",
                             pe_name->Name, name, pe_name->Hint, (void *)thunk_list->u1.Function);
         }
@@ -2059,25 +2157,6 @@ NTSTATUS WINAPI LdrUnlockLoaderLock( ULONG flags, ULONG_PTR magic )
 }
 
 
-/* MyOS (0163): is this export one of winebuild's stubs, which only end the program?  They pass their own name on:
- * sub $12,%esp; movl $name,4(%esp); movl $dll,(%esp); call __wine_spec_unimplemented_stub, behind the hot patch bytes */
-static BOOL is_unimplemented_stub( const void *proc, const char *name )
-{
-#ifdef __i386__
-    const BYTE *p = proc;
-    int i;
-
-    for (i = 0; i < 16 && p[i] == 0x90; i++) ;
-    p += i;
-    if (p[0] != 0x83 || p[1] != 0xec || p[2] != 0x0c || p[3] != 0xc7 || p[4] != 0x44 || p[5] != 0x24 || p[6] != 0x04 ||
-        p[11] != 0xc7 || p[12] != 0x04 || p[13] != 0x24 || p[18] != 0xe8) return FALSE;
-    return !strcmp( *(const char * const *)(p + 7), name );
-#else
-    return FALSE;
-#endif
-}
-
-
 /******************************************************************
  *		LdrGetProcedureAddress  (NTDLL.@)
  */
@@ -2098,7 +2177,7 @@ NTSTATUS WINAPI LdrGetProcedureAddress(HMODULE module, const ANSI_STRING *name,
     {
         void *proc = name ? find_named_export( module, exports, exp_size, name->Buffer, -1, NULL, wm, TRUE )
                           : find_ordinal_export( module, exports, exp_size, ord - exports->Base, NULL, wm, TRUE );
-        if (proc && name && is_unimplemented_stub( proc, name->Buffer )) proc = NULL;    /* MyOS (0163) */
+        proc = answering_export( proc, NULL );    /* MyOS (0180) */
         if (proc)
         {
             *address = proc;
