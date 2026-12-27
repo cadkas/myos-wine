@@ -582,6 +582,36 @@ static bool is_static_expression(const struct hlsl_block *block)
     return true;
 }
 
+/* MyOS (wine/patches/0006): is the value of every variable this initializer reads known when the
+ * static initializers run (at the start of the entry point)?  A const variable whose initializer is a
+ * "static expression" is hoisted into the static initializers, so that it can size arrays and the like;
+ * is_static_expression() accepts any load, though, also of a function parameter or another local, and
+ * "const uint i = param - offset;" inside a function then took the value before the function was called
+ * (one value for every call).  ANGLE writes its texture functions exactly so (const uint textureIndex =
+ * samplerIndex - textureIndexOffset...): Firefox's WebRender shaders failed with "Loaded resource from
+ * ... must be determinable at compile time".  Accepted are loads of synthetic temporaries (defined inside
+ * the initializer itself), of const variables initialized statically themselves, and of uniforms, which
+ * do not change while the shader runs. */
+static bool loads_are_static(struct hlsl_ctx *ctx, const struct hlsl_block *block)
+{
+    struct hlsl_ir_node *node;
+
+    LIST_FOR_EACH_ENTRY(node, &block->instrs, struct hlsl_ir_node, entry)
+    {
+        const struct hlsl_ir_var *var;
+
+        if (node->type != HLSL_IR_LOAD)
+            continue;
+        var = hlsl_ir_load(node)->src.var;
+        if (var->is_synthetic || var->is_static_const)
+            continue;
+        if (var->scope == ctx->globals && (var->storage_modifiers & HLSL_STORAGE_UNIFORM))
+            continue;
+        return false;
+    }
+    return true;
+}
+
 static struct hlsl_default_value evaluate_static_expression(struct hlsl_ctx *ctx,
         struct hlsl_block *block, struct hlsl_type *dst_type, const struct vkd3d_shader_location *loc)
 {
@@ -2862,7 +2892,10 @@ static struct hlsl_block *initialize_vars(struct hlsl_ctx *ctx, struct list *var
 
             static_initialization = var->storage_modifiers & HLSL_STORAGE_STATIC
                     || (var->data_type->modifiers & HLSL_MODIFIER_CONST
-                    && is_static_expression(v->initializer.instrs));
+                    && is_static_expression(v->initializer.instrs)
+                    && loads_are_static(ctx, v->initializer.instrs));
+            if (static_initialization && (var->data_type->modifiers & HLSL_MODIFIER_CONST))
+                var->is_static_const = 1;
 
             if (is_default_values_initializer)
             {

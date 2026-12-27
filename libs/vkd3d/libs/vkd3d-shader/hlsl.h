@@ -561,6 +561,9 @@ struct hlsl_ir_var
     uint32_t is_separated_resource : 1;
     uint32_t is_synthetic : 1;
     uint32_t is_tgsm : 1;
+    /* MyOS (wine/patches/0006): a const variable whose initializer runs with the static
+     * initializers (its value is known when the program starts). */
+    uint32_t is_static_const : 1;
     uint32_t has_explicit_bind_point : 1;
 };
 
