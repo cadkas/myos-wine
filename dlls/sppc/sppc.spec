@@ -28,10 +28,10 @@
 @ stub SLGatherMigrationBlobEx
 @ stub SLGenerateOfflineInstallationId
 @ stub SLGenerateOfflineInstallationIdEx
-@ stub SLGetActiveLicenseInfo
+@ stdcall SLGetActiveLicenseInfo(ptr ptr ptr ptr)
 @ stdcall SLGetApplicationInformation(ptr ptr wstr ptr ptr ptr)
 @ stdcall SLGetApplicationPolicy(ptr wstr ptr ptr ptr)
-@ stub SLGetAuthenticationResult
+@ stdcall SLGetAuthenticationResult(ptr ptr ptr)
 @ stub SLGetEncryptedPIDEx
 @ stdcall SLGetGenuineInformation(ptr wstr ptr ptr ptr)
 @ stdcall SLGetInstalledProductKeyIds(ptr ptr ptr ptr)
@@ -57,7 +57,7 @@
 @ stub SLReArm
 @ stdcall SLRegisterEvent(ptr wstr ptr ptr)
 @ stub SLRegisterPlugin
-@ stub SLSetAuthenticationData
+@ stdcall SLSetAuthenticationData(ptr long ptr)
 @ stdcall SLSetCurrentProductKey(ptr ptr ptr)
 @ stub SLSetGenuineInformation
 @ stdcall SLUninstallLicense(ptr ptr)

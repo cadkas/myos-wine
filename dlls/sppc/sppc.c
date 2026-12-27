@@ -446,3 +446,32 @@ HRESULT WINAPI SLSetCurrentProductKey(HSLC handle, const SLID *product, const SL
     FIXME("(%p %s %s) stub\n", handle, wine_dbgstr_guid(product), wine_dbgstr_guid(pkey));
     return S_OK;
 }
+
+/* ---- MyOS: the authentication exchange --------------------------------------------------------
+ * A program hands the platform a challenge and asks for the platform's signed answer, to tell
+ * the real licensing service from an imitation.  There is no such service here and no key to
+ * sign with: the challenge is accepted and the answer is refused - never made up. */
+
+#define MYOS_SL_E_NOT_SUPPORTED  0xC004F016
+
+HRESULT WINAPI SLSetAuthenticationData(HSLC handle, UINT size, const BYTE *data)
+{
+    FIXME("(%p %u %p) accepted, no answer will follow\n", handle, size, data);
+    return S_OK;
+}
+
+HRESULT WINAPI SLGetAuthenticationResult(HSLC handle, UINT *size, BYTE **data)
+{
+    FIXME("(%p %p %p) not supported\n", handle, size, data);
+    if (size) *size = 0;
+    if (data) *data = NULL;
+    return MYOS_SL_E_NOT_SUPPORTED;
+}
+
+HRESULT WINAPI SLGetActiveLicenseInfo(HSLC handle, const SLID *product, UINT *size, BYTE **data)
+{
+    FIXME("(%p %s %p %p) no active licence\n", handle, wine_dbgstr_guid(product), size, data);
+    if (size) *size = 0;
+    if (data) *data = NULL;
+    return SL_E_VALUE_NOT_FOUND;
+}
