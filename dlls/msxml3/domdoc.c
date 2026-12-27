@@ -1296,6 +1296,7 @@ static HRESULT WINAPI domdoc_cloneNode(
     if (!clone)
         return E_FAIL;
 
+    if (deep) copy_ws_marks((xmlNodePtr)get_doc(This), clone);
     clone->doc->_private = create_priv();
     priv_from_xmlDocPtr(clone->doc)->properties = copy_properties(This->properties);
     xmldoc_release(clone->doc);
@@ -1406,6 +1407,17 @@ static int XMLCALL domdoc_get_xml_writecallback(void *ctx, const char *data, int
     return xmlBufferAdd((xmlBufferPtr)ctx, (xmlChar*)data, len) == 0 ? len : 0;
 }
 
+/* MyOS: version 6 writes nothing of its own between the nodes of a document whose white space is kept */
+static long save_doc(domdoc *This, xmlSaveCtxtPtr ctxt)
+{
+    xmlNodePtr node;
+    long ret = 0;
+
+    if (This->properties->version < MSXML6 || !This->properties->preserving) return xmlSaveDoc(ctxt, get_doc(This));
+    for (node = get_doc(This)->children; node && ret != -1; node = node->next) ret = xmlSaveTree(ctxt, node);
+    return ret;
+}
+
 static HRESULT WINAPI domdoc_get_xml(
     IXMLDOMDocument3 *iface,
     BSTR* p)
@@ -1413,6 +1425,7 @@ static HRESULT WINAPI domdoc_get_xml(
     domdoc *This = impl_from_IXMLDOMDocument3( iface );
     xmlSaveCtxtPtr ctxt;
     xmlBufferPtr buf;
+    struct tmp_ws ws;
     int options;
     long ret;
 
@@ -1427,7 +1440,7 @@ static HRESULT WINAPI domdoc_get_xml(
     if(!buf)
         return E_OUTOFMEMORY;
 
-    options = XML_SAVE_FORMAT | XML_SAVE_NO_DECL;
+    options = XML_SAVE_NO_DECL;
     ctxt = xmlSaveToIO(domdoc_get_xml_writecallback, NULL, buf, "UTF-8", options);
 
     if(!ctxt)
@@ -1436,9 +1449,11 @@ static HRESULT WINAPI domdoc_get_xml(
         return E_OUTOFMEMORY;
     }
 
-    ret = xmlSaveDoc(ctxt, get_doc(This));
+    tmp_ws_put(&ws, (xmlNodePtr)get_doc(This));
+    ret = save_doc(This, ctxt);
     /* flushes on close */
     xmlSaveClose(ctxt);
+    tmp_ws_remove(&ws);
 
     TRACE("%ld, len=%d\n", ret, xmlBufferLength(buf));
     if(ret != -1 && xmlBufferLength(buf) > 0)
@@ -2527,44 +2542,65 @@ static HRESULT WINAPI domdoc_loadXML(
     return hr;
 }
 
+/* MyOS: where a document is saved to; lines end with CR LF there, as on Windows */
+struct save_dest
+{
+    HANDLE file;
+    IStream *stream;
+    BOOL wide;
+};
+
+static struct save_dest *create_save_dest(HANDLE file, IStream *stream, const char *encoding)
+{
+    struct save_dest *dest = calloc(1, sizeof(*dest));
+
+    if (!dest) return NULL;
+    dest->file = file;
+    dest->stream = stream;
+    dest->wide = encoding && (!_strnicmp(encoding, "utf-16", 6) || !_stricmp(encoding, "ucs-2") || !_stricmp(encoding, "iso-10646-ucs-2"));
+    return dest;
+}
+
 static int XMLCALL domdoc_save_writecallback(void *ctx, const char *buffer, int len)
 {
-    DWORD written = -1;
+    struct save_dest *dest = ctx;
+    int i, n = 0, unit = dest->wide ? 2 : 1;
+    DWORD written = 0;
+    HRESULT hr = S_OK;
+    char *lines;
 
-    if(!WriteFile(ctx, buffer, len, &written, NULL))
+    if (len <= 0) return 0;
+    if (!(lines = malloc(2 * (size_t)len))) return -1;
+    for (i = 0; i < len; i += unit)
     {
-        WARN("write error\n");
+        if (buffer[i] == '\n' && (!dest->wide || (i + 1 < len && !buffer[i + 1])))
+        {
+            lines[n++] = '\r';
+            if (dest->wide) lines[n++] = 0;
+        }
+        lines[n++] = buffer[i];
+        if (dest->wide && i + 1 < len) lines[n++] = buffer[i + 1];
+    }
+    if (dest->stream) hr = IStream_Write(dest->stream, lines, n, &written);
+    else if (!WriteFile(dest->file, lines, n, &written, NULL)) hr = E_FAIL;
+    free(lines);
+    if (hr != S_OK)
+    {
+        WARN("write error, hr %#lx.\n", hr);
         return -1;
     }
-    else
-        return written;
+    return len;
 }
 
 static int XMLCALL domdoc_save_closecallback(void *ctx)
 {
-    return CloseHandle(ctx) ? 0 : -1;
-}
+    struct save_dest *dest = ctx;
+    int ret = 0;
 
-static int XMLCALL domdoc_stream_save_writecallback(void *ctx, const char *buffer, int len)
-{
-    ULONG written = 0;
-    HRESULT hr;
-
-    hr = IStream_Write((IStream*)ctx, buffer, len, &written);
-    TRACE("hr %#lx, %p, %d, %lu.\n", hr, buffer, len, written);
-    if (hr != S_OK)
-    {
-        WARN("stream write error, hr %#lx.\n", hr);
-        return -1;
-    }
-    else
-        return len;
-}
-
-static int XMLCALL domdoc_stream_save_closecallback(void *ctx)
-{
-    IStream_Release((IStream*)ctx);
-    return 0;
+    if (dest->stream) IStream_Release(dest->stream);
+    else if (!CloseHandle(dest->file)) ret = -1;
+    free(dest);
+    return ret;
 }
 
 static char *xmldoc_encoding(IXMLDOMDocument3 *doc)
@@ -2631,8 +2667,10 @@ static HRESULT WINAPI domdoc_save(
     VARIANT destination )
 {
     domdoc *This = impl_from_IXMLDOMDocument3( iface );
+    struct save_dest *dest = NULL;
     xmlSaveCtxtPtr ctx = NULL;
     HRESULT ret = S_OK;
+    struct tmp_ws ws;
 
     TRACE("(%p)->(%s)\n", This, debugstr_variant(&destination));
 
@@ -2667,12 +2705,13 @@ static HRESULT WINAPI domdoc_save(
                 char *encoding = xmldoc_encoding(iface);
 
                 TRACE("using encoding %s\n", encoding ? debugstr_a(encoding) : "default");
-                ctx = xmlSaveToIO(domdoc_stream_save_writecallback,
-                    domdoc_stream_save_closecallback, stream, encoding, XML_SAVE_NO_DECL);
+                if ((dest = create_save_dest(NULL, stream, encoding)))
+                    ctx = xmlSaveToIO(domdoc_save_writecallback, domdoc_save_closecallback, dest, encoding, XML_SAVE_NO_DECL);
                 free(encoding);
 
                 if(!ctx)
                 {
+                    free(dest);
                     IStream_Release(stream);
                     return E_FAIL;
                 }
@@ -2695,12 +2734,13 @@ static HRESULT WINAPI domdoc_save(
 
             encoding = xmldoc_encoding(iface);
             TRACE("using encoding %s\n", encoding ? debugstr_a(encoding) : "default");
-            ctx = xmlSaveToIO(domdoc_save_writecallback, domdoc_save_closecallback,
-                              handle, encoding, XML_SAVE_NO_DECL);
+            if ((dest = create_save_dest(handle, NULL, encoding)))
+                ctx = xmlSaveToIO(domdoc_save_writecallback, domdoc_save_closecallback, dest, encoding, XML_SAVE_NO_DECL);
             free(encoding);
 
             if (!ctx)
             {
+                free(dest);
                 CloseHandle(handle);
                 return E_FAIL;
             }
@@ -2712,10 +2752,12 @@ static HRESULT WINAPI domdoc_save(
         return S_FALSE;
     }
 
-    if (xmlSaveDoc(ctx, get_doc(This)) == -1) ret = S_FALSE;
+    tmp_ws_put(&ws, (xmlNodePtr)get_doc(This));
+    if (save_doc(This, ctx) == -1) ret = S_FALSE;
 
     /* will release resources through close callback */
     xmlSaveClose(ctx);
+    tmp_ws_remove(&ws);
 
     return ret;
 }

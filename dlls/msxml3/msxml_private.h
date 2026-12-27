@@ -263,6 +263,18 @@ extern HRESULT dt_validate(XDR_DT dt, xmlChar const* content);
 
 extern BSTR EnsureCorrectEOL(BSTR);
 
+/* MyOS: white space between elements that was left out when a document was read (NODE_PRIV_*_IGNORABLE_WS) comes out again where it
+ * stood, as one line break and tabs; a document that had none is written in one piece (measured: build/apptest/apps/xmlfmt.js).  It is
+ * put into the tree for as long as the text is made. */
+struct tmp_ws
+{
+    xmlNodePtr *nodes;
+    int count, room;
+};
+extern void tmp_ws_put( struct tmp_ws *ws, xmlNodePtr node );
+extern void tmp_ws_remove( struct tmp_ws *ws );
+extern void copy_ws_marks( xmlNodePtr from, xmlNodePtr to );
+
 extern xmlChar* tagName_to_XPath(const BSTR tagName);
 
 extern HRESULT dom_pi_put_xml_decl(IXMLDOMNode *node, BSTR data);

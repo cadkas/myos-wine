@@ -680,6 +680,88 @@ HRESULT node_get_owner_doc(const xmlnode *This, IXMLDOMDocument **doc)
     return get_domdoc_from_xmldoc(This->node->doc, (IXMLDOMDocument3**)doc);
 }
 
+static BOOL has_ws_marks( const xmlNode *node )
+{
+    return node->type == XML_ELEMENT_NODE || node->type == XML_TEXT_NODE || node->type == XML_CDATA_SECTION_NODE ||
+           node->type == XML_COMMENT_NODE || node->type == XML_PI_NODE;
+}
+
+static void put_break( struct tmp_ws *ws, xmlNodePtr parent, xmlNodePtr prev, int level )
+{
+    xmlNodePtr text, *more;
+
+    if (ws->count == ws->room)
+    {
+        if (!(more = realloc( ws->nodes, (ws->room * 2 + 64) * sizeof(*more) ))) return;
+        ws->nodes = more;
+        ws->room = ws->room * 2 + 64;
+    }
+    if (!(text = xmlNewText( NULL ))) return;
+    if (!(text->content = xmlMalloc( level + 2 )))
+    {
+        xmlFreeNode( text );
+        return;
+    }
+    text->content[0] = '\n';
+    memset( text->content + 1, '\t', level );
+    text->content[level + 1] = 0;
+    text->doc = parent->doc;
+    text->parent = parent;
+    text->prev = prev;
+    text->next = prev ? prev->next : parent->children;
+    if (text->next) text->next->prev = text; else parent->last = text;
+    if (prev) prev->next = text; else parent->children = text;
+    ws->nodes[ws->count++] = text;
+}
+
+static void put_breaks( struct tmp_ws *ws, xmlNodePtr node, int level )
+{
+    xmlNodePtr child, next;
+
+    for (child = node->children; child; child = next)
+    {
+        next = child->next;
+        if (child->type == XML_ELEMENT_NODE) put_breaks( ws, child, level + 1 );
+        if (has_ws_marks( child ) && (*(DWORD *)&child->_private & NODE_PRIV_TRAILING_IGNORABLE_WS))
+            put_break( ws, node, child, next ? level + 1 : level );
+    }
+    if (*(DWORD *)&node->_private & NODE_PRIV_CHILD_IGNORABLE_WS) put_break( ws, node, NULL, node->children ? level + 1 : level );
+}
+
+void tmp_ws_put( struct tmp_ws *ws, xmlNodePtr node )
+{
+    memset( ws, 0, sizeof(*ws) );
+    if (node->type == XML_ELEMENT_NODE) put_breaks( ws, node, 0 );
+    else if (node->type == XML_DOCUMENT_NODE || node->type == XML_DOCUMENT_FRAG_NODE)
+        for (node = node->children; node; node = node->next) if (node->type == XML_ELEMENT_NODE) put_breaks( ws, node, 0 );
+}
+
+void tmp_ws_remove( struct tmp_ws *ws )
+{
+    while (ws->count)
+    {
+        xmlNodePtr text = ws->nodes[--ws->count];
+        xmlUnlinkNode( text );
+        xmlFreeNode( text );
+    }
+    free( ws->nodes );
+}
+
+/* what is noted at the children of a node, for a copy of it */
+void copy_ws_marks( xmlNodePtr from, xmlNodePtr to )
+{
+    if (from->type == XML_ELEMENT_NODE && to->type == XML_ELEMENT_NODE)
+        *(DWORD *)&to->_private |= *(DWORD *)&from->_private & NODE_PRIV_CHILD_IGNORABLE_WS;
+    else if (from->type != XML_DOCUMENT_NODE && from->type != XML_DOCUMENT_FRAG_NODE) return;
+
+    for (from = from->children, to = to->children; from && to; from = from->next, to = to->next)
+    {
+        if (from->type != to->type || !has_ws_marks( from )) continue;
+        *(DWORD *)&to->_private |= *(DWORD *)&from->_private & NODE_PRIV_TRAILING_IGNORABLE_WS;
+        if (from->type == XML_ELEMENT_NODE) copy_ws_marks( from, to );
+    }
+}
+
 HRESULT node_clone(xmlnode *This, VARIANT_BOOL deep, IXMLDOMNode **cloneNode)
 {
     IXMLDOMNode *node;
@@ -691,6 +773,7 @@ HRESULT node_clone(xmlnode *This, VARIANT_BOOL deep, IXMLDOMNode **cloneNode)
     if (clone)
     {
         xmlSetTreeDoc(clone, This->node->doc);
+        if (deep) copy_ws_marks(This->node, clone);
         xmldoc_add_orphan(clone->doc, clone);
 
         node = create_node(clone);
@@ -999,6 +1082,7 @@ HRESULT node_get_xml(xmlnode *This, BOOL ensure_eol, BSTR *ret)
     xmlNodePtr xmldecl;
     struct tmp_ns *tmp_ns = NULL;
     int tmp_count = 0, tmp_cap = 0;
+    struct tmp_ws ws;
     int size;
 
     if(!ret)
@@ -1016,7 +1100,9 @@ HRESULT node_get_xml(xmlnode *This, BOOL ensure_eol, BSTR *ret)
         This->node->parent->type == XML_ELEMENT_NODE)
         declare_missing_ns(This->node, This->node, &tmp_ns, &tmp_count, &tmp_cap);
 
-    size = xmlNodeDump(xml_buf, This->node->doc, This->node, 0, 1);
+    tmp_ws_put( &ws, This->node );
+    size = xmlNodeDump(xml_buf, This->node->doc, This->node, 0, 0);
+    tmp_ws_remove( &ws );
 
     while (tmp_count--)
     {
