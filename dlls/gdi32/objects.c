@@ -1094,3 +1094,52 @@ BOOL WINAPI GdiDllInitialize( HINSTANCE inst, DWORD reason, LPVOID reserved )
     FIXME( "stub\n" );
     return TRUE;
 }
+
+/* MyOS (0085): D3DKMT functions Intel's Vulkan driver resolves that have no win32u system call */
+
+/***********************************************************************
+ *           D3DKMTRegisterTrimNotification    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTRegisterTrimNotification( void *desc )
+{
+    /* D3DKMT_REGISTERTRIMNOTIFICATION: AdapterLuid, hDevice, Callback, Context, Handle (out) */
+    struct { LUID luid; UINT device; void *callback, *context, *handle; } *d = desc;
+    if (!d) return STATUS_INVALID_PARAMETER;
+    d->handle = (void *)(ULONG_PTR)0x4d79;       /* the memory manager never asks a process to trim */
+    return STATUS_SUCCESS;
+}
+
+/***********************************************************************
+ *           D3DKMTUnregisterTrimNotification    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTUnregisterTrimNotification( void *desc )
+{
+    return desc ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+/***********************************************************************
+ *           D3DKMTSetVidPnSourceOwner1    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTSetVidPnSourceOwner1( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/***********************************************************************
+ *           D3DKMTSignalSynchronizationObject2    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTSignalSynchronizationObject2( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/***********************************************************************
+ *           D3DKMTWaitForSynchronizationObject2    (GDI32.@)
+ */
+NTSTATUS WINAPI D3DKMTWaitForSynchronizationObject2( const void *desc )
+{
+    FIXME( "(%p): stub\n", desc );
+    return STATUS_NOT_IMPLEMENTED;
+}

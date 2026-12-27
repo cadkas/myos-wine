@@ -106,21 +106,37 @@
 @ stdcall D3DKMTCloseAdapter(ptr) win32u.NtGdiDdDDICloseAdapter
 @ stdcall D3DKMTCreateAllocation(ptr) win32u.NtGdiDdDDICreateAllocation
 @ stdcall D3DKMTCreateAllocation2(ptr) win32u.NtGdiDdDDICreateAllocation2
+@ stdcall D3DKMTCreateContext(ptr) win32u.NtGdiDdDDICreateContext
+@ stdcall D3DKMTCreateContextVirtual(ptr) win32u.NtGdiDdDDICreateContextVirtual
 @ stdcall D3DKMTCreateDCFromMemory(ptr) win32u.NtGdiDdDDICreateDCFromMemory
 @ stdcall D3DKMTCreateDevice(ptr) win32u.NtGdiDdDDICreateDevice
+@ stdcall D3DKMTCreateHwQueue(ptr) win32u.NtGdiDdDDICreateHwQueue
 @ stdcall D3DKMTCreateKeyedMutex(ptr) win32u.NtGdiDdDDICreateKeyedMutex
 @ stdcall D3DKMTCreateKeyedMutex2(ptr) win32u.NtGdiDdDDICreateKeyedMutex2
+@ stdcall D3DKMTCreatePagingQueue(ptr) win32u.NtGdiDdDDICreatePagingQueue
 @ stdcall D3DKMTCreateSynchronizationObject(ptr) win32u.NtGdiDdDDICreateSynchronizationObject
 @ stdcall D3DKMTCreateSynchronizationObject2(ptr) win32u.NtGdiDdDDICreateSynchronizationObject2
 @ stdcall D3DKMTDestroyAllocation(ptr) win32u.NtGdiDdDDIDestroyAllocation
 @ stdcall D3DKMTDestroyAllocation2(ptr) win32u.NtGdiDdDDIDestroyAllocation2
+@ stdcall D3DKMTDestroyContext(ptr) win32u.NtGdiDdDDIDestroyContext
 @ stdcall D3DKMTDestroyDCFromMemory(ptr) win32u.NtGdiDdDDIDestroyDCFromMemory
 @ stdcall D3DKMTDestroyDevice(ptr) win32u.NtGdiDdDDIDestroyDevice
+@ stdcall D3DKMTDestroyHwQueue(ptr) win32u.NtGdiDdDDIDestroyHwQueue
 @ stdcall D3DKMTDestroyKeyedMutex(ptr) win32u.NtGdiDdDDIDestroyKeyedMutex
+@ stdcall D3DKMTDestroyPagingQueue(ptr) win32u.NtGdiDdDDIDestroyPagingQueue
 @ stdcall D3DKMTDestroySynchronizationObject(ptr) win32u.NtGdiDdDDIDestroySynchronizationObject
 @ stdcall D3DKMTEnumAdapters(ptr) win32u.NtGdiDdDDIEnumAdapters
 @ stdcall D3DKMTEnumAdapters2(ptr) win32u.NtGdiDdDDIEnumAdapters2
 @ stdcall D3DKMTEscape(ptr) win32u.NtGdiDdDDIEscape
+@ stdcall D3DKMTEvict(ptr) win32u.NtGdiDdDDIEvict
+@ stdcall D3DKMTFreeGpuVirtualAddress(ptr) win32u.NtGdiDdDDIFreeGpuVirtualAddress
+@ stdcall D3DKMTGetDeviceState(ptr) win32u.NtGdiDdDDIGetDeviceState
+@ stdcall D3DKMTGetDisplayModeList(ptr) win32u.NtGdiDdDDIGetDisplayModeList
+@ stdcall D3DKMTGetScanLine(ptr) win32u.NtGdiDdDDIGetScanLine
+@ stdcall D3DKMTLock(ptr) win32u.NtGdiDdDDILock
+@ stdcall D3DKMTLock2(ptr) win32u.NtGdiDdDDILock2
+@ stdcall D3DKMTMakeResident(ptr) win32u.NtGdiDdDDIMakeResident
+@ stdcall D3DKMTMapGpuVirtualAddress(ptr) win32u.NtGdiDdDDIMapGpuVirtualAddress
 @ stdcall D3DKMTOpenAdapterFromDeviceName(ptr) win32u.NtGdiDdDDIOpenAdapterFromDeviceName
 @ stdcall D3DKMTOpenAdapterFromGdiDisplayName(ptr)
 @ stdcall D3DKMTOpenAdapterFromHdc(ptr) win32u.NtGdiDdDDIOpenAdapterFromHdc
@@ -136,18 +152,42 @@
 @ stdcall D3DKMTOpenSyncObjectFromNtHandle2(ptr) win32u.NtGdiDdDDIOpenSyncObjectFromNtHandle2
 @ stdcall D3DKMTOpenSyncObjectNtHandleFromName(ptr) win32u.NtGdiDdDDIOpenSyncObjectNtHandleFromName
 @ stdcall D3DKMTOpenSynchronizationObject(ptr) win32u.NtGdiDdDDIOpenSynchronizationObject
+@ stdcall D3DKMTPresent(ptr) win32u.NtGdiDdDDIPresent
 @ stdcall D3DKMTQueryAdapterInfo(ptr) win32u.NtGdiDdDDIQueryAdapterInfo
 @ stdcall D3DKMTQueryResourceInfo(ptr) win32u.NtGdiDdDDIQueryResourceInfo
 @ stdcall D3DKMTQueryResourceInfoFromNtHandle(ptr) win32u.NtGdiDdDDIQueryResourceInfoFromNtHandle
 @ stdcall D3DKMTQueryStatistics(ptr) win32u.NtGdiDdDDIQueryStatistics
 @ stdcall D3DKMTQueryVideoMemoryInfo(ptr) win32u.NtGdiDdDDIQueryVideoMemoryInfo
+@ stdcall D3DKMTRegisterTrimNotification(ptr)
 @ stdcall D3DKMTReleaseKeyedMutex(ptr) win32u.NtGdiDdDDIReleaseKeyedMutex
 @ stdcall D3DKMTReleaseKeyedMutex2(ptr) win32u.NtGdiDdDDIReleaseKeyedMutex2
+@ stdcall D3DKMTRender(ptr) win32u.NtGdiDdDDIRender
+@ stdcall D3DKMTReserveGpuVirtualAddress(ptr) win32u.NtGdiDdDDIReserveGpuVirtualAddress
+@ stdcall D3DKMTSetAllocationPriority(ptr) win32u.NtGdiDdDDISetAllocationPriority
+@ stdcall D3DKMTSetContextSchedulingPriority(ptr) win32u.NtGdiDdDDISetContextSchedulingPriority
+@ stdcall D3DKMTSetDisplayMode(ptr) win32u.NtGdiDdDDISetDisplayMode
+@ stdcall D3DKMTSetGammaRamp(ptr) win32u.NtGdiDdDDISetGammaRamp
 @ stdcall D3DKMTSetQueuedLimit(ptr) win32u.NtGdiDdDDISetQueuedLimit
 @ stdcall D3DKMTSetVidPnSourceOwner(ptr) win32u.NtGdiDdDDISetVidPnSourceOwner
+@ stdcall D3DKMTSetVidPnSourceOwner1(ptr)
 @ stdcall D3DKMTShareObjects(long ptr ptr long ptr) win32u.NtGdiDdDDIShareObjects
+@ stdcall D3DKMTSignalSynchronizationObject2(ptr)
 @ stdcall D3DKMTSignalSynchronizationObjectFromCpu(ptr) win32u.NtGdiDdDDISignalSynchronizationObjectFromCpu
+@ stdcall D3DKMTSignalSynchronizationObjectFromGpu(ptr) win32u.NtGdiDdDDISignalSynchronizationObjectFromGpu
+@ stdcall D3DKMTSignalSynchronizationObjectFromGpu2(ptr) win32u.NtGdiDdDDISignalSynchronizationObjectFromGpu2
+@ stdcall D3DKMTSubmitCommand(ptr) win32u.NtGdiDdDDISubmitCommand
+@ stdcall D3DKMTSubmitCommandToHwQueue(ptr) win32u.NtGdiDdDDISubmitCommandToHwQueue
+@ stdcall D3DKMTSubmitSignalSyncObjectsToHwQueue(ptr) win32u.NtGdiDdDDISubmitSignalSyncObjectsToHwQueue
+@ stdcall D3DKMTSubmitWaitForSyncObjectsToHwQueue(ptr) win32u.NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue
+@ stdcall D3DKMTUnlock(ptr) win32u.NtGdiDdDDIUnlock
+@ stdcall D3DKMTUnlock2(ptr) win32u.NtGdiDdDDIUnlock2
+@ stdcall D3DKMTUnregisterTrimNotification(ptr)
+@ stdcall D3DKMTUpdateGpuVirtualAddress(ptr) win32u.NtGdiDdDDIUpdateGpuVirtualAddress
+@ stdcall D3DKMTWaitForIdle(ptr) win32u.NtGdiDdDDIWaitForIdle
+@ stdcall D3DKMTWaitForSynchronizationObject2(ptr)
 @ stdcall D3DKMTWaitForSynchronizationObjectFromCpu(ptr) win32u.NtGdiDdDDIWaitForSynchronizationObjectFromCpu
+@ stdcall D3DKMTWaitForSynchronizationObjectFromGpu(ptr) win32u.NtGdiDdDDIWaitForSynchronizationObjectFromGpu
+@ stdcall D3DKMTWaitForVerticalBlankEvent(ptr) win32u.NtGdiDdDDIWaitForVerticalBlankEvent
 @ stdcall DPtoLP(long ptr long)
 @ stdcall DeleteColorSpace(long)
 @ stdcall DeleteDC(long)
