@@ -298,6 +298,25 @@ BOOL WINAPI Shell_NotifyIconW(DWORD dwMessage, PNOTIFYICONDATAW nid)
  */
 HRESULT WINAPI Shell_NotifyIconGetRect(const NOTIFYICONIDENTIFIER* identifier, RECT* icon_location)
 {
-    FIXME("stub (%p) (%p)\n", identifier, icon_location);
-    return E_NOTIMPL;
+    /* the first question is for the left and upper edge, the second for the right and lower one */
+    struct { DWORD magic, what, size, pad, hwnd, uid; GUID guid; } data = { 0x34753423, 1, sizeof(data) };
+    COPYDATASTRUCT cds = { 3, sizeof(data), &data };
+    HWND tray;
+    LRESULT pos, end;
+
+    TRACE("%p %p\n", identifier, icon_location);
+
+    if (!identifier || !icon_location) return E_INVALIDARG;
+    SetRectEmpty(icon_location);
+    if (identifier->cbSize < FIELD_OFFSET(NOTIFYICONIDENTIFIER, guidItem)) return E_INVALIDARG;
+    data.hwnd = HandleToLong(identifier->hWnd);
+    data.uid = identifier->uID;
+    if (identifier->cbSize >= sizeof(*identifier)) data.guid = identifier->guidItem;
+    if (!(tray = FindWindowExW(0, NULL, L"Shell_TrayWnd", NULL))) return E_FAIL;
+    pos = SendMessageW(tray, WM_COPYDATA, (WPARAM)identifier->hWnd, (LPARAM)&cds);
+    data.what = 2;
+    end = SendMessageW(tray, WM_COPYDATA, (WPARAM)identifier->hWnd, (LPARAM)&cds);
+    if (!end) return E_FAIL;
+    SetRect(icon_location, (short)LOWORD(pos), (short)HIWORD(pos), (short)LOWORD(end), (short)HIWORD(end));
+    return S_OK;
 }
