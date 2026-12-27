@@ -43,6 +43,7 @@
 
 #include "pa19.h"
 #include "lzxd_dec.h"
+#include "pexform.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(mspatcha);
 
@@ -68,9 +69,14 @@ static UINT32 compute_zero_crc32(UINT32 crc, INT_PTR len)
  *  UINT32 options;
  *  UINT32 options_2; (present if PATCH_OPTION_EXTRA_FLAGS set)
  *  UINT32 timestamp; (if PATCH_OPTION_NO_TIMESTAMP is SET in options)
- *  UVLI rebase;      (present if PATCH_OPTION_NO_REBASE is not set; used on 32-bit executables)
+ *  if PATCH_OPTION_NO_REBASE is not set (32-bit executables):
+ *      UINT16 image_base_high; (the new file's image base >> 16)
+ *      SVLI (timestamp - link_time), or UINT32 link_time when there is no timestamp
+ *  if PATCH_OPTION_NO_RESTIMEFIX is not set:
+ *      SVLI (link_time - resource_time), or UINT32 resource_time when there is no link time
  *  UVLI unpatched_size;
  *  UINT32 crc32_patched;
+ *  BYTE lzx_window_bits; (present if bit 16 of options_2 is set)
  *  BYTE input_file_count;
  *
  *  For each source file:
@@ -85,8 +91,11 @@ static UINT32 compute_zero_crc32(UINT32 crc, INT_PTR len)
  *          SVLI (OffsetInOldFile - (prevOffsetInOldFile + prevLengthInBytes));
  *          SVLI (OffsetInNewFile - OffsetInOldFile);
  *          UVLI LengthInBytes;
- *      UVLI unknown_count; (a count of pairs of values related to the reversal of special
- *                           processing done to improve compression of 32-bit executables)
+ *      UVLI rift_count; (the rift table: where the parts of a 32-bit executable moved to,
+ *                        see pexform.c)
+ *          For each entry:
+ *              UVLI (old_rva - prev_old_rva);
+ *              SVLI (new_rva - prev_new_rva);
  *      UVLI interleave_count; (present only if PATCH_OPTION_INTERLEAVE_FILES is set in options)
  *          UVLI interleave_values[interleave_count * 3 - 1];
  *      UVLI lzxd_input_size;
@@ -107,7 +116,7 @@ struct input_file_info {
     BYTE retain_range_count;
     PATCH_IGNORE_RANGE ignore_table[MAX_RANGES];
     PATCH_RETAIN_RANGE retain_table[MAX_RANGES];
-    size_t unknown_count;
+    struct pe_rift_table rift;
     size_t stream_size;
     const BYTE *stream_start;
     int next_i;
@@ -116,7 +125,11 @@ struct input_file_info {
 
 struct patch_file_header {
     DWORD flags;
+    DWORD extra_flags;      /* PATCH_TRANSFORM_* */
     DWORD timestamp;
+    DWORD image_base;       /* of the new file, 0 = not recorded */
+    DWORD link_time;        /* of the new file */
+    DWORD resource_time;    /* time stamp of the new file's resource directories */
     size_t patched_size;
     DWORD patched_crc32;
     unsigned input_file_count;
@@ -266,10 +279,17 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
 
     ph->file_table = NULL;
     ph->err = ERROR_SUCCESS;
+    ph->extra_flags = 0;
+    ph->timestamp = 0;
+    ph->image_base = 0;
+    ph->link_time = 0;
+    ph->resource_time = 0;
+    ph->input_file_count = 0;
 
     if (read_raw_uint32(ph) != PA19_FILE_MAGIC)
     {
-        TRACE("no PA19 signature\n");
+        WARN("no PA19 signature: %u bytes, starts %02x %02x %02x %02x\n", (unsigned)size,
+             size > 0 ? buf[0] : 0, size > 1 ? buf[1] : 0, size > 2 ? buf[2] : 0, size > 3 ? buf[3] : 0);
         ph->err = ERROR_PATCH_CORRUPT;
         return -1;
     }
@@ -284,26 +304,50 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
 
     /* additional 32-bit flag field */
     if (ph->flags & PATCH_OPTION_EXTRA_FLAGS)
-    {
-        TRACE("skipping extra flag field\n");
-        (void)read_raw_uint32(ph);
-    }
+        ph->extra_flags = read_raw_uint32(ph);
 
     /* the meaning of PATCH_OPTION_NO_TIMESTAMP is inverted for decoding */
     if(ph->flags & PATCH_OPTION_NO_TIMESTAMP)
         ph->timestamp = read_raw_uint32(ph);
 
-    /* not sure what this value is for, but its absence seems to mean only that timestamps
-     * in the decompressed 32-bit exe are not modified */
+    /* what the old file is normalized to when it is a 32-bit executable */
     if (!(ph->flags & PATCH_OPTION_NO_REBASE))
     {
-        TRACE("skipping rebase field\n");
-        (void)read_uvli(ph);
+        if (ph->src + 2 > ph->end)
+        {
+            ph->err = ERROR_PATCH_CORRUPT;
+            return -1;
+        }
+        ph->image_base = (ph->src[0] | (ph->src[1] << 8)) << 16;
+        ph->src += 2;
+        if (ph->timestamp)
+            ph->link_time = ph->timestamp - (LONG)read_svli(ph);
+        else
+            ph->link_time = read_raw_uint32(ph);
+    }
+    if (!(ph->flags & PATCH_OPTION_NO_RESTIMEFIX))
+    {
+        if (ph->link_time)
+            ph->resource_time = ph->link_time - (LONG)read_svli(ph);
+        else
+            ph->resource_time = read_raw_uint32(ph);
     }
 
     ph->patched_size = (size_t)read_uvli(ph);
     TRACE("patched file size will be %u\n", (unsigned)ph->patched_size);
     ph->patched_crc32 = read_raw_uint32(ph);
+
+    if (ph->extra_flags & 0x10000)
+    {
+        /* an explicit window size; the decoder derives the same one from the file sizes */
+        if (ph->src < ph->end) TRACE("window bits %u\n", *ph->src);
+        ++ph->src;
+    }
+    if (ph->src >= ph->end)
+    {
+        ph->err = ERROR_PATCH_CORRUPT;
+        return -1;
+    }
 
     ph->input_file_count = *ph->src;
     ++ph->src;
@@ -397,12 +441,27 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
             }
         }
 
-        fi->unknown_count = (size_t)read_uvli(ph);
-        if (fi->unknown_count)
+        fi->rift.count = (DWORD)read_uvli(ph);
+        if (fi->rift.count)
         {
-            FIXME("special processing of 32-bit executables not implemented.\n");
-            ph->err = ERROR_PATCH_PACKAGE_UNSUPPORTED;
-            return -1;
+            DWORD old_rva = 0, new_rva = 0;
+
+            if (fi->rift.count > (size_t)(ph->end - ph->src) / 2
+                || !(fi->rift.entries = malloc(fi->rift.count * sizeof(*fi->rift.entries))))
+            {
+                fi->rift.count = 0;
+                ph->err = ERROR_PATCH_CORRUPT;
+                return -1;
+            }
+            for (i = 0; i < fi->rift.count; ++i)
+            {
+                old_rva += (DWORD)read_uvli(ph);
+                new_rva += (LONG)read_svli(ph);
+                fi->rift.entries[i].old_rva = old_rva;
+                fi->rift.entries[i].new_rva = new_rva;
+            }
+            if (ph->err != ERROR_SUCCESS)
+                return -1;
         }
         fi->stream_size = (size_t)read_uvli(ph);
     }
@@ -627,8 +686,12 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
     struct input_file_info *file_info;
     struct patch_file_header ph;
     size_t buf_size;
+    size_t predef_size;
     BYTE *new_file_buf = NULL;
     BYTE *decode_buf = NULL;
+    BYTE *normalized = NULL;
+    const BYTE *old_file_orig = old_file_view;
+    unsigned fileno;
 
     if (pnew_file_buf == NULL)
     {
@@ -658,6 +721,20 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
         goto free_patch_header;
     }
 
+    /* the checksums in the header are those of the normalized old file */
+    if (old_file_view != NULL && pe_is_32bit_image(old_file_view, old_file_size))
+    {
+        normalized = VirtualAlloc(NULL, old_file_size, MEM_COMMIT, PAGE_READWRITE);
+        if (normalized == NULL)
+        {
+            err = GetLastError();
+            goto free_patch_header;
+        }
+        memcpy(normalized, old_file_view, old_file_size);
+        pe_normalize_old_file(normalized, old_file_size, ph.flags, ph.image_base, ph.link_time);
+        old_file_view = normalized;
+    }
+
     file_info = find_matching_old_file(&ph, old_file_view, old_file_size);
     if (file_info == NULL)
     {
@@ -674,14 +751,9 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
         err = ERROR_PATCH_NOT_NECESSARY;
         goto free_patch_header;
     }
-    if (file_info->stream_size != 0
-        && file_info->input_size > ((ph.flags & PATCH_OPTION_USE_LZX_LARGE) ? MAX_LARGE_WINDOW : MAX_NORMAL_WINDOW))
-    {
-        /* interleaved by default but not the same as PATCH_OPTION_INTERLEAVE_FILES */
-        FIXME("interleaved LZXD decompression is not supported.\n");
-        err = ERROR_PATCH_PACKAGE_UNSUPPORTED;
-        goto free_patch_header;
-    }
+    predef_size = file_info->input_size;
+    if (predef_size > ((ph.flags & PATCH_OPTION_USE_LZX_LARGE) ? MAX_LARGE_WINDOW : MAX_NORMAL_WINDOW))
+        predef_size = (ph.flags & PATCH_OPTION_USE_LZX_LARGE) ? MAX_LARGE_WINDOW : MAX_NORMAL_WINDOW;
 
     if (test_header_only)
         goto free_patch_header;
@@ -713,10 +785,22 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
     zero_fill_ignored_ranges(decode_buf, file_info);
     zero_fill_retained_ranges(decode_buf, decode_buf + file_info->input_size, file_info);
 
+    if (file_info->stream_size != 0 && file_info->rift.count
+        && !pe_transform_old_file(decode_buf, file_info->input_size, ph.extra_flags,
+                                  ph.resource_time, &file_info->rift))
+    {
+        err = ERROR_PATCH_CORRUPT;
+        goto free_decode_buf;
+    }
+
     if (file_info->stream_size != 0)
     {
+        /* the dictionary is what precedes the new file: of an old file larger than the window
+         * its first part (the window never holds more) */
+        if (predef_size < file_info->input_size)
+            memmove(decode_buf + file_info->input_size - predef_size, decode_buf, predef_size);
         err = decode_lzxd_stream(file_info->stream_start, file_info->stream_size,
-            decode_buf, ph.patched_size, file_info->input_size,
+            decode_buf + file_info->input_size - predef_size, ph.patched_size, predef_size,
             ph.flags & PATCH_OPTION_USE_LZX_LARGE,
             progress_fn, progress_ctx);
     }
@@ -738,7 +822,7 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
         goto free_decode_buf;
     }
 
-    apply_retained_ranges(old_file_view, decode_buf + file_info->input_size, file_info);
+    apply_retained_ranges(old_file_orig, decode_buf + file_info->input_size, file_info);
 
     if (ph.patched_crc32 != compute_target_crc32(file_info, decode_buf + file_info->input_size, ph.patched_size))
     {
@@ -781,6 +865,10 @@ free_decode_buf:
         VirtualFree(decode_buf, 0, MEM_RELEASE);
 
 free_patch_header:
+    if (normalized != NULL)
+        VirtualFree(normalized, 0, MEM_RELEASE);
+    for (fileno = 0; ph.file_table && fileno < ph.input_file_count; ++fileno)
+        free(ph.file_table[fileno].rift.entries);
     free(ph.file_table);
 
     return err;
@@ -919,6 +1007,8 @@ BOOL apply_patch_to_file(LPCWSTR patch_file_name, LPCWSTR old_file_name, LPCWSTR
     BOOL res = FALSE;
     DWORD err = ERROR_SUCCESS;
 
+    TRACE("patch %s old %s new %s\n", debugstr_w(patch_file_name), debugstr_w(old_file_name),
+          debugstr_w(new_file_name));
     patch_hndl = CreateFileW(patch_file_name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (patch_hndl == INVALID_HANDLE_VALUE)
     {
