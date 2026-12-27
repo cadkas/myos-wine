@@ -518,6 +518,17 @@ static DWORD get_dword_from_reg( HKEY hkey, const WCHAR *name )
     return value;
 }
 
+/* MyOS: every printer Windows knows is a local one or a network one.  The printers that come from
+ * the system's own list are added without either attribute, and programs leave such printers out
+ * (Firefox lists a printer only when PRINTER_ATTRIBUTE_LOCAL or _NETWORK is set). */
+static DWORD get_printer_attributes( HKEY hkey )
+{
+    DWORD attr = get_dword_from_reg( hkey, L"Attributes" );
+
+    if (!(attr & (PRINTER_ATTRIBUTE_LOCAL | PRINTER_ATTRIBUTE_NETWORK))) attr |= PRINTER_ATTRIBUTE_LOCAL;
+    return attr;
+}
+
 static inline DWORD set_reg_DWORD( HKEY hkey, const WCHAR *keyname, const DWORD value )
 {
     return RegSetValueExW( hkey, keyname, 0, REG_DWORD, (const BYTE*)&value, sizeof(value) );
@@ -3651,7 +3662,7 @@ static BOOL WINSPOOL_GetPrinter_2(HKEY hkeyPrinter, PRINTER_INFO_2W *pi2,
     }
     if (pi2)
     {
-        pi2->Attributes = get_dword_from_reg( hkeyPrinter, L"Attributes" );
+        pi2->Attributes = get_printer_attributes( hkeyPrinter );
         pi2->Priority = get_dword_from_reg( hkeyPrinter, L"Priority" );
         pi2->DefaultPriority = get_dword_from_reg( hkeyPrinter, L"Default Priority" );
         pi2->StartTime = get_dword_from_reg( hkeyPrinter, L"StartTime" );
@@ -3689,7 +3700,7 @@ static BOOL WINSPOOL_GetPrinter_4(HKEY hkeyPrinter, PRINTER_INFO_4W *pi4,
 	*pcbNeeded += size;
     }
     if(pi4) {
-        pi4->Attributes = get_dword_from_reg( hkeyPrinter, L"Attributes" );
+        pi4->Attributes = get_printer_attributes( hkeyPrinter );
     }
 
     if(!space && pi4) /* zero out pi4 if we can't completely fill buf */
@@ -3733,7 +3744,7 @@ static BOOL WINSPOOL_GetPrinter_5(HKEY hkeyPrinter, PRINTER_INFO_5W *pi5,
 	*pcbNeeded += size;
     }
     if(pi5) {
-        pi5->Attributes = get_dword_from_reg( hkeyPrinter, L"Attributes" );
+        pi5->Attributes = get_printer_attributes( hkeyPrinter );
         pi5->DeviceNotSelectedTimeout = get_dword_from_reg( hkeyPrinter, L"dnsTimeout" );
         pi5->TransmissionRetryTimeout = get_dword_from_reg( hkeyPrinter, L"txTimeout" );
     }
