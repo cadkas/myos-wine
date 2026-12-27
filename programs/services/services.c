@@ -157,6 +157,12 @@ static DWORD load_service_config(HKEY hKey, struct service_entry *entry)
         entry->is_wow64 = TRUE;
     if (load_reg_dword(hKey, L"DelayedAutoStart", &value) == 0 && value == 1)
         entry->delayed_autostart = TRUE;
+    /* MyOS (0162): a part of the system itself (the network drivers of Windows), always running */
+    if (load_reg_dword(hKey, L"MyosBuiltin", &value) == 0 && value == 1)
+    {
+        entry->status.dwCurrentState = SERVICE_RUNNING;
+        entry->status.dwControlsAccepted = 0;
+    }
 
     WINE_TRACE("Image path           = %s\n", wine_dbgstr_w(entry->config.lpBinaryPathName) );
     WINE_TRACE("Group                = %s\n", wine_dbgstr_w(entry->config.lpLoadOrderGroup) );

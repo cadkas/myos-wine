@@ -183,6 +183,9 @@ struct d3d11_swapchain
     IDXGIOutput *target;
     LONG present_count;
     LONG in_set_fullscreen_state;
+    /* MyOS (0162): counts the frames a program may still queue; made when it asks for the waitable object */
+    HANDLE frame_latency_semaphore;
+    LONG frame_latency;
 };
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,

@@ -240,6 +240,8 @@ static ULONG STDMETHODCALLTYPE d3d11_swapchain_Release(IDXGISwapChain4 *iface)
             IDXGIOutput_Release(swapchain->target);
         }
         IWineDXGIFactory_Release(swapchain->factory);
+        if (swapchain->frame_latency_semaphore) CloseHandle(swapchain->frame_latency_semaphore);
+        swapchain->frame_latency_semaphore = NULL;
         wined3d_swapchain_decref(swapchain->wined3d_swapchain);
         IWineDXGIDevice_Release(device);
     }
@@ -342,6 +344,7 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
 
         if (SUCCEEDED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, target, sync_interval, 0)))
             InterlockedIncrement(&swapchain->present_count);
+        if (swapchain->frame_latency_semaphore) ReleaseSemaphore(swapchain->frame_latency_semaphore, 1, NULL);
     }
     return hr;
 }
@@ -799,23 +802,47 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetSourceSize(IDXGISwapChain4 *
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMaximumFrameLatency(IDXGISwapChain4 *iface, UINT max_latency)
 {
-    FIXME("iface %p, max_latency %u stub!\n", iface, max_latency);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    LONG old = swapchain->frame_latency ? swapchain->frame_latency : 1;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, max_latency %u.\n", iface, max_latency);
+
+    if (!max_latency || max_latency > DXGI_MAX_SWAP_CHAIN_BUFFERS)
+        return DXGI_ERROR_INVALID_CALL;
+    if (swapchain->frame_latency_semaphore && max_latency > old)
+        ReleaseSemaphore(swapchain->frame_latency_semaphore, max_latency - old, NULL);
+    swapchain->frame_latency = max_latency;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetMaximumFrameLatency(IDXGISwapChain4 *iface, UINT *max_latency)
 {
-    FIXME("iface %p, max_latency %p stub!\n", iface, max_latency);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, max_latency %p.\n", iface, max_latency);
+
+    if (!max_latency) return E_INVALIDARG;
+    *max_latency = swapchain->frame_latency ? swapchain->frame_latency : 1;
+    return S_OK;
 }
 
 static HANDLE STDMETHODCALLTYPE d3d11_swapchain_GetFrameLatencyWaitableObject(IDXGISwapChain4 *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    HANDLE dup = NULL;
 
-    return NULL;
+    TRACE("iface %p.\n", iface);
+
+    /* MyOS (0162): each wait takes one, each present gives one back; the caller closes its handle */
+    wined3d_mutex_lock();
+    if (!swapchain->frame_latency_semaphore)
+        swapchain->frame_latency_semaphore = CreateSemaphoreW(NULL, swapchain->frame_latency ? swapchain->frame_latency : 1,
+                DXGI_MAX_SWAP_CHAIN_BUFFERS, NULL);
+    wined3d_mutex_unlock();
+    if (!DuplicateHandle(GetCurrentProcess(), swapchain->frame_latency_semaphore, GetCurrentProcess(),
+            &dup, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return NULL;
+    return dup;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMatrixTransform(IDXGISwapChain4 *iface,
