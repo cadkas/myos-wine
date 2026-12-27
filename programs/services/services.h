@@ -64,6 +64,7 @@ struct service_entry
     BOOL marked_for_delete;
     BOOL is_wow64;
     BOOL delayed_autostart;
+    WCHAR *session_user;               /* MyOS (0184): the user this service was told of, NULL = none */
     struct list handles;
 };
 
@@ -94,6 +95,7 @@ void service_lock(struct service_entry *service);
 void service_unlock(struct service_entry *service);
 DWORD service_start(struct service_entry *service, DWORD service_argc, LPCWSTR *service_argv);
 void notify_service_state(struct service_entry *service);
+void session_changes_wanted(void);
 
 /* Process functions */
 

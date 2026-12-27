@@ -29,6 +29,7 @@
 #include <rpc.h>
 #include <userenv.h>
 #include <setupapi.h>
+#include <sddl.h>
 
 #include "wine/debug.h"
 #include "svcctl.h"
@@ -129,6 +130,7 @@ void free_service_entry(struct service_entry *entry)
     free(entry->config.lpServiceStartName);
     free(entry->config.lpDisplayName);
     free(entry->description);
+    free(entry->session_user);
     free(entry->dependOnServices);
     free(entry->dependOnGroups);
     if (entry->process) release_process(entry->process);
@@ -1158,6 +1160,96 @@ static DWORD process_send_start_message(struct process_entry *process, BOOL shar
 
     free(str);
     return result;
+}
+
+/* MyOS (wine/patches/0184): who is signed in at the machine, for services that accept SERVICE_CONTROL_SESSIONCHANGE.  On Windows a service that starts
+ * with the computer hears WTS_SESSION_LOGON when somebody signs in; here most services start after that, so each one is told as soon as it runs.  The
+ * account is looked at every 3 seconds, and only while there is a service that wants to know. */
+#define SESSION_LOGON  5
+#define SESSION_LOGOFF 6
+
+static WCHAR *signed_in_user(void)
+{
+    static LONG (WINAPI *session_token)(ULONG, HANDLE *);
+    char buffer[256];
+    TOKEN_USER *user = (TOKEN_USER *)buffer;
+    WCHAR *sid = NULL, *ret = NULL;
+    HANDLE token;
+    DWORD len;
+
+    if (!session_token) session_token = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "__myos_session_user_token");
+    if (!session_token || session_token(1, &token)) return NULL;
+    if (GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &len) && ConvertSidToStringSidW(user->User.Sid, &sid))
+    {
+        ret = wcsdup(sid);
+        LocalFree(sid);
+    }
+    CloseHandle(token);
+    return ret;
+}
+
+static BOOL tell_session_change(struct process_entry *process, struct service_entry *service, DWORD event)
+{
+    DWORD data[3] = { event, 2 * sizeof(DWORD) /* WTSSESSION_NOTIFICATION */, 1 }, result = 0;
+    BOOL ret;
+
+    if (WaitForSingleObject(process->control_mutex, 0)) return FALSE;       /* busy: the next round */
+    ret = process_send_control(process, FALSE, service->name, SERVICE_CONTROL_SESSIONCHANGE, (const BYTE *)data, sizeof(data), &result);
+    ReleaseMutex(process->control_mutex);
+    WINE_TRACE("%s event %lu: %d, %lu\n", wine_dbgstr_w(service->name), event, ret, result);
+    return ret;
+}
+
+static void CALLBACK session_callback(TP_CALLBACK_INSTANCE *instance, void *context, TP_TIMER *timer)
+{
+    struct service_entry *service, *todo[64];
+    struct process_entry *process;
+    unsigned int i, count = 0;
+    WCHAR *user = signed_in_user();
+
+    scmdatabase_lock(active_database);
+    LIST_FOR_EACH_ENTRY(service, &active_database->services, struct service_entry, entry)
+    {
+        if (!service->process || service->shared_process || service->status.dwCurrentState != SERVICE_RUNNING ||
+            !(service->status.dwControlsAccepted & SERVICE_ACCEPT_SESSIONCHANGE)) continue;
+        if (!user == !service->session_user && (!user || !wcscmp(user, service->session_user))) continue;
+        if (count < ARRAY_SIZE(todo)) todo[count++] = grab_service(service);
+    }
+    scmdatabase_unlock(active_database);
+
+    for (i = 0; i < count; i++)
+    {
+        service_lock(todo[i]);
+        process = todo[i]->process ? grab_process(todo[i]->process) : NULL;
+        service_unlock(todo[i]);
+        if (process)
+        {
+            BOOL done = TRUE;
+            if (todo[i]->session_user) done = tell_session_change(process, todo[i], SESSION_LOGOFF);
+            if (done && user) done = tell_session_change(process, todo[i], SESSION_LOGON);
+            if (done)
+            {
+                service_lock(todo[i]);
+                free(todo[i]->session_user);
+                todo[i]->session_user = user ? wcsdup(user) : NULL;
+                service_unlock(todo[i]);
+            }
+            release_process(process);
+        }
+        release_service(todo[i]);
+    }
+    free(user);
+}
+
+void session_changes_wanted(void)
+{
+    static LONG once;
+    LARGE_INTEGER now = {{0}};
+    TP_TIMER *timer;
+
+    if (InterlockedExchange(&once, 1)) return;
+    if (!(timer = CreateThreadpoolTimer(session_callback, NULL, NULL))) return;
+    SetThreadpoolTimer(timer, (FILETIME *)&now, 3000, 500);
 }
 
 DWORD service_start(struct service_entry *service, DWORD service_argc, LPCWSTR *service_argv)

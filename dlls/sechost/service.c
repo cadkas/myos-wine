@@ -1660,6 +1660,13 @@ static DWORD service_handle_control( struct service_data *service, DWORD control
 
     if (control == SERVICE_CONTROL_START)
         ret = service_handle_start( service, data, data_size );
+    /* MyOS (0184): { event type, WTSSESSION_NOTIFICATION } */
+    else if (service->handler && control == SERVICE_CONTROL_SESSIONCHANGE && data_size >= 3 * sizeof(DWORD))
+    {
+        DWORD event[3];
+        memcpy( event, data, sizeof(event) );
+        ret = service->handler( control, event[0], event + 1, service->context );
+    }
     else if (service->handler)
         ret = service->handler( control, 0, (void *)data, service->context );
     return ret;

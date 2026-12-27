@@ -947,9 +947,16 @@ DWORD __cdecl svcctl_SetServiceStatus(SC_RPC_HANDLE handle, SERVICE_STATUS *stat
         release_process(process);
     }
 
+    if (status->dwCurrentState == SERVICE_STOPPED)      /* MyOS (0184): the next run of it knows of nobody */
+    {
+        free(service->service_entry->session_user);
+        service->service_entry->session_user = NULL;
+    }
     notify_service_state(service->service_entry);
     service_unlock(service->service_entry);
 
+    if (status->dwCurrentState == SERVICE_RUNNING && (status->dwControlsAccepted & SERVICE_ACCEPT_SESSIONCHANGE))
+        session_changes_wanted();
     return ERROR_SUCCESS;
 }
 
