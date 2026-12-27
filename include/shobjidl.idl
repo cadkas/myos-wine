@@ -2890,6 +2890,43 @@ interface IFileDialogEvents : IUnknown
 }
 
 /*****************************************************************************
+ * IHandlerInfo, IHandlerActivationHost (MyOS)
+ *
+ * A program that opens documents through the shell offers IHandlerActivationHost
+ * to be asked before a handler is created or started.  Programs marshal it
+ * between their threads, so it needs a proxy (Outlook: opening an attachment
+ * failed with "Failed to create ifstub").
+ */
+[
+ object,
+ uuid(997706ef-f880-453b-8118-39e1a2d2655a),
+ pointer_default(unique)
+]
+interface IHandlerInfo : IUnknown
+{
+    HRESULT GetApplicationDisplayName([out, string] LPWSTR *value);
+    HRESULT GetApplicationPublisher([out, string] LPWSTR *value);
+    HRESULT GetApplicationIconReference([out, string] LPWSTR *value);
+}
+
+[
+ object,
+ uuid(35094a87-8bb1-4237-96c6-c417eebdb078),
+ pointer_default(unique)
+]
+interface IHandlerActivationHost : IUnknown
+{
+    HRESULT BeforeCoCreateInstance(
+        [in] REFCLSID clsidHandler,
+        [in, unique] IShellItemArray *itemsBeingActivated,
+        [in, unique] IHandlerInfo *handlerInfo);
+    HRESULT BeforeCreateProcess(
+        [in, string] LPCWSTR applicationPath,
+        [in, string] LPCWSTR commandLine,
+        [in, unique] IHandlerInfo *handlerInfo);
+}
+
+/*****************************************************************************
  * IModalWindow interface
  */
 [
