@@ -1891,3 +1891,304 @@ BOOL WINAPI DECLSPEC_HOTPATCH CompareObjectHandles( HANDLE first, HANDLE second 
 {
     return set_ntstatus( NtCompareObjects( first, second ));
 }
+
+
+/***********************************************************************
+ * Process snapshots (MyOS: wine/patches/0014-kernelbase-process-snapshot.patch)
+ *
+ * A minimal PSS API.  A snapshot keeps what NtQueryInformationProcess and friends report about the
+ * process at capture time; it captures no handles, threads, VA space or auxiliary pages, so every
+ * walk is empty (ERROR_NO_MORE_ITEMS) and the queries report zero items.  Upstream exports nothing
+ * here: the loader bound callers to an import stub, and VS Code's Copilot runtime called
+ * PssWalkSnapshot in a loop waiting for ERROR_NO_MORE_ITEMS (2026-11-25).
+ */
+
+typedef struct
+{
+    void *Context;
+    void *(WINAPI *AllocRoutine)( void *context, DWORD size );
+    void  (WINAPI *FreeRoutine)( void *context, void *address );
+} PSS_ALLOCATOR_MYOS;
+
+typedef struct
+{
+    DWORD     ExitStatus;
+    void     *PebBaseAddress;
+    ULONG_PTR AffinityMask;
+    LONG      BasePriority;
+    DWORD     ProcessId;
+    DWORD     ParentProcessId;
+    DWORD     Flags;
+    FILETIME  CreateTime;
+    FILETIME  ExitTime;
+    FILETIME  KernelTime;
+    FILETIME  UserTime;
+    DWORD     PriorityClass;
+    ULONG_PTR PeakVirtualSize;
+    ULONG_PTR VirtualSize;
+    DWORD     PageFaultCount;
+    ULONG_PTR PeakWorkingSetSize;
+    ULONG_PTR WorkingSetSize;
+    ULONG_PTR QuotaPeakPagedPoolUsage;
+    ULONG_PTR QuotaPagedPoolUsage;
+    ULONG_PTR QuotaPeakNonPagedPoolUsage;
+    ULONG_PTR QuotaNonPagedPoolUsage;
+    ULONG_PTR PagefileUsage;
+    ULONG_PTR PeakPagefileUsage;
+    ULONG_PTR PrivateUsage;
+    DWORD     ExecuteFlags;
+    WCHAR     ImageFileName[MAX_PATH];
+} PSS_PROCESS_INFORMATION_MYOS;
+
+enum
+{
+    PSS_QUERY_PROCESS_INFORMATION_MYOS = 0,
+    PSS_QUERY_VA_CLONE_INFORMATION_MYOS = 1,
+    PSS_QUERY_AUXILIARY_PAGES_INFORMATION_MYOS = 2,
+    PSS_QUERY_VA_SPACE_INFORMATION_MYOS = 3,
+    PSS_QUERY_HANDLE_INFORMATION_MYOS = 4,
+    PSS_QUERY_THREAD_INFORMATION_MYOS = 5,
+    PSS_QUERY_HANDLE_TRACE_INFORMATION_MYOS = 6,
+    PSS_QUERY_PERFORMANCE_COUNTERS_MYOS = 7
+};
+
+#define PSS_SNAPSHOT_MAGIC 0x53535350   /* "PSSS" */
+#define PSS_MARKER_MAGIC   0x4b4d5350   /* "PSMK" */
+#define PSS_DUPLICATE_CLOSE_SOURCE_MYOS 1
+
+struct pss_snapshot
+{
+    DWORD magic;
+    DWORD capture_flags;
+    DWORD context_flags;
+    PSS_PROCESS_INFORMATION_MYOS info;
+};
+
+struct pss_marker
+{
+    DWORD magic;
+    ULONG_PTR position;
+    BOOL custom;
+    PSS_ALLOCATOR_MYOS allocator;
+};
+
+static struct pss_snapshot *pss_snapshot_from( void *handle )
+{
+    struct pss_snapshot *s = handle;
+    return (s && s->magic == PSS_SNAPSHOT_MAGIC) ? s : NULL;
+}
+
+static struct pss_marker *pss_marker_from( void *handle )
+{
+    struct pss_marker *m = handle;
+    return (m && m->magic == PSS_MARKER_MAGIC) ? m : NULL;
+}
+
+static BOOL pss_is_current_process( HANDLE process )
+{
+    return process == GetCurrentProcess() || GetProcessId( process ) == GetCurrentProcessId();
+}
+
+/***********************************************************************
+ *           PssCaptureSnapshot   (kernelbase.@)
+ */
+DWORD WINAPI PssCaptureSnapshot( HANDLE process, DWORD flags, DWORD context_flags, void **snapshot )
+{
+    PROCESS_BASIC_INFORMATION pbi;
+    VM_COUNTERS_EX vm;
+    struct pss_snapshot *s;
+    DWORD len = MAX_PATH;
+
+    TRACE( "%p %#lx %#lx %p\n", process, flags, context_flags, snapshot );
+    if (!snapshot) return ERROR_INVALID_PARAMETER;
+    *snapshot = NULL;
+    if (!GetProcessId( process )) return ERROR_INVALID_HANDLE;
+    if (!(s = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*s) ))) return ERROR_NOT_ENOUGH_MEMORY;
+    s->magic = PSS_SNAPSHOT_MAGIC;
+    s->capture_flags = flags;
+    s->context_flags = context_flags;
+    s->info.ProcessId = GetProcessId( process );
+    if (!NtQueryInformationProcess( process, ProcessBasicInformation, &pbi, sizeof(pbi), NULL ))
+    {
+        s->info.ExitStatus = pbi.ExitStatus;
+        s->info.PebBaseAddress = pbi.PebBaseAddress;
+        s->info.AffinityMask = pbi.AffinityMask;
+        s->info.BasePriority = pbi.BasePriority;
+        s->info.ParentProcessId = (DWORD)pbi.InheritedFromUniqueProcessId;
+    }
+    else if (!GetExitCodeProcess( process, &s->info.ExitStatus )) s->info.ExitStatus = STILL_ACTIVE;
+    GetProcessTimes( process, &s->info.CreateTime, &s->info.ExitTime, &s->info.KernelTime, &s->info.UserTime );
+    s->info.PriorityClass = GetPriorityClass( process );
+    if (!NtQueryInformationProcess( process, ProcessVmCounters, &vm, sizeof(vm), NULL ))
+    {
+        s->info.PeakVirtualSize = vm.PeakVirtualSize;
+        s->info.VirtualSize = vm.VirtualSize;
+        s->info.PageFaultCount = vm.PageFaultCount;
+        s->info.PeakWorkingSetSize = vm.PeakWorkingSetSize;
+        s->info.WorkingSetSize = vm.WorkingSetSize;
+        s->info.QuotaPeakPagedPoolUsage = vm.QuotaPeakPagedPoolUsage;
+        s->info.QuotaPagedPoolUsage = vm.QuotaPagedPoolUsage;
+        s->info.QuotaPeakNonPagedPoolUsage = vm.QuotaPeakNonPagedPoolUsage;
+        s->info.QuotaNonPagedPoolUsage = vm.QuotaNonPagedPoolUsage;
+        s->info.PagefileUsage = vm.PagefileUsage;
+        s->info.PeakPagefileUsage = vm.PeakPagefileUsage;
+        s->info.PrivateUsage = vm.PrivateUsage;
+    }
+    if (!QueryFullProcessImageNameW( process, 0, s->info.ImageFileName, &len )) s->info.ImageFileName[0] = 0;
+    *snapshot = s;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           PssFreeSnapshot   (kernelbase.@)
+ */
+DWORD WINAPI PssFreeSnapshot( HANDLE process, void *snapshot )
+{
+    struct pss_snapshot *s = pss_snapshot_from( snapshot );
+
+    TRACE( "%p %p\n", process, snapshot );
+    if (!pss_is_current_process( process )) return ERROR_NOT_SUPPORTED;   /* lives in another process */
+    if (!s) return ERROR_INVALID_HANDLE;
+    s->magic = 0;
+    HeapFree( GetProcessHeap(), 0, s );
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           PssDuplicateSnapshot   (kernelbase.@)
+ */
+DWORD WINAPI PssDuplicateSnapshot( HANDLE source_process, void *snapshot, HANDLE target_process,
+                                   void **target_snapshot, DWORD flags )
+{
+    struct pss_snapshot *s = pss_snapshot_from( snapshot ), *copy;
+
+    TRACE( "%p %p %p %p %#lx\n", source_process, snapshot, target_process, target_snapshot, flags );
+    if (!target_snapshot) return ERROR_INVALID_PARAMETER;
+    if (!pss_is_current_process( source_process ) || !pss_is_current_process( target_process ))
+        return ERROR_NOT_SUPPORTED;
+    if (!s) return ERROR_INVALID_HANDLE;
+    if (!(copy = HeapAlloc( GetProcessHeap(), 0, sizeof(*copy) ))) return ERROR_NOT_ENOUGH_MEMORY;
+    *copy = *s;
+    *target_snapshot = copy;
+    if (flags & PSS_DUPLICATE_CLOSE_SOURCE_MYOS)
+    {
+        s->magic = 0;
+        HeapFree( GetProcessHeap(), 0, s );
+    }
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           PssQuerySnapshot   (kernelbase.@)
+ */
+DWORD WINAPI PssQuerySnapshot( void *snapshot, DWORD info_class, void *buffer, DWORD len )
+{
+    struct pss_snapshot *s = pss_snapshot_from( snapshot );
+    DWORD need;
+
+    TRACE( "%p %lu %p %lu\n", snapshot, info_class, buffer, len );
+    if (!s) return ERROR_INVALID_HANDLE;
+    if (!buffer) return ERROR_INVALID_PARAMETER;
+    switch (info_class)
+    {
+    case PSS_QUERY_PROCESS_INFORMATION_MYOS:          need = sizeof(s->info); break;
+    case PSS_QUERY_VA_CLONE_INFORMATION_MYOS:         need = sizeof(HANDLE); break;
+    case PSS_QUERY_AUXILIARY_PAGES_INFORMATION_MYOS:  need = sizeof(DWORD); break;
+    case PSS_QUERY_VA_SPACE_INFORMATION_MYOS:         need = sizeof(DWORD); break;
+    case PSS_QUERY_HANDLE_INFORMATION_MYOS:           need = sizeof(DWORD); break;
+    case PSS_QUERY_THREAD_INFORMATION_MYOS:           need = 2 * sizeof(DWORD); break;
+    case PSS_QUERY_HANDLE_TRACE_INFORMATION_MYOS:     need = sizeof(struct { HANDLE section; DWORD size; }); break;
+    case PSS_QUERY_PERFORMANCE_COUNTERS_MYOS:         need = 12 * sizeof(UINT64); break;
+    default: return ERROR_INVALID_PARAMETER;
+    }
+    if (len < need) return ERROR_BAD_LENGTH;
+    memset( buffer, 0, need );          /* nothing captured: VA clone, pages, handles, threads, traces */
+    if (info_class == PSS_QUERY_PROCESS_INFORMATION_MYOS) memcpy( buffer, &s->info, sizeof(s->info) );
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           PssWalkMarkerCreate   (kernelbase.@)
+ */
+DWORD WINAPI PssWalkMarkerCreate( const PSS_ALLOCATOR_MYOS *allocator, void **marker )
+{
+    struct pss_marker *m;
+
+    TRACE( "%p %p\n", allocator, marker );
+    if (!marker) return ERROR_INVALID_PARAMETER;
+    *marker = NULL;
+    if (allocator && allocator->AllocRoutine) m = allocator->AllocRoutine( allocator->Context, sizeof(*m) );
+    else m = HeapAlloc( GetProcessHeap(), 0, sizeof(*m) );
+    if (!m) return ERROR_NOT_ENOUGH_MEMORY;
+    m->magic = PSS_MARKER_MAGIC;
+    m->position = 0;
+    m->custom = allocator && allocator->AllocRoutine;
+    if (m->custom) m->allocator = *allocator;
+    *marker = m;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           PssWalkMarkerFree   (kernelbase.@)
+ */
+DWORD WINAPI PssWalkMarkerFree( void *marker )
+{
+    struct pss_marker *m = pss_marker_from( marker );
+
+    TRACE( "%p\n", marker );
+    if (!m) return ERROR_INVALID_HANDLE;
+    m->magic = 0;
+    if (!m->custom) HeapFree( GetProcessHeap(), 0, m );
+    else if (m->allocator.FreeRoutine) m->allocator.FreeRoutine( m->allocator.Context, m );
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           PssWalkMarkerGetPosition   (kernelbase.@)
+ */
+DWORD WINAPI PssWalkMarkerGetPosition( void *marker, ULONG_PTR *position )
+{
+    struct pss_marker *m = pss_marker_from( marker );
+
+    if (!m) return ERROR_INVALID_HANDLE;
+    if (!position) return ERROR_INVALID_PARAMETER;
+    *position = m->position;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           PssWalkMarkerSetPosition   (kernelbase.@)
+ */
+DWORD WINAPI PssWalkMarkerSetPosition( void *marker, ULONG_PTR position )
+{
+    struct pss_marker *m = pss_marker_from( marker );
+
+    if (!m) return ERROR_INVALID_HANDLE;
+    m->position = position;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           PssWalkMarkerSeekToBeginning   (kernelbase.@)
+ */
+DWORD WINAPI PssWalkMarkerSeekToBeginning( void *marker )
+{
+    struct pss_marker *m = pss_marker_from( marker );
+
+    if (!m) return ERROR_INVALID_HANDLE;
+    m->position = 0;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           PssWalkSnapshot   (kernelbase.@)
+ *
+ * Nothing is captured, so every walk (handles, threads, VA space, auxiliary pages) is over at once.
+ */
+DWORD WINAPI PssWalkSnapshot( void *snapshot, DWORD info_class, void *marker, void *buffer, DWORD len )
+{
+    TRACE( "%p %lu %p %p %lu\n", snapshot, info_class, marker, buffer, len );
+    if (!pss_snapshot_from( snapshot ) || !pss_marker_from( marker )) return ERROR_INVALID_HANDLE;
+    if (info_class > 3) return ERROR_INVALID_PARAMETER;
+    return ERROR_NO_MORE_ITEMS;
+}
