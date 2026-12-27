@@ -250,6 +250,56 @@ UINT WINAPI _lwrite( HFILE hFile, LPCSTR buffer, UINT count )
 
 
 /**************************************************************************
+ *           SetFileShortNameW   (KERNEL32.@)
+ *
+ * MyOS: the export was missing (a program that imports it ran into the loader's "unimplemented
+ * function" exception - Outlook's mso.dll).  The request goes to the file system as on Windows
+ * (FileShortNameInformation); a volume without 8.3 names answers
+ * ERROR_SHORT_NAMES_NOT_ENABLED_ON_VOLUME.
+ */
+BOOL WINAPI SetFileShortNameW( HANDLE file, LPCWSTR name )
+{
+    FILE_NAME_INFORMATION *info;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+    ULONG len;
+
+    if (!name)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    len = lstrlenW( name ) * sizeof(WCHAR);
+    if (!(info = HeapAlloc( GetProcessHeap(), 0, sizeof(*info) + len )))
+    {
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
+    }
+    info->FileNameLength = len;
+    memcpy( info->FileName, name, len );
+    status = NtSetInformationFile( file, &io, info, sizeof(*info) + len, FileShortNameInformation );
+    HeapFree( GetProcessHeap(), 0, info );
+    return set_ntstatus( status );
+}
+
+
+/**************************************************************************
+ *           SetFileShortNameA   (KERNEL32.@)
+ */
+BOOL WINAPI SetFileShortNameA( HANDLE file, LPCSTR name )
+{
+    WCHAR nameW[MAX_PATH];
+
+    if (!name || !MultiByteToWideChar( CP_ACP, 0, name, -1, nameW, MAX_PATH ))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    return SetFileShortNameW( file, nameW );
+}
+
+
+/**************************************************************************
  *           SetFileCompletionNotificationModes   (KERNEL32.@)
  */
 BOOL WINAPI SetFileCompletionNotificationModes( HANDLE file, UCHAR flags )
