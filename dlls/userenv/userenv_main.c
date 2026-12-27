@@ -26,6 +26,7 @@
 #include "winreg.h"
 #include "winternl.h"
 #include "winnls.h"
+#include "bcrypt.h"
 #include "sddl.h"
 #include "objbase.h"
 #include "userenv.h"
@@ -685,6 +686,30 @@ BOOL WINAPI USERENV_138( int csidl, LPCSTR lnk_dir, LPCSTR lnk_filename,
             debugstr_a(comment), debugstr_a(loc_filename_resfile), loc_filename_resid );
 
     return FALSE;
+}
+
+HRESULT WINAPI DeriveAppContainerSidFromAppContainerName( const WCHAR *name, PSID *sid )
+{
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_APP_PACKAGE_AUTHORITY;
+    WCHAR lowercase[64];
+    DWORD hash[8];
+    size_t i, len;
+    NTSTATUS status;
+
+    if (!name || !sid) return E_INVALIDARG;
+    len = wcsnlen( name, ARRAY_SIZE(lowercase) + 1 );
+    if (!len || len > ARRAY_SIZE(lowercase)) return E_INVALIDARG;
+    for (i = 0; i < len; ++i) lowercase[i] = RtlDowncaseUnicodeChar( name[i] );
+
+    /* Package SIDs contain seven DWORDs from the SHA-256 of the lower-case
+     * UTF-16 name, excluding the terminating NUL. No profile is created. */
+    status = BCryptHash( BCRYPT_SHA256_ALG_HANDLE, NULL, 0, (UCHAR *)lowercase,
+                         len * sizeof(WCHAR), (UCHAR *)hash, sizeof(hash) );
+    if (status) return HRESULT_FROM_NT(status);
+    if (!AllocateAndInitializeSid( &authority, 8, SECURITY_APP_PACKAGE_BASE_RID, hash[0],
+                                   hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], sid ))
+        return HRESULT_FROM_WIN32( GetLastError() );
+    return S_OK;
 }
 
 HRESULT WINAPI CreateAppContainerProfile(PCWSTR container_name, PCWSTR display_name, PCWSTR description,

@@ -457,10 +457,56 @@ static void test_get_user_profile_dir(void)
     CloseHandle( token );
 }
 
+static void test_appcontainer_sid(void)
+{
+    static const DWORD package[] = {2, 1382018261u, 2764652560u, 4234803068u,
+                                    2670712436u, 740337016u, 1208340498u, 1625723745u};
+    HRESULT (WINAPI *derive)(const WCHAR *, PSID *);
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_APP_PACKAGE_AUTHORITY;
+    const WCHAR *names[] = {L"MyOS.Chrome", L"myos.chrome"};
+    WCHAR long_name[66];
+    unsigned int i, j;
+    HRESULT hr;
+    PSID sid;
+
+    derive = (void *)GetProcAddress( GetModuleHandleW( L"userenv.dll" ), "DeriveAppContainerSidFromAppContainerName" );
+    if (!derive) { win_skip("package SIDs unavailable\n"); return; }
+    for (i = 0; i < ARRAY_SIZE(names); ++i)
+    {
+        sid = NULL;
+        hr = derive( names[i], &sid );
+        ok( hr == S_OK && sid, "name %u: hr %#lx, sid %p\n", i, hr, sid );
+        if (!sid) continue;
+        ok( IsValidSid(sid) && *GetSidSubAuthorityCount(sid) == ARRAY_SIZE(package),
+            "name %u: invalid package SID\n", i );
+        ok( !memcmp(GetSidIdentifierAuthority(sid), &authority, sizeof(authority)), "wrong authority\n" );
+        if (*GetSidSubAuthorityCount(sid) == ARRAY_SIZE(package))
+            for (j = 0; j < ARRAY_SIZE(package); ++j)
+                ok( *GetSidSubAuthority(sid, j) == package[j], "name %u: subauthority %u differs\n", i, j );
+        FreeSid(sid);
+    }
+
+    for (i = 0; i < 64; ++i) long_name[i] = 'a';
+    long_name[64] = 0;
+    sid = NULL;
+    hr = derive( long_name, &sid );
+    ok( hr == S_OK && sid, "64 characters: hr %#lx, sid %p\n", hr, sid );
+    if (sid) FreeSid(sid);
+    long_name[64] = 'a';
+    long_name[65] = 0;
+    sid = (PSID)(ULONG_PTR)0xdeadbeef;
+    hr = derive( long_name, &sid );
+    ok( hr == E_INVALIDARG && sid == (PSID)(ULONG_PTR)0xdeadbeef, "65 characters: hr %#lx, sid %p\n", hr, sid );
+    ok( derive(NULL, &sid) == E_INVALIDARG, "accepted a null name\n" );
+    ok( derive(L"", &sid) == E_INVALIDARG, "accepted an empty name\n" );
+    ok( derive(names[0], NULL) == E_INVALIDARG, "accepted a null output\n" );
+}
+
 START_TEST(userenv)
 {
     pIsWow64Process = (void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "IsWow64Process");
 
+    test_appcontainer_sid();
     test_create_env();
     test_get_profiles_dir();
     test_get_user_profile_dir();
