@@ -3121,6 +3121,31 @@ PVOID WINAPI  MmMapLockedPagesSpecifyCache(PMDLX MemoryDescriptorList, KPROCESSO
 
     TRACE("(%p, %u, %u, %p, %lu, %u)\n", MemoryDescriptorList, AccessMode, CacheType, BaseAddress, BugCheckOnFailure, Priority);
     if (!mdl) return NULL;
+    /* MyOS (0099): device memory described by page frame numbers (MmAllocateMdlForIoSpace) */
+    if ((mdl->MdlFlags & MDL_IO_SPACE) && !mdl->StartVa && !(mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA))
+    {
+        extern PVOID WINAPI MmMapIoSpace( PHYSICAL_ADDRESS addr, DWORD size, DWORD cache );
+        const ULONG64 *pfn = (const ULONG64 *)(mdl + 1);
+        ULONG pages = (mdl->ByteOffset + mdl->ByteCount + 0xfff) >> 12, i;
+        PHYSICAL_ADDRESS addr;
+        void *va;
+
+        for (i = 1; i < pages; i++)
+            if (pfn[i] != pfn[0] + i)
+            {
+                ERR( "an I/O space MDL of several ranges is not supported (page %lu of %lu)\n", i, pages );
+                return NULL;
+            }
+        addr.QuadPart = pfn[0] << 12;
+        if (!(va = MmMapIoSpace( addr, pages << 12, CacheType )))
+        {
+            ERR( "I/O space MDL: %s + %lu pages could not be mapped\n", wine_dbgstr_longlong(addr.QuadPart), pages );
+            return NULL;
+        }
+        mdl->MappedSystemVa = (char *)va + mdl->ByteOffset;
+        mdl->MdlFlags |= MDL_MAPPED_TO_SYSTEM_VA;
+        return mdl->MappedSystemVa;
+    }
     if (!(mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA) || !mdl->MappedSystemVa)
     {
         mdl->MappedSystemVa = (char *)mdl->StartVa + mdl->ByteOffset;
@@ -3134,7 +3159,16 @@ PVOID WINAPI  MmMapLockedPagesSpecifyCache(PMDLX MemoryDescriptorList, KPROCESSO
  */
 void WINAPI MmUnmapLockedPages( void *base, MDL *mdl )
 {
-    FIXME( "(%p %p_\n", base, mdl );
+    /* MyOS (0099): the mapping of an I/O space MDL goes away; other MDLs name memory that stays */
+    if (mdl && (mdl->MdlFlags & MDL_IO_SPACE) && !mdl->StartVa && (mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA))
+    {
+        extern VOID WINAPI MmUnmapIoSpace( PVOID base, SIZE_T size );
+        MmUnmapIoSpace( (char *)mdl->MappedSystemVa - mdl->ByteOffset, mdl->ByteOffset + mdl->ByteCount );
+        mdl->MappedSystemVa = NULL;
+        mdl->MdlFlags &= ~MDL_MAPPED_TO_SYSTEM_VA;
+        return;
+    }
+    TRACE( "(%p %p)\n", base, mdl );
 }
 
 /***********************************************************************
