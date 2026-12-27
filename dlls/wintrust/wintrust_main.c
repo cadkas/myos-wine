@@ -307,6 +307,12 @@ static LONG WINTRUST_DefaultClose(HWND hwnd, GUID *actionID,
 
     if (provData)
     {
+        /* The state keeps the WINTRUST_DATA pointer of the verify call.  A caller may build the
+         * structure anew for the close call (WTD_STATEACTION_CLOSE with the state handle), and
+         * the old one is gone by then: SoftpubCleanup read dwUnionChoice / pFile out of dead
+         * stack memory and wrote the closed file handle through it (Office's Click-to-Run
+         * client crashed at address 0x13).  Windows uses the structure of the call at hand. */
+        provData->pWintrustData = data;
         if (provData->psPfns->pfnCleanupPolicy)
             err = provData->psPfns->pfnCleanupPolicy(provData);
 
