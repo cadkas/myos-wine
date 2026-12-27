@@ -2339,6 +2339,19 @@ void WINAPI ClosePseudoConsole( HPCON handle )
  */
 HRESULT WINAPI ResizePseudoConsole( HPCON handle, COORD size )
 {
+    struct pseudo_console *pseudo_console = handle;
+    IO_STATUS_BLOCK io;
+
+    TRACE( "%p (%u,%u)\n", handle, size.X, size.Y );
+
+    if (!pseudo_console || !size.X || !size.Y) return E_INVALIDARG;
+    /* MyOS: ntdll keeps the pseudo console itself (no conhost process); a MyOS-private console
+     * ioctl on the reference hands it the new size, which the attached programs then report */
+    if (pseudo_console->reference &&
+        !NtDeviceIoControlFile( pseudo_console->reference, NULL, NULL, NULL, &io,
+                                CTL_CODE( FILE_DEVICE_CONSOLE, 0x7f0, METHOD_BUFFERED, FILE_ANY_ACCESS ),
+                                &size, sizeof(size), NULL, 0 ))
+        return S_OK;
     FIXME( "%p (%u,%u) stub, faking success\n", handle, size.X, size.Y );
     return S_OK;
 }
