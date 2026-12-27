@@ -234,8 +234,10 @@ static NTSTATUS initialize_device( minidriver *minidriver, DEVICE_OBJECT *device
                      &fdo->serial, sizeof(fdo->serial), &io );
     if (io.Status != STATUS_SUCCESS)
     {
-        ERR( "Minidriver failed to get serial number, status %#lx.\n", io.Status );
-        return io.Status;
+        /* MyOS: a minidriver need not have a serial number string (virtio-win's vioinput answers
+         * STATUS_NOT_IMPLEMENTED); Windows starts such a device, with an instance id of its own. */
+        WARN( "Minidriver has no serial number, status %#lx.\n", io.Status );
+        swprintf( fdo->serial, ARRAY_SIZE(fdo->serial), L"%p", device );
     }
 
     if ((status = get_hid_device_desc( minidriver, device, &fdo->device_desc )))
