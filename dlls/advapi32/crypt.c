@@ -217,6 +217,15 @@ static PCRYPTPROV CRYPT_LoadProvider(PCWSTR pImage)
 		FIXME("Failed to load dll %s\n", debugstr_w(pImage));
 		goto error;
 	}
+	{
+		/* MyOS: keep the provider DLL loaded for the life of the process (as Windows does
+		 * with its CSPs).  crypt32's I_CryptGetDefaultCryptProv() acquires and releases a
+		 * context of every provider type per lookup; with a load + unload each time a
+		 * certificate store check mapped rsaenh.dll / dssenh.dll tens of thousands of times. */
+		HMODULE pinned;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+				   (const WCHAR *)provider->hModule, &pinned);
+	}
 	provider->dwMagic = MAGIC_CRYPTPROV;
 	provider->refcount = 1;
 
