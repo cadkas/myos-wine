@@ -1,3 +1,30 @@
+# Wine 11.6 as it is used in MyOS
+
+[MyOS](https://github.com/cadkas/myos-updates) runs programs made for Windows with the help of [Wine](https://www.winehq.org). This repository holds the source
+code of these parts:
+
+- the first commit is Wine 11.6 exactly as the Wine project published it (`git rev-parse HEAD^{tree}` of the tag `wine-11.6` gives the same number),
+- each commit after it is one change made for MyOS, with what it does and why. `git log -p -- dlls/NAME` shows what is different in a library,
+- `other/` holds the unchanged source of a font in MyOS whose licence (GNU GPL 2 with an exception for documents) asks for it.
+
+The libraries `ntdll.dll` and `win32u.dll` of MyOS, with two small drivers beside them, are a larger rework of the files in `dlls/ntdll` and `dlls/win32u`.
+Their source is being prepared for this repository; until it is here, please ask for it: https://www.cadkas.com.
+
+Everything here is free software under the GNU Lesser General Public License, version 2.1 or later: see [LICENSE](LICENSE) and [COPYING.LIB](COPYING.LIB). Our
+thanks go to everybody who made Wine. MyOS itself is another program and not part of this repository; names like `build/...` or `kernel/...` in the commits mean
+files of MyOS. Please send faults you find in MyOS to us and not to the Wine project.
+
+**Building a library and trying it in MyOS** (Linux with gcc, flex, bison, make and the MinGW compilers for x86_64 and i686):
+
+    ./configure --enable-archs=i386,x86_64 --without-x --without-freetype
+    make dlls/msi/x86_64-windows/msi.dll dlls/msi/i386-windows/msi.dll
+
+The 64-bit file belongs into `C:\WINDOWS\SYSTEM32` of MyOS, the 32-bit one into `C:\WINDOWS\SYSWOW64`; restart MyOS afterwards.
+
+Changes for MyOS: Copyright (c) 2026-2027 by Christian Kassler, CAD-KAS Kassler Computersoftware GbR, https://www.cadkas.com
+
+---
+
 ## INTRODUCTION
 
 Wine is a program which allows running Microsoft Windows programs
