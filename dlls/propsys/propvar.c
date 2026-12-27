@@ -1052,6 +1052,18 @@ static BOOL isemptyornull(const PROPVARIANT *propvar)
     return FALSE;
 }
 
+/* MyOS (0158): a VARIANT has its type and its value where a PROPVARIANT has them */
+INT WINAPI VariantCompare(REFVARIANT var1, REFVARIANT var2)
+{
+    TRACE("%p,%p\n", var1, var2);
+    if (V_VT(var1) == VT_BSTR && V_VT(var2) == VT_BSTR)
+    {
+        INT cmp = lstrcmpW(V_BSTR(var1) ? V_BSTR(var1) : L"", V_BSTR(var2) ? V_BSTR(var2) : L"");
+        return cmp < 0 ? -1 : cmp > 0;
+    }
+    return PropVariantCompareEx((REFPROPVARIANT)var1, (REFPROPVARIANT)var2, PVCU_DEFAULT, PVCF_DEFAULT);
+}
+
 INT WINAPI PropVariantCompareEx(REFPROPVARIANT propvar1, REFPROPVARIANT propvar2,
     PROPVAR_COMPARE_UNIT unit, PROPVAR_COMPARE_FLAGS flags)
 {
