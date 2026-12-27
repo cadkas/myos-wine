@@ -205,10 +205,8 @@ ATOM WINAPI AddAtomW( LPCWSTR str )
  */
 ATOM WINAPI GlobalDeleteAtom( ATOM atom /* [in] Atom to delete */ )
 {
-    if (atom >= MAXINTATOM)
-    {
-        if (!set_ntstatus( NtDeleteAtom( atom ))) return atom;
-    }
+    /* Windows returns 0 in every case; only the last error tells that there was no such atom */
+    if (atom >= MAXINTATOM) set_ntstatus( NtDeleteAtom( atom ));
     return 0;
 }
 
