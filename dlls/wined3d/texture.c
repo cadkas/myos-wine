@@ -1245,6 +1245,13 @@ static HRESULT texture_resource_sub_resource_map(struct wined3d_resource *resour
 
     context_release(context);
 
+    /* MyOS (0234): the display driver had no memory for it */
+    if (!base_memory)
+    {
+        ERR("Failed to map sub-resource %u.\n", sub_resource_idx);
+        return E_OUTOFMEMORY;
+    }
+
     *map_ptr = resource_offset_map_pointer(resource, sub_resource_idx, base_memory, box);
 
     if (texture->swapchain && texture->swapchain->front_buffer == texture)

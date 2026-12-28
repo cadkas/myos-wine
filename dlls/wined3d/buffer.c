@@ -671,6 +671,13 @@ static HRESULT buffer_resource_sub_resource_map(struct wined3d_resource *resourc
     }
 
     base = buffer->map_ptr ? buffer->map_ptr : resource->heap_memory;
+    /* MyOS (0234): the display driver had no memory for it */
+    if (!base)
+    {
+        ERR("Failed to map the buffer.\n");
+        --resource->map_count;
+        return E_OUTOFMEMORY;
+    }
     *map_ptr = base + offset;
 
     TRACE("Returning memory at %p (base %p, offset %u).\n", *map_ptr, base, offset);
