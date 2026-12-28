@@ -452,6 +452,7 @@ struct property_value
     unsigned int value_size;
     void *value;
     LONG ref;
+    IUnknown *marshal;      /* MyOS (0232) */
 };
 
 static inline struct property_value *impl_from_IPropertyValue(IPropertyValue *iface)
@@ -464,6 +465,85 @@ static inline struct property_value *impl_from_IInspectable(IInspectable *iface)
     return CONTAINING_RECORD(iface, struct property_value, IPropertyValue_iface);
 }
 
+/* MyOS (0232): a number is given as any other kind of number that holds it exactly, else DISP_E_OVERFLOW */
+static BOOL property_value_is_number(PropertyType type) { return type >= PropertyType_UInt8 && type <= PropertyType_Double; }
+
+static unsigned int property_value_size(PropertyType type)
+{
+    switch (type)
+    {
+    case PropertyType_UInt8: case PropertyType_Boolean: return 1;
+    case PropertyType_Int16: case PropertyType_UInt16: case PropertyType_Char16: return 2;
+    case PropertyType_Int32: case PropertyType_UInt32: case PropertyType_Single: return 4;
+    case PropertyType_String: case PropertyType_Inspectable: return sizeof(void *);
+    case PropertyType_Guid: case PropertyType_Rect: return 16;
+    default: return 8;
+    }
+}
+
+static HRESULT property_value_convert(PropertyType from, const void *in, PropertyType to, void *out)
+{
+    BOOL whole = TRUE, minus = FALSE;
+    UINT64 n = 0, max;
+    INT64 v = 0;
+    double d = 0;
+
+    switch (from)
+    {
+    case PropertyType_UInt8: n = *(const BYTE *)in; break;
+    case PropertyType_UInt16: n = *(const UINT16 *)in; break;
+    case PropertyType_UInt32: n = *(const UINT32 *)in; break;
+    case PropertyType_UInt64: n = *(const UINT64 *)in; break;
+    case PropertyType_Int16: v = *(const INT16 *)in; break;
+    case PropertyType_Int32: v = *(const INT32 *)in; break;
+    case PropertyType_Int64: v = *(const INT64 *)in; break;
+    case PropertyType_Single: d = *(const float *)in; whole = FALSE; break;
+    default: d = *(const double *)in; whole = FALSE; break;
+    }
+    if (v) { minus = v < 0; n = minus ? 0 - (UINT64)v : (UINT64)v; }
+
+    if (to == PropertyType_Single || to == PropertyType_Double)
+    {
+        if (whole)
+        {
+            d = (double)n;
+            if (d >= 18446744073709551616.0 || (UINT64)d != n) return DISP_E_OVERFLOW;
+            if (minus) d = -d;
+        }
+        if (to == PropertyType_Double) *(double *)out = d;
+        else
+        {
+            float f = (float)d;
+            if (d == d && (double)f != d) return DISP_E_OVERFLOW;
+            *(float *)out = f;
+        }
+        return S_OK;
+    }
+
+    if (!whole)
+    {
+        minus = d < 0;
+        if (minus) d = -d;
+        if (!(d < 18446744073709551616.0)) return DISP_E_OVERFLOW;
+        n = (UINT64)d;
+        if ((double)n != d) return DISP_E_OVERFLOW;
+        if (!n) minus = FALSE;
+    }
+    max = ~(UINT64)0 >> (64 - 8 * property_value_size(to));
+    if (to == PropertyType_Int16 || to == PropertyType_Int32 || to == PropertyType_Int64) max = (max >> 1) + minus;
+    else if (minus) return DISP_E_OVERFLOW;
+    if (n > max) return DISP_E_OVERFLOW;
+    if (minus) n = 0 - n;
+    switch (property_value_size(to))
+    {
+    case 1: *(BYTE *)out = n; break;
+    case 2: *(UINT16 *)out = n; break;
+    case 4: *(UINT32 *)out = n; break;
+    default: *(UINT64 *)out = n; break;
+    }
+    return S_OK;
+}
+
 #define property_value_get_primitive(type) _property_value_get_primitive(iface, type, value, sizeof(*value))
 static HRESULT _property_value_get_primitive(IPropertyValue *iface, PropertyType type, void *value, size_t size)
 {
@@ -473,7 +553,11 @@ static HRESULT _property_value_get_primitive(IPropertyValue *iface, PropertyType
         return E_POINTER;
 
     if (impl->type != type)
+    {
+        /* MyOS (0232) */
+        if (property_value_is_number(impl->type) && property_value_is_number(type)) return property_value_convert(impl->type, impl->value, type, value);
         return TYPE_E_TYPEMISMATCH;
+    }
 
     memcpy(value, impl->value, size);
     return S_OK;
@@ -487,13 +571,120 @@ static HRESULT _property_value_get_primitive_array(IPropertyValue *iface, Proper
     if (!value_size || !value)
         return E_POINTER;
 
-    if (impl->type != type)
-        return TYPE_E_TYPEMISMATCH;
+    /* MyOS (0232): the caller frees it (it had been given our own copy) */
+    {
+        unsigned int from = property_value_size(impl->type - 1024), to = property_value_size(type - 1024), i;
+        BYTE *copy;
+        HRESULT hr;
 
-    *value_size = impl->value_size;
-    *value = impl->value;
+        if (impl->type < 1024 || (impl->type != type && (!property_value_is_number(impl->type - 1024) || !property_value_is_number(type - 1024))))
+            return TYPE_E_TYPEMISMATCH;
+        if (!(copy = CoTaskMemAlloc(impl->value_size * to + 1))) return E_OUTOFMEMORY;
+        if (impl->type == type) memcpy(copy, impl->value, impl->value_size * to);
+        else for (i = 0; i < impl->value_size; i++)
+        {
+            if (FAILED(hr = property_value_convert(impl->type - 1024, (BYTE *)impl->value + i * from, type - 1024, copy + i * to)))
+            {
+                CoTaskMemFree(copy);
+                return hr;
+            }
+        }
+        *value_size = impl->value_size;
+        *value = copy;
+    }
     return S_OK;
 }
+
+/* MyOS (0232): what a value says it is: its class and the interface its value is read through, one or several of the kind.  .NET's
+ * Windows Runtime library makes a number out of a boxed number by this name only.  Measured: build/apptest/apps/propval.c */
+static const struct
+{
+    PropertyType type;
+    const WCHAR *name;
+    GUID one, many;
+} property_value_kinds[] =
+{
+    { PropertyType_UInt8, L"UInt8",
+      {0xe5198cc8, 0x2873, 0x55f5, {0xb0, 0xa1, 0x84, 0xff, 0x9e, 0x4a, 0xad, 0x62}},
+      {0x2af22683, 0x3734, 0x56d0, {0xa6, 0x0e, 0x68, 0x8c, 0xc8, 0x5d, 0x16, 0x19}} },
+    { PropertyType_Int16, L"Int16",
+      {0x6ec9e41b, 0x6709, 0x5647, {0x99, 0x18, 0xa1, 0x27, 0x01, 0x10, 0xfc, 0x4e}},
+      {0x912f8fd7, 0xadc0, 0x5d60, {0xa8, 0x96, 0x7e, 0xd7, 0x60, 0x89, 0xcc, 0x5b}} },
+    { PropertyType_UInt16, L"UInt16",
+      {0x5ab7d2c3, 0x6b62, 0x5e71, {0xa4, 0xb6, 0x2d, 0x49, 0xc4, 0xf2, 0x38, 0xfd}},
+      {0x6624a2dd, 0x83f7, 0x519c, {0x9d, 0x55, 0xbb, 0x1f, 0x65, 0x60, 0x45, 0x6b}} },
+    { PropertyType_Int32, L"Int32",
+      {0x548cefbd, 0xbc8a, 0x5fa0, {0x8d, 0xf2, 0x95, 0x74, 0x40, 0xfc, 0x8b, 0xf4}},
+      {0xa6d080a5, 0xb087, 0x5bc2, {0x9a, 0x9f, 0x5c, 0xd6, 0x87, 0xb4, 0xd1, 0xf7}} },
+    { PropertyType_UInt32, L"UInt32",
+      {0x513ef3af, 0xe784, 0x5325, {0xa9, 0x1e, 0x97, 0xc2, 0xb8, 0x11, 0x1c, 0xf3}},
+      {0x97374b68, 0xeb87, 0x56cc, {0xb1, 0x8e, 0x27, 0xef, 0x0f, 0x9c, 0xfc, 0x0c}} },
+    { PropertyType_Int64, L"Int64",
+      {0x4dda9e24, 0xe69f, 0x5c6a, {0xa0, 0xa6, 0x93, 0x42, 0x73, 0x65, 0xaf, 0x2a}},
+      {0x6e333271, 0x2e2a, 0x5955, {0x87, 0x90, 0x83, 0x6c, 0x76, 0xee, 0x53, 0xb6}} },
+    { PropertyType_UInt64, L"UInt64",
+      {0x6755e376, 0x53bb, 0x568b, {0xa1, 0x1d, 0x17, 0x23, 0x98, 0x68, 0x30, 0x9e}},
+      {0x38b60434, 0xd67c, 0x523e, {0x9d, 0x0e, 0x24, 0xd6, 0x43, 0x41, 0x10, 0x73}} },
+    { PropertyType_Single, L"Single",
+      {0x719cc2ba, 0x3e76, 0x5def, {0x9f, 0x1a, 0x38, 0xd8, 0x5a, 0x14, 0x5e, 0xa8}},
+      {0x6ab1ea83, 0xcb41, 0x5f99, {0x92, 0xcc, 0x23, 0xbd, 0x43, 0x36, 0xa1, 0xfb}} },
+    { PropertyType_Double, L"Double",
+      {0x2f2d6c29, 0x5473, 0x5f3e, {0x92, 0xe7, 0x96, 0x57, 0x2b, 0xb9, 0x90, 0xe2}},
+      {0xd301f253, 0xe0a3, 0x5d2b, {0x9a, 0x41, 0xa4, 0xd6, 0x2b, 0xec, 0x46, 0x23}} },
+    { PropertyType_Char16, L"Char16",
+      {0xfb393ef3, 0xbbac, 0x5bd5, {0x91, 0x44, 0x84, 0xf2, 0x35, 0x76, 0xf4, 0x15}},
+      {0xa4095aab, 0xeb7d, 0x5782, {0x8f, 0xad, 0x16, 0x09, 0xde, 0xa2, 0x49, 0xad}} },
+    { PropertyType_Boolean, L"Boolean",
+      {0x3c00fd60, 0x2950, 0x5939, {0xa2, 0x1a, 0x2d, 0x12, 0xc5, 0xa0, 0x1b, 0x8a}},
+      {0xe8e72666, 0x48cc, 0x593f, {0xba, 0x85, 0x26, 0x63, 0x49, 0x69, 0x56, 0xe3}} },
+    { PropertyType_String, L"String",
+      {0xfd416dfb, 0x2a07, 0x52eb, {0xaa, 0xe3, 0xdf, 0xce, 0x14, 0x11, 0x6c, 0x05}},
+      {0x0385688e, 0xe3c7, 0x5c5e, {0xa3, 0x89, 0x55, 0x24, 0xed, 0xe3, 0x49, 0xf1}} },
+    { PropertyType_Guid, L"Guid",
+      {0x7d50f649, 0x632c, 0x51f9, {0x84, 0x9a, 0xee, 0x49, 0x42, 0x89, 0x33, 0xea}},
+      {0xeecf9838, 0xc1c2, 0x5b4a, {0x97, 0x6f, 0xce, 0xc2, 0x61, 0xae, 0x1d, 0x55}} },
+    { PropertyType_DateTime, L"Windows.Foundation.DateTime",
+      {0x5541d8a7, 0x497c, 0x5aa4, {0x86, 0xfc, 0x77, 0x13, 0xad, 0xbf, 0x2a, 0x2c}},
+      {0x1b8e9594, 0x588e, 0x5a07, {0x9e, 0x65, 0x07, 0x31, 0xa4, 0xc9, 0xa2, 0xdb}} },
+    { PropertyType_TimeSpan, L"Windows.Foundation.TimeSpan",
+      {0x604d0c4c, 0x91de, 0x5c2a, {0x93, 0x5f, 0x36, 0x2f, 0x13, 0xea, 0xf8, 0x00}},
+      {0xad73197d, 0x2cfa, 0x57a6, {0x89, 0x93, 0x9f, 0xac, 0x40, 0xfe, 0xb7, 0x91}} },
+    { PropertyType_Point, L"Windows.Foundation.Point",
+      {0x84f14c22, 0xa00a, 0x5272, {0x8d, 0x3d, 0x82, 0x11, 0x2e, 0x66, 0xdf, 0x00}},
+      {0} },
+    { PropertyType_Size, L"Windows.Foundation.Size",
+      {0x61723086, 0x8e53, 0x5276, {0x9f, 0x36, 0x2a, 0x4b, 0xb9, 0x3e, 0x2b, 0x75}},
+      {0} },
+    { PropertyType_Rect, L"Windows.Foundation.Rect",
+      {0x80423f11, 0x054f, 0x5eac, {0xaf, 0xd3, 0x63, 0xb6, 0xce, 0x15, 0xe7, 0x7b}},
+      {0} },
+};
+
+static int property_value_kind(PropertyType type)
+{
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(property_value_kinds); i++)
+        if (property_value_kinds[i].type == type || property_value_kinds[i].type + 1024 == type) return i;
+    return -1;
+}
+
+static HRESULT property_value_class(struct property_value *impl, HSTRING *class_name)
+{
+    int kind = property_value_kind(impl->type);
+    WCHAR name[100];
+
+    if (!class_name) return E_POINTER;
+    *class_name = NULL;
+    if (kind < 0) return E_NOTIMPL;
+    wcscpy(name, impl->type > 1024 ? L"Windows.Foundation.IReferenceArray`1<" : L"Windows.Foundation.IReference`1<");
+    wcscat(name, property_value_kinds[kind].name);
+    wcscat(name, L">");
+    return WindowsCreateString(name, wcslen(name), class_name);
+}
+
+static const void *iref_two_bytes_vtbl[];
+static const void *iref_array_vtbl[];
 
 static HRESULT STDMETHODCALLTYPE property_value_QueryInterface(IPropertyValue *iface, REFIID riid, void **out)
 {
@@ -606,6 +797,38 @@ static HRESULT STDMETHODCALLTYPE property_value_QueryInterface(IPropertyValue *i
         return S_OK;
     }
 
+    /* MyOS (0232) */
+    else if (IsEqualIID(riid, &IID_IAgileObject))
+    {
+        IPropertyValue_AddRef(iface);
+        *out = &impl->IPropertyValue_iface;
+        return S_OK;
+    }
+    else if (IsEqualIID(riid, &IID_IMarshal))
+    {
+        if (!impl->marshal)
+        {
+            IUnknown *inner;
+
+            if (FAILED(CoCreateFreeThreadedMarshaler((IUnknown *)iface, &inner))) return E_NOINTERFACE;
+            if (InterlockedCompareExchangePointer((void **)&impl->marshal, inner, NULL)) IUnknown_Release(inner);
+        }
+        return IUnknown_QueryInterface(impl->marshal, riid, out);
+    }
+    else
+    {
+        int kind = property_value_kind(impl->type);
+
+        if (kind >= 0 && IsEqualIID(riid, impl->type > 1024 ? &property_value_kinds[kind].many : &property_value_kinds[kind].one)
+            && (impl->type > 1024 || impl->type == PropertyType_UInt16 || impl->type == PropertyType_Char16))
+        {
+            *(const void ***)&impl->irefs = impl->type > 1024 ? iref_array_vtbl : iref_two_bytes_vtbl;
+            IPropertyValue_AddRef(iface);
+            *out = &impl->irefs;
+            return S_OK;
+        }
+    }
+
     FIXME("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(riid));
     *out = NULL;
     return E_NOINTERFACE;
@@ -646,6 +869,7 @@ static ULONG STDMETHODCALLTYPE property_value_Release(IPropertyValue *iface)
             }
             free(impl->value);
         }
+        if (impl->marshal) IUnknown_Release(impl->marshal);
         free(impl);
     }
 
@@ -654,20 +878,33 @@ static ULONG STDMETHODCALLTYPE property_value_Release(IPropertyValue *iface)
 
 static HRESULT STDMETHODCALLTYPE property_value_GetIids(IPropertyValue *iface, ULONG *iid_count, IID **iids)
 {
-    FIXME("iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids);
-    return E_NOTIMPL;
+    struct property_value *impl = impl_from_IPropertyValue(iface);
+    int kind = property_value_kind(impl->type);
+
+    TRACE("iface %p, iid_count %p, iids %p.\n", iface, iid_count, iids);
+
+    if (!iid_count || !iids) return E_POINTER;
+    if (!(*iids = CoTaskMemAlloc(2 * sizeof(IID)))) return E_OUTOFMEMORY;
+    (*iids)[0] = IID_IPropertyValue;
+    if (kind >= 0) (*iids)[1] = impl->type > 1024 ? property_value_kinds[kind].many : property_value_kinds[kind].one;
+    *iid_count = kind >= 0 ? 2 : 1;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE property_value_GetRuntimeClassName(IPropertyValue *iface, HSTRING *class_name)
 {
-    FIXME("iface %p, class_name %p stub!\n", iface, class_name);
-    return E_NOTIMPL;
+    TRACE("iface %p, class_name %p.\n", iface, class_name);
+
+    return property_value_class(impl_from_IPropertyValue(iface), class_name);
 }
 
 static HRESULT STDMETHODCALLTYPE property_value_GetTrustLevel(IPropertyValue *iface, TrustLevel *trust_level)
 {
-    FIXME("iface %p, trust_level %p stub!\n", iface, trust_level);
-    return E_NOTIMPL;
+    TRACE("iface %p, trust_level %p.\n", iface, trust_level);
+
+    if (!trust_level) return E_POINTER;
+    *trust_level = BaseTrust;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE property_value_get_Type(IPropertyValue *iface, enum PropertyType *type)
@@ -763,6 +1000,15 @@ static HRESULT STDMETHODCALLTYPE property_value_GetString(IPropertyValue *iface,
 
     TRACE("iface %p, value %p.\n", iface, value);
 
+    /* MyOS (0232) */
+    if (value && impl_from_IPropertyValue(iface)->type == PropertyType_Guid)
+    {
+        WCHAR text[40];
+
+        StringFromGUID2(impl_from_IPropertyValue(iface)->value, text, ARRAY_SIZE(text));
+        return WindowsCreateString(wcslwr(text) + 1, 36, value);
+    }
+
     hr = property_value_get_primitive(PropertyType_String);
     if (SUCCEEDED(hr))
         WindowsDuplicateString(*value, value);
@@ -772,6 +1018,18 @@ static HRESULT STDMETHODCALLTYPE property_value_GetString(IPropertyValue *iface,
 static HRESULT STDMETHODCALLTYPE property_value_GetGuid(IPropertyValue *iface, GUID *value)
 {
     TRACE("iface %p, value %p.\n", iface, value);
+    /* MyOS (0232) */
+    if (value && impl_from_IPropertyValue(iface)->type == PropertyType_String)
+    {
+        const WCHAR *text = WindowsGetStringRawBuffer(*(HSTRING *)impl_from_IPropertyValue(iface)->value, NULL);
+        WCHAR whole[40];
+
+        if (*text == '{' && wcslen(text) == 38) wcscpy(whole, text);
+        else if (wcslen(text) == 36) { whole[0] = '{'; wcscpy(whole + 1, text); wcscat(whole, L"}"); }
+        else return TYPE_E_TYPEMISMATCH;
+        return FAILED(IIDFromString(whole, value)) ? TYPE_E_TYPEMISMATCH : S_OK;
+    }
+
     return property_value_get_primitive(PropertyType_Guid);
 }
 
@@ -890,6 +1148,8 @@ static HRESULT STDMETHODCALLTYPE property_value_GetStringArray(IPropertyValue *i
 
 static HRESULT STDMETHODCALLTYPE property_value_GetInspectableArray(IPropertyValue *iface, UINT32 *value_size, IInspectable ***value)
 {
+    if (impl_from_IPropertyValue(iface)->type != PropertyType_InspectableArray) return TYPE_E_TYPEMISMATCH;       /* MyOS (0232) */
+
     FIXME("iface %p, value_size %p, value %p stub!\n", iface, value_size, value);
     return E_NOTIMPL;
 }
@@ -1424,6 +1684,44 @@ static const struct IReference_RectVtbl iref_rect_vtbl =
     iref_rect_GetTrustLevel,
     /* IReference<Rect> methods */
     iref_rect_get_Value,
+};
+
+/* MyOS (0232): IReference<UInt16>, IReference<Char16>, IReferenceArray<T>: the same few functions for all of them */
+static inline IPropertyValue *iref_any(void *iface)
+{
+    return &CONTAINING_RECORD(iface, struct property_value, irefs)->IPropertyValue_iface;
+}
+
+static HRESULT STDMETHODCALLTYPE iref_any_QueryInterface(void *iface, REFIID riid, void **out) { return IPropertyValue_QueryInterface(iref_any(iface), riid, out); }
+static ULONG STDMETHODCALLTYPE iref_any_AddRef(void *iface) { return IPropertyValue_AddRef(iref_any(iface)); }
+static ULONG STDMETHODCALLTYPE iref_any_Release(void *iface) { return IPropertyValue_Release(iref_any(iface)); }
+static HRESULT STDMETHODCALLTYPE iref_any_GetIids(void *iface, ULONG *count, IID **iids) { return IPropertyValue_GetIids(iref_any(iface), count, iids); }
+static HRESULT STDMETHODCALLTYPE iref_any_GetRuntimeClassName(void *iface, HSTRING *name) { return IPropertyValue_GetRuntimeClassName(iref_any(iface), name); }
+static HRESULT STDMETHODCALLTYPE iref_any_GetTrustLevel(void *iface, TrustLevel *level) { return IPropertyValue_GetTrustLevel(iref_any(iface), level); }
+
+static HRESULT STDMETHODCALLTYPE iref_two_bytes_get_Value(void *iface, UINT16 *value)
+{
+    struct property_value *impl = impl_from_IPropertyValue(iref_any(iface));
+
+    return _property_value_get_primitive(&impl->IPropertyValue_iface, impl->type, value, sizeof(*value));
+}
+
+static HRESULT STDMETHODCALLTYPE iref_array_get_Value(void *iface, UINT32 *size, void **value)
+{
+    struct property_value *impl = impl_from_IPropertyValue(iref_any(iface));
+
+    if (impl->type == PropertyType_StringArray) return IPropertyValue_GetStringArray(&impl->IPropertyValue_iface, size, (HSTRING **)value);
+    return _property_value_get_primitive_array(&impl->IPropertyValue_iface, impl->type, size, value);
+}
+
+static const void *iref_two_bytes_vtbl[] =
+{
+    iref_any_QueryInterface, iref_any_AddRef, iref_any_Release, iref_any_GetIids, iref_any_GetRuntimeClassName, iref_any_GetTrustLevel, iref_two_bytes_get_Value
+};
+
+static const void *iref_array_vtbl[] =
+{
+    iref_any_QueryInterface, iref_any_AddRef, iref_any_Release, iref_any_GetIids, iref_any_GetRuntimeClassName, iref_any_GetTrustLevel, iref_array_get_Value
 };
 
 DEFINE_IINSPECTABLE(property_value_statics, IPropertyValueStatics, struct property_value_statics, IActivationFactory_iface)
