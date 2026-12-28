@@ -1677,6 +1677,63 @@ static BOOL myos_open_document( const WCHAR *file, const WCHAR *dir, const WCHAR
     return start_native( opener, args ) > 0;
 }
 
+/* MyOS: a program, setup or script from the Internet - a browser has noted that at the file, stream "Zone.Identifier" -
+ * is started only after the user has seen who made it, whether that name could be checked, and where it came from:
+ * C:\\MYOS\\APPS\\ASKRUN.EXE /ask.  With "Start" the note goes away, nobody asks a second time.  Windows shows its
+ * "Open File - Security Warning" at the same place and skips it for the same callers (SEE_MASK_NOZONECHECKS). */
+static BOOL myos_may_start( const WCHAR *file, const WCHAR *dir, const WCHAR *verb, DWORD mask )
+{
+    static const WCHAR *const kinds[] = { L".exe", L".com", L".scr", L".pif", L".cpl", L".msi", L".msp", L".bat", L".cmd", L".ps1",
+                                          L".vbs", L".vbe", L".js", L".jse", L".wsf", L".wsh", L".hta", L".reg", L".jar", L".lnk", L".url" };
+    typedef int (__cdecl *start_native_fn)(const WCHAR *path, const WCHAR *args);
+    start_native_fn start_native;
+    WCHAR full[MAX_PATH], name[MAX_PATH + 20], args[MAX_PATH + 16], arch[16];
+    char note[2049], *zone;
+    BOOL arm;
+    const WCHAR *ext;
+    HANDLE handle;
+    DWORD got = 0, code = 0;
+    unsigned int i;
+    int pid;
+
+    if ((mask & SEE_MASK_NOZONECHECKS) || GetEnvironmentVariableA( "SEE_MASK_NOZONECHECKS", note, sizeof(note) )) return TRUE;
+    if (verb && verb[0] && wcsicmp( verb, L"open" ) && wcsicmp( verb, L"runas" )) return TRUE;
+    if (!file || !file[0] || PathIsURLW( file )) return TRUE;
+    if (!SearchPathW( dir && dir[0] ? dir : NULL, file, NULL, ARRAY_SIZE(full), full, NULL ) &&
+        !GetFullPathNameW( file, ARRAY_SIZE(full), full, NULL )) return TRUE;
+    ext = PathFindExtensionW( full );
+    for (i = 0; i < ARRAY_SIZE(kinds); i++) if (!wcsicmp( ext, kinds[i] )) break;
+    if (i == ARRAY_SIZE(kinds)) return TRUE;
+
+    swprintf( name, ARRAY_SIZE(name), L"%s:Zone.Identifier", full );
+    handle = CreateFileW( name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL );
+    if (handle == INVALID_HANDLE_VALUE) return TRUE;
+    if (!ReadFile( handle, note, sizeof(note) - 1, &got, NULL )) got = 0;
+    CloseHandle( handle );
+    note[got] = 0;
+    if (!(zone = StrStrIA( note, "ZoneId=" )) || (zone[7] != '3' && zone[7] != '4')) return TRUE;
+
+    start_native = (start_native_fn)GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "__myos_start_native" );
+    swprintf( args, ARRAY_SIZE(args), L"/ask \"%s\"", full );
+    arm = GetEnvironmentVariableW( L"MYOS_ARCH", arch, ARRAY_SIZE(arch) ) && !wcsicmp( arch, L"ARM64" );
+    if (!start_native || (pid = start_native( arm ? L"C:\\ARM64\\MYOS\\APPS\\ASKRUN.EXE" : L"C:\\MYOS\\APPS\\ASKRUN.EXE", args )) <= 0) return TRUE;
+    if (!(handle = OpenProcess( SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid ))) return TRUE;
+    while (MsgWaitForMultipleObjects( 1, &handle, FALSE, INFINITE, QS_ALLINPUT ) == WAIT_OBJECT_0 + 1)       /* the program's windows stay alive meanwhile */
+    {
+        MSG msg;
+        while (PeekMessageW( &msg, NULL, 0, 0, PM_REMOVE ))
+        {
+            if (msg.message == WM_QUIT) { PostQuitMessage( msg.wParam ); code = 1; break; }
+            TranslateMessage( &msg );
+            DispatchMessageW( &msg );
+        }
+        if (code) break;
+    }
+    if (!code && !GetExitCodeProcess( handle, &code )) code = 1;
+    CloseHandle( handle );
+    return !code;
+}
+
 /*************************************************************************
  *	SHELL_execute [Internal]
  */
@@ -1698,6 +1755,7 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
     WCHAR wszKeyname[256];
     LPCWSTR lpFile;
     UINT_PTR retval = SE_ERR_NOASSOC;
+    BOOL refused = FALSE;       /* MyOS: by the user, see myos_may_start */
 
     /* make a local copy of the LPSHELLEXECUTEINFO structure and work with this from now on */
     sei_tmp = *sei;
@@ -1833,6 +1891,13 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
         sei_tmp.lpDirectory = wszDir = tmp;
     }
 
+    if (!myos_may_start( wszApplicationName, sei_tmp.lpDirectory, sei_tmp.lpVerb, sei_tmp.fMask ))
+    {
+        retval = SE_ERR_ACCESSDENIED;
+        refused = TRUE;
+        goto end;
+    }
+
     if ( ERROR_SUCCESS == ShellExecute_FromContextMenu( &sei_tmp ) )
     {
         sei->hInstApp = (HINSTANCE) 33;
@@ -1935,6 +2000,13 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
         }
     }
 
+    if (!myos_may_start( wszApplicationName, sei_tmp.lpDirectory, sei_tmp.lpVerb, sei_tmp.fMask ))       /* (now without %NAMES% and file:) */
+    {
+        retval = SE_ERR_ACCESSDENIED;
+        refused = TRUE;
+        goto end;
+    }
+
     /* Else, try to execute the filename */
     TRACE("execute:%s,%s,%s\n", debugstr_w(wszApplicationName), debugstr_w(wszParameters), debugstr_w(wszDir));
     lpFile = sei_tmp.lpFile;
@@ -2033,6 +2105,11 @@ end:
 
     sei->hInstApp = (HINSTANCE)(retval > 32 ? 33 : retval);
     if (retval == SE_ERR_NOASSOC) SetLastError( ERROR_NO_ASSOCIATION );          /* MyOS */
+    if (refused)                                                                 /* MyOS */
+    {
+        SetLastError( ERROR_CANCELLED );
+        return FALSE;
+    }
 
     if (retval <= 32 && !(sei_tmp.fMask & SEE_MASK_FLAG_NO_UI))
         do_error_dialog(retval, sei_tmp.hwnd);
