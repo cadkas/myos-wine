@@ -191,7 +191,9 @@ static HRESULT WINAPI ftmarshaler_inner_QueryInterface(IUnknown *iface, REFIID r
 
     if (IsEqualIID(&IID_IUnknown, riid))
         *obj = &marshaler->IUnknown_inner;
-    else if (IsEqualIID(&IID_IMarshal, riid))
+    /* MyOS (0230): it is agile and says so, as on Windows.  .NET's Windows Runtime library finds out by means of a marshaler of its
+     * own whether an object is agile - when that one did not say it, it was looked at with another one, and so on for ever. */
+    else if (IsEqualIID(&IID_IMarshal, riid) || IsEqualIID(&IID_IMarshal2, riid) || IsEqualIID(&IID_IAgileObject, riid))
         *obj = &marshaler->IMarshal_iface;
     else
     {
@@ -423,6 +425,8 @@ HRESULT WINAPI CoCreateFreeThreadedMarshaler(IUnknown *outer, IUnknown **marshal
     struct ftmarshaler *object;
 
     TRACE("%p, %p\n", outer, marshaler);
+
+    if (!marshaler) return E_INVALIDARG;     /* MyOS (0230) */
 
     object = malloc(sizeof(*object));
     if (!object)
