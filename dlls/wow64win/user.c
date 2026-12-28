@@ -4130,6 +4130,21 @@ NTSTATUS WINAPI wow64_NtUserScheduleDispatchNotification( UINT *args )
     return NtUserScheduleDispatchNotification( hwnd );
 }
 
+NTSTATUS WINAPI wow64_NtUserInitThreadCoreMessagingIocp2( UINT *args )
+{
+    HWND hwnd = get_handle( &args );
+    UINT *index = get_ptr( &args );
+
+    return HandleToUlong( NtUserInitThreadCoreMessagingIocp2( hwnd, index ));
+}
+
+NTSTATUS WINAPI wow64_NtUserDrainThreadCoreMessagingCompletions2( UINT *args )
+{
+    HWND hwnd = get_handle( &args );
+
+    return NtUserDrainThreadCoreMessagingCompletions2( hwnd );
+}
+
 NTSTATUS WINAPI wow64_NtUserScrollDC( UINT *args )
 {
     HDC hdc = get_handle( &args );

@@ -2131,6 +2131,16 @@ INT SYSCALL_API NtUserScheduleDispatchNotification( HWND hwnd )
     SYSCALL_FUNC( NtUserScheduleDispatchNotification );
 }
 
+HANDLE SYSCALL_API NtUserInitThreadCoreMessagingIocp2( HWND hwnd, UINT *index )
+{
+    SYSCALL_FUNC( NtUserInitThreadCoreMessagingIocp2 );
+}
+
+BOOL SYSCALL_API NtUserDrainThreadCoreMessagingCompletions2( HWND hwnd )
+{
+    SYSCALL_FUNC( NtUserDrainThreadCoreMessagingCompletions2 );
+}
+
 BOOL SYSCALL_API NtUserScrollDC( HDC hdc, INT dx, INT dy, const RECT *scroll, const RECT *clip,
                                  HRGN ret_update_rgn, RECT *update_rect )
 {

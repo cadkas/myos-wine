@@ -2852,3 +2852,25 @@ INT WINAPI NtUserScheduleDispatchNotification( HWND hwnd )
 
     return 0;
 }
+
+/**********************************************************************
+ *       NtUserInitThreadCoreMessagingIocp2    (win32u.@)
+ *
+ * (MyOS: its own win32u has the real ones, wine/win32u_myos/coreport.h)
+ */
+HANDLE WINAPI NtUserInitThreadCoreMessagingIocp2( HWND hwnd, UINT *index )
+{
+    FIXME( "hwnd %p index %p stub!\n", hwnd, index );
+    RtlSetLastWin32Error( ERROR_CALL_NOT_IMPLEMENTED );
+    return 0;
+}
+
+/**********************************************************************
+ *       NtUserDrainThreadCoreMessagingCompletions2    (win32u.@)
+ */
+BOOL WINAPI NtUserDrainThreadCoreMessagingCompletions2( HWND hwnd )
+{
+    FIXME( "hwnd %p stub!\n", hwnd );
+    RtlSetLastWin32Error( ERROR_CALL_NOT_IMPLEMENTED );
+    return FALSE;
+}
