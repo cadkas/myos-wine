@@ -1187,4 +1187,6 @@ static inline GLuint wined3d_gl_get_internal_format(struct wined3d_resource *res
         return format_gl->internal;
 }
 
+extern void (WINAPI *wined3d_myos_window_news)(HDC dc); /* MyOS (0233): opengl32.dll's myosWindowNews */
+
 #endif /* __WINE_WINED3D_GL */

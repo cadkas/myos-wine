@@ -5086,6 +5086,7 @@ static BOOL wined3d_adapter_gl_init(struct wined3d_adapter_gl *adapter_gl,
         /* MyOS (0170): not through wglSwapBuffers, which overlays patch */
         if (!(gl_info->gl_ops.wgl.p_wglSwapBuffers = (void *)GetProcAddress(mod_gl, "myosSwapBuffers")))
             gl_info->gl_ops.wgl.p_wglSwapBuffers = (void *)GetProcAddress(mod_gl, "wglSwapBuffers");
+        wined3d_myos_window_news = (void *)GetProcAddress(mod_gl, "myosWindowNews"); /* MyOS (0233) */
         gl_info->gl_ops.wgl.p_wglGetPixelFormat = (void *)GetProcAddress(mod_gl, "wglGetPixelFormat");
     }
 

@@ -625,6 +625,8 @@ static bool swapchain_present_is_partial_copy(struct wined3d_swapchain *swapchai
     return false;
 }
 
+void (WINAPI *wined3d_myos_window_news)(HDC dc);
+
 static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
         const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval, uint32_t flags)
 {
@@ -659,6 +661,10 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
         swapchain_gl_set_swap_interval(swapchain, context_gl, swap_interval);
 
         wined3d_texture_load_location(back_buffer, 0, context, back_buffer->resource.draw_binding);
+
+        /* MyOS (0233): a window of another program may have a new size its driver has not heard of */
+        if (wined3d_myos_window_news)
+            wined3d_myos_window_news(context_gl->dc);
 
         swapchain_blit(swapchain, context, src_rect, dst_rect);
 
