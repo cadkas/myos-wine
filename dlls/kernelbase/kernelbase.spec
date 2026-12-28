@@ -42,9 +42,9 @@
 @ stdcall AppContainerLookupMoniker(ptr ptr)
 @ stdcall AppContainerRegisterSid(ptr wstr wstr)
 @ stdcall AppContainerUnregisterSid(ptr)
-# @ stub AppPolicyGetClrCompat
-# @ stub AppPolicyGetCreateFileAccess
-# @ stub AppPolicyGetLifecycleManagement
+@ stdcall AppPolicyGetClrCompat(ptr ptr)
+@ stdcall AppPolicyGetCreateFileAccess(ptr ptr)
+@ stdcall AppPolicyGetLifecycleManagement(ptr ptr)
 @ stdcall AppPolicyGetMediaFoundationCodecLoading(ptr ptr)
 @ stdcall AppPolicyGetProcessTerminationMethod(ptr ptr)
 @ stdcall AppPolicyGetShowDeveloperDiagnostic(ptr ptr)
@@ -101,6 +101,7 @@
 @ stub BemCreateReference
 @ stub BemFreeContract
 @ stub BemFreeReference
+@ stdcall CheckIsMSIXPackage(wstr ptr)
 # @ stub CLOSE_LOCAL_HANDLE_INTERNAL
 @ stdcall CallNamedPipeW(wstr ptr long ptr long ptr long)
 @ stdcall CallbackMayRunLong(ptr)
@@ -138,7 +139,7 @@
 @ stdcall ClearCommError(long ptr ptr)
 # @ stub CloseGlobalizationUserSettingsKey
 @ stdcall CloseHandle(long)
-# @ stub ClosePackageInfo
+@ stdcall ClosePackageInfo(ptr)
 # @ stub ClosePrivateNamespace
 @ stdcall ClosePseudoConsole(ptr)
 # @ stub CloseState
@@ -380,7 +381,7 @@
 @ stdcall FindNextFileW(long ptr)
 @ stdcall FindNextStreamW(long ptr)
 @ stdcall FindNextVolumeW(long ptr long)
-# @ stub FindPackagesByPackageFamily
+@ stdcall FindPackagesByPackageFamily(wstr long ptr ptr ptr ptr ptr)
 @ stdcall FindResourceExW(long wstr wstr long)
 @ stdcall FindResourceW(long wstr wstr)
 @ stdcall FindStringOrdinal(long wstr long wstr long long)
@@ -396,7 +397,7 @@
 @ stdcall FlushViewOfFile(ptr long)
 @ stdcall FoldStringW(long wstr long ptr long)
 # @ stub ForceSyncFgPolicyInternal
-# @ stub FormatApplicationUserModelId
+@ stdcall FormatApplicationUserModelId(wstr wstr ptr ptr)
 @ stdcall FormatMessageA(long ptr long long ptr long ptr)
 @ stdcall FormatMessageW(long ptr long long ptr long ptr)
 @ stdcall FreeConsole()
@@ -425,8 +426,8 @@
 # @ stub GetAppModelVersion
 # @ stub GetApplicationRecoveryCallback
 @ stdcall GetApplicationRestartSettings(long ptr ptr ptr)
-# @ stub GetApplicationUserModelId
-# @ stub GetApplicationUserModelIdFromToken
+@ stdcall GetApplicationUserModelId(long ptr ptr)
+@ stdcall GetApplicationUserModelIdFromToken(long ptr ptr)
 # @ stub GetAppliedGPOListInternalA
 # @ stub GetAppliedGPOListInternalW
 @ stub GetCPFileNameFromRegistry
@@ -494,7 +495,9 @@
 @ stdcall GetCurrentPackageFullName(ptr ptr)
 @ stdcall GetCurrentPackageId(ptr ptr)
 @ stdcall GetCurrentPackageInfo(long ptr ptr ptr)
+@ stdcall GetCurrentPackageInfo2(long long ptr ptr ptr)
 @ stdcall GetCurrentPackagePath(ptr ptr)
+@ stdcall GetCurrentPackagePath2(long ptr ptr)
 # @ stub GetCurrentPackageResourcesContext
 # @ stub GetCurrentPackageSecurityContext
 @ stdcall -norelay GetCurrentProcess() kernelbase_GetCurrentProcess
@@ -623,21 +626,23 @@
 @ stdcall GetOverlappedResult(long ptr ptr long)
 @ stdcall GetOverlappedResultEx(long ptr ptr long long)
 # @ stub GetPackageApplicationContext
-# @ stub GetPackageApplicationIds
+@ stdcall GetPackageApplicationIds(ptr ptr ptr ptr)
 # @ stub GetPackageApplicationProperty
 # @ stub GetPackageApplicationPropertyString
 # @ stub GetPackageApplicationResourcesContext
 # @ stub GetPackageContext
 @ stdcall GetPackageFamilyName(long ptr ptr)
-# @ stub GetPackageFamilyNameFromToken
+@ stdcall GetPackageFamilyNameFromToken(long ptr ptr)
 @ stdcall GetPackageFullName(long ptr ptr)
-# @ stub GetPackageFullNameFromToken
-# @ stub GetPackageId
-# @ stub GetPackageInfo
+@ stdcall GetPackageFullNameFromToken(long ptr ptr)
+@ stdcall GetPackageId(long ptr ptr)
+@ stdcall GetPackageInfo(ptr long ptr ptr ptr)
+@ stdcall GetPackageInfo2(ptr long long ptr ptr ptr)
 # @ stub GetPackageInstallTime
 # @ stub GetPackageOSMaxVersionTested
-# @ stub GetPackagePath
-@ stdcall GetPackagePathByFullName(wstr ptr wstr)
+@ stdcall GetPackagePath(ptr long ptr ptr)
+@ stdcall GetPackagePathByFullName(wstr ptr ptr)
+@ stdcall GetPackagePathByFullName2(wstr long ptr ptr)
 # @ stub GetPackagePathOnVolume
 # @ stub GetPackageProperty
 # @ stub GetPackagePropertyString
@@ -699,8 +704,9 @@
 @ stdcall GetSidLengthRequired(long)
 @ stdcall GetSidSubAuthority(ptr long)
 @ stdcall GetSidSubAuthorityCount(ptr)
-# @ stub GetStagedPackageOrigin
-# @ stub GetStagedPackagePathByFullName
+@ stdcall GetStagedPackageOrigin(wstr ptr)
+@ stdcall GetStagedPackagePathByFullName(wstr ptr ptr)
+@ stdcall GetStagedPackagePathByFullName2(wstr long ptr ptr)
 @ stdcall GetStartupInfoW(ptr)
 # @ stub GetStateContainerDepth
 # @ stub GetStateFolder
@@ -1030,8 +1036,8 @@
 @ stdcall OpenFileMappingW(long long wstr)
 # @ stub OpenGlobalizationUserSettingsKey
 @ stdcall OpenMutexW(long long wstr)
-# @ stub OpenPackageInfoByFullName
-# @ stub OpenPackageInfoByFullNameForUser
+@ stdcall OpenPackageInfoByFullName(wstr long ptr)
+@ stdcall OpenPackageInfoByFullNameForUser(ptr wstr long ptr)
 # @ stub OpenPrivateNamespaceW
 @ stdcall OpenProcess(long long long)
 @ stdcall OpenProcessToken(long long ptr)
@@ -1048,18 +1054,18 @@
 @ stdcall OutputDebugStringA(str)
 @ stdcall OutputDebugStringW(wstr)
 # @ stub OverrideRoamingDataModificationTimesInRange
-# @ stub PackageFamilyNameFromFullName
-# @ stub PackageFamilyNameFromId
+@ stdcall PackageFamilyNameFromFullName(wstr ptr ptr)
+@ stdcall PackageFamilyNameFromId(ptr ptr ptr)
 # @ stub PackageFamilyNameFromProductId
-# @ stub PackageFullNameFromId
+@ stdcall PackageFullNameFromId(ptr ptr ptr)
 # @ stub PackageFullNameFromProductId
 @ stdcall PackageIdFromFullName(wstr long ptr ptr)
 # @ stub PackageIdFromProductId
-# @ stub PackageNameAndPublisherIdFromFamilyName
+@ stdcall PackageNameAndPublisherIdFromFamilyName(wstr ptr ptr ptr ptr)
 # @ stub PackageRelativeApplicationIdFromProductId
 # @ stub PackageSidFromFamilyName
 # @ stub PackageSidFromProductId
-# @ stub ParseApplicationUserModelId
+@ stdcall ParseApplicationUserModelId(wstr ptr ptr ptr ptr)
 @ stdcall ParseURLA(str ptr)
 @ stdcall ParseURLW(wstr ptr)
 @ stdcall PathAddBackslashA(str)
@@ -1713,11 +1719,11 @@
 @ stdcall VerQueryValueA(ptr str ptr ptr)
 @ stdcall VerQueryValueW(ptr wstr ptr ptr)
 @ stdcall -ret64 VerSetConditionMask(long long long long) ntdll.VerSetConditionMask
-# @ stub VerifyApplicationUserModelId
-# @ stub VerifyPackageFamilyName
-# @ stub VerifyPackageFullName
-# @ stub VerifyPackageId
-# @ stub VerifyPackageRelativeApplicationId
+@ stdcall VerifyApplicationUserModelId(wstr)
+@ stdcall VerifyPackageFamilyName(wstr)
+@ stdcall VerifyPackageFullName(wstr)
+@ stdcall VerifyPackageId(ptr)
+@ stdcall VerifyPackageRelativeApplicationId(wstr)
 # @ stub VerifyScripts
 @ stdcall VirtualAlloc2(long ptr long long long ptr long)
 @ stdcall VirtualAlloc2FromApp(long ptr long long long ptr long)

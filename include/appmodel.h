@@ -54,6 +54,27 @@ typedef enum AppPolicyWindowingModel
     AppPolicyWindowingModel_ClassicPhone   = 3
 } AppPolicyWindowingModel;
 
+typedef enum AppPolicyClrCompat
+{
+    AppPolicyClrCompat_Other           = 0,
+    AppPolicyClrCompat_ClassicDesktop  = 1,
+    AppPolicyClrCompat_Universal       = 2,
+    AppPolicyClrCompat_PackagedDesktop = 3
+} AppPolicyClrCompat;
+
+typedef enum AppPolicyCreateFileAccess
+{
+    AppPolicyCreateFileAccess_Full    = 0,
+    AppPolicyCreateFileAccess_Limited = 1
+} AppPolicyCreateFileAccess;
+
+typedef enum AppPolicyLifecycleManagement
+{
+    AppPolicyLifecycleManagement_Unmanaged = 0,
+    AppPolicyLifecycleManagement_Managed   = 1
+} AppPolicyLifecycleManagement;
+
+#include <pshpack4.h>
 typedef struct PACKAGE_VERSION
 {
     union
@@ -83,6 +104,12 @@ typedef struct PACKAGE_ID
     WCHAR *publisherId;
 }
 PACKAGE_ID;
+#include <poppack.h>
+
+LONG WINAPI AppPolicyGetClrCompat(HANDLE token, AppPolicyClrCompat *policy);
+LONG WINAPI AppPolicyGetCreateFileAccess(HANDLE token, AppPolicyCreateFileAccess *policy);
+LONG WINAPI AppPolicyGetLifecycleManagement(HANDLE token, AppPolicyLifecycleManagement *policy);
+LONG WINAPI GetCurrentPackageFullName(UINT32 *length, WCHAR *name);
 
 LONG WINAPI AppPolicyGetMediaFoundationCodecLoading(HANDLE token, AppPolicyMediaFoundationCodecLoading *policy);
 LONG WINAPI AppPolicyGetProcessTerminationMethod(HANDLE token, AppPolicyProcessTerminationMethod *policy);

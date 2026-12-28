@@ -157,7 +157,13 @@
 @ stdcall -import AllocateUserPhysicalPagesNuma(long ptr ptr long)
 @ stdcall ApplicationRecoveryFinished(long)
 @ stdcall ApplicationRecoveryInProgress(ptr)
+@ stdcall AppPolicyGetClrCompat(ptr ptr) kernelbase.AppPolicyGetClrCompat
+@ stdcall AppPolicyGetCreateFileAccess(ptr ptr) kernelbase.AppPolicyGetCreateFileAccess
+@ stdcall AppPolicyGetLifecycleManagement(ptr ptr) kernelbase.AppPolicyGetLifecycleManagement
 @ stdcall AppPolicyGetMediaFoundationCodecLoading(ptr ptr) kernelbase.AppPolicyGetMediaFoundationCodecLoading
+@ stdcall AppPolicyGetProcessTerminationMethod(ptr ptr) kernelbase.AppPolicyGetProcessTerminationMethod
+@ stdcall AppPolicyGetShowDeveloperDiagnostic(ptr ptr) kernelbase.AppPolicyGetShowDeveloperDiagnostic
+@ stdcall AppPolicyGetThreadInitializationType(ptr ptr) kernelbase.AppPolicyGetThreadInitializationType
 @ stdcall AppPolicyGetWindowingModel(ptr ptr) kernelbase.AppPolicyGetWindowingModel
 @ stdcall -import AreFileApisANSI()
 @ stdcall AssignProcessToJobObject(ptr ptr)
@@ -225,6 +231,7 @@
 @ stdcall -import ClearCommError(long ptr ptr)
 @ stdcall CloseConsoleHandle(long)
 @ stdcall -import CloseHandle(long)
+@ stdcall ClosePackageInfo(ptr) kernelbase.ClosePackageInfo
 # @ stub ClosePrivateNamespace
 @ stdcall CloseProfileUserMapping()
 @ stdcall -import ClosePseudoConsole(ptr)
@@ -454,6 +461,8 @@
 @ stdcall -import ExpungeConsoleCommandHistoryA(str)
 @ stdcall -import ExpungeConsoleCommandHistoryW(wstr)
 @ stub ExtendVirtualBuffer
+@ stdcall FindPackagesByPackageFamily(wstr long ptr ptr ptr ptr ptr) kernelbase.FindPackagesByPackageFamily
+@ stdcall FormatApplicationUserModelId(wstr wstr ptr ptr) kernelbase.FormatApplicationUserModelId
 @ stdcall -i386 -private -norelay FT_Exit0() krnl386.exe16.FT_Exit0
 @ stdcall -i386 -private -norelay FT_Exit12() krnl386.exe16.FT_Exit12
 @ stdcall -i386 -private -norelay FT_Exit16() krnl386.exe16.FT_Exit16
@@ -553,6 +562,7 @@
 @ stdcall -import GetAppContainerNamedObjectPath(long ptr long ptr ptr)
 # @ stub GetApplicationRecoveryCallback
 @ stdcall -import GetApplicationRestartSettings(long ptr ptr ptr)
+@ stdcall GetApplicationUserModelId(long ptr ptr) kernelbase.GetApplicationUserModelId
 @ stdcall GetAtomNameA(long ptr long)
 @ stdcall GetAtomNameW(long ptr long)
 @ stdcall GetBinaryType(str ptr) GetBinaryTypeA
@@ -779,12 +789,17 @@
 @ stdcall -import GetOEMCP()
 @ stdcall -import GetOverlappedResult(long ptr ptr long)
 @ stdcall -import GetOverlappedResultEx(long ptr ptr long long)
+@ stdcall GetPackageApplicationIds(ptr ptr ptr ptr) kernelbase.GetPackageApplicationIds
+@ stdcall GetPackageId(long ptr ptr) kernelbase.GetPackageId
+@ stdcall GetPackageInfo(ptr long ptr ptr ptr) kernelbase.GetPackageInfo
+@ stdcall GetPackagePath(ptr long ptr ptr) kernelbase.GetPackagePath
+@ stdcall GetStagedPackagePathByFullName(wstr ptr ptr) kernelbase.GetStagedPackagePathByFullName
 @ stdcall -import GetUserDefaultGeoName(ptr long)
 @ stdcall -import GetUserPreferredUILanguages(long ptr ptr ptr)
 @ stdcall GetPackageFamilyName(long ptr ptr) kernelbase.GetPackageFamilyName
 @ stdcall GetPackageFullName(long ptr ptr) kernelbase.GetPackageFullName
 @ stdcall GetPackagesByPackageFamily(wstr ptr ptr ptr ptr) kernelbase.GetPackagesByPackageFamily
-@ stdcall GetPackagePathByFullName(wstr ptr wstr) kernelbase.GetPackagePathByFullName
+@ stdcall GetPackagePathByFullName(wstr ptr ptr) kernelbase.GetPackagePathByFullName
 @ stdcall -import GetPhysicallyInstalledSystemMemory(ptr)
 @ stdcall -import GetPriorityClass(long)
 @ stdcall GetPrivateProfileIntA(str str long str)
@@ -919,6 +934,12 @@
 @ stdcall -import GetWindowsDirectoryW(ptr long)
 @ stdcall -import GetWriteWatch(long ptr long ptr ptr ptr)
 @ stdcall -import -arch=i386,x86_64 GetXStateFeaturesMask(ptr ptr)
+@ stdcall OpenPackageInfoByFullName(wstr long ptr) kernelbase.OpenPackageInfoByFullName
+@ stdcall PackageFamilyNameFromFullName(wstr ptr ptr) kernelbase.PackageFamilyNameFromFullName
+@ stdcall PackageFamilyNameFromId(ptr ptr ptr) kernelbase.PackageFamilyNameFromId
+@ stdcall PackageFullNameFromId(ptr ptr ptr) kernelbase.PackageFullNameFromId
+@ stdcall PackageNameAndPublisherIdFromFamilyName(wstr ptr ptr ptr ptr) kernelbase.PackageNameAndPublisherIdFromFamilyName
+@ stdcall ParseApplicationUserModelId(wstr ptr ptr ptr ptr) kernelbase.ParseApplicationUserModelId
 @ stdcall -import -arch=i386,x86_64 SetXStateFeaturesMask(ptr int64)
 @ stdcall GlobalAddAtomA(str)
 @ stdcall GlobalAddAtomW(wstr)

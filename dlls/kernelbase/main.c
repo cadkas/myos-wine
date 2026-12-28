@@ -149,6 +149,48 @@ LONG WINAPI AppPolicyGetWindowingModel(HANDLE token, AppPolicyWindowingModel *po
     return ERROR_SUCCESS;
 }
 
+/***********************************************************************
+ *          AppPolicyGetClrCompat (KERNELBASE.@)
+ */
+LONG WINAPI AppPolicyGetClrCompat(HANDLE token, AppPolicyClrCompat *policy)
+{
+    UINT32 len = 0;
+
+    TRACE("%p, %p\n", token, policy);
+
+    /* MyOS: a program from a package is told apart, as on Windows 11 */
+    if (policy)
+        *policy = GetCurrentPackageFullName( &len, NULL ) == ERROR_INSUFFICIENT_BUFFER ? AppPolicyClrCompat_PackagedDesktop : AppPolicyClrCompat_ClassicDesktop;
+
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *          AppPolicyGetCreateFileAccess (KERNELBASE.@)
+ */
+LONG WINAPI AppPolicyGetCreateFileAccess(HANDLE token, AppPolicyCreateFileAccess *policy)
+{
+    TRACE("%p, %p\n", token, policy);
+
+    if (policy)
+        *policy = AppPolicyCreateFileAccess_Full;
+
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *          AppPolicyGetLifecycleManagement (KERNELBASE.@)
+ */
+LONG WINAPI AppPolicyGetLifecycleManagement(HANDLE token, AppPolicyLifecycleManagement *policy)
+{
+    TRACE("%p, %p\n", token, policy);
+
+    if (policy)
+        *policy = AppPolicyLifecycleManagement_Unmanaged;
+
+    return ERROR_SUCCESS;
+}
+
 struct counterset_template
 {
     PERF_COUNTERSET_INFO counterset;

@@ -27,6 +27,7 @@
 #include "winbase.h"
 #include "winnls.h"
 #include "winternl.h"
+#include "appmodel.h"
 #include "ddk/ntddk.h"
 #include "kernelbase.h"
 #include "wine/list.h"
@@ -582,9 +583,20 @@ HMODULE WINAPI DECLSPEC_HOTPATCH LoadLibraryExW( LPCWSTR name, HANDLE file, DWOR
  */
 HMODULE WINAPI /* DECLSPEC_HOTPATCH */ LoadPackagedLibrary( LPCWSTR name, DWORD reserved )
 {
-    FIXME( "semi-stub, name %s, reserved %#lx.\n", debugstr_w(name), reserved );
-    SetLastError( APPMODEL_ERROR_NO_PACKAGE );
-    return NULL;
+    UINT32 len = 0;
+
+    TRACE( "name %s, reserved %#lx.\n", debugstr_w(name), reserved );
+    if (reserved || !name)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return NULL;
+    }
+    if (GetCurrentPackageFullName( &len, NULL ) != ERROR_INSUFFICIENT_BUFFER)
+    {
+        SetLastError( APPMODEL_ERROR_NO_PACKAGE );
+        return NULL;
+    }
+    return LoadLibraryW( name );    /* MyOS: ntdll looks into the package and its frameworks */
 }
 
 
