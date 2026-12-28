@@ -578,6 +578,7 @@ UINT WINAPI DECLSPEC_HOTPATCH GetDriveTypeW( LPCWSTR root )
     {
         switch (info.DeviceType)
         {
+        case FILE_DEVICE_CD_ROM:              /* MyOS: what Windows 11 answers for a disc */
         case FILE_DEVICE_CD_ROM_FILE_SYSTEM:  ret = DRIVE_CDROM; break;
         case FILE_DEVICE_VIRTUAL_DISK:        ret = DRIVE_RAMDISK; break;
         case FILE_DEVICE_NETWORK_FILE_SYSTEM: ret = DRIVE_REMOTE; break;
