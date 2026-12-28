@@ -598,3 +598,6 @@ EXPORTS
     myos_assist_ctl
     myos_live_ctl
     myos_mailslot
+    myos_disc_ctl
+    myos_user_full_name
+    myos_user_set_full_name

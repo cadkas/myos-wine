@@ -3476,6 +3476,20 @@ NTSTATUS __attribute__((stdcall)) NtCreateNamedPipeFile(
     return STATUS_SUCCESS;
 }
 
+#if defined(__x86_64__) && !defined(__arm64ec__)
+/* The kernel before this one - the boot menu offers it for some time after an update - has no mailslots, and an ntdll whose import table names a function
+ * the kernel lacks is not loaded: this one is asked for at its first call (the same as userland/libmyos_crt/late.c does for MyOS' programs). */
+typedef uint64_t (*late_call_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern void *myos_get_syscall_thunk(const char *name);
+static uint64_t late_nobody(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) { (void)a; (void)b; (void)c; (void)d; (void)e; return ~0ull; }
+static uint64_t late_mailslot(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
+late_call_t volatile __imp_myos_mailslot = late_mailslot;
+static uint64_t late_mailslot(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+    void *at = myos_get_syscall_thunk("myos_mailslot");
+    return (__imp_myos_mailslot = at ? (late_call_t)at : late_nobody)(a, b, c, d, e);
+}
+#endif
+
 /* NtCreateMailslotFile: the reader's end of a mailslot (ntdll_myos_mailslot.h). */
 NTSTATUS __attribute__((stdcall)) NtCreateMailslotFile(
     HANDLE *FileHandle, ULONG DesiredAccess, void *ObjectAttributes,
@@ -6420,9 +6434,50 @@ NTSTATUS __attribute__((stdcall)) NtDeviceIoControlFile(
             return device_ioctl_complete(Event, ApcRoutine, ApcContext, IoStatusBlock, STATUS_SUCCESS, give);
         }
 
+        /* what programs ask a drive ("\\\\.\\X:", also through a folder or file on it): is there a medium, can it be written, which device
+         * is it; and "let the medium go" */
         if (nt_handle_to_myos_dir(FileHandle) >= 0 || ntdll_get_fd_from_handle(FileHandle) >= 0)
+        {
+            char path[512];
+            myos_volume_info_t vi;
+            int there;
+
+            path[0] = 0;
+            if (ntdll_get_dir_handle_path(FileHandle, path, sizeof(path)) < 0)
+                (void)ntdll_get_file_handle_path(FileHandle, path, sizeof(path));
+            there = path[0] && path[1] == ':' && myos_volume_info(path[0], &vi) == 0;
+            switch (IoControlCode)
+            {
+            case 0x2d4800:                           /* IOCTL_STORAGE_CHECK_VERIFY */
+            case 0x2d0800:                           /* IOCTL_STORAGE_CHECK_VERIFY2 */
+            case 0x24800:                            /* IOCTL_CDROM_CHECK_VERIFY */
+            case 0x74800:                            /* IOCTL_DISK_CHECK_VERIFY */
+            case 0x2d4804:                           /* IOCTL_STORAGE_MEDIA_REMOVAL: nothing is locked in */
+                return device_ioctl_complete(Event, ApcRoutine, ApcContext, IoStatusBlock, there ? STATUS_SUCCESS : 0xC0000013 /* STATUS_NO_MEDIA_IN_DEVICE */, 0);
+            case 0x70024:                            /* IOCTL_DISK_IS_WRITABLE */
+                return device_ioctl_complete(Event, ApcRoutine, ApcContext, IoStatusBlock,
+                                             !there ? 0xC0000013 : (vi.flags & MYOS_VOL_READONLY) ? 0xC00000A2 /* STATUS_MEDIA_WRITE_PROTECTED */ : STATUS_SUCCESS, 0);
+            case 0x2d1080:                           /* IOCTL_STORAGE_GET_DEVICE_NUMBER: kind, number, partition */
+                if (there && OutputBuffer && OutputBufferLength >= 12)
+                {
+                    uint8_t drive = 0; uint32_t mb; char model[41];
+
+                    myos_get_volume_info(path[0], &drive, &mb, model);
+                    ((ULONG *)OutputBuffer)[0] = (vi.flags & MYOS_VOL_CDROM) ? 2 : 7;
+                    ((ULONG *)OutputBuffer)[1] = drive;
+                    ((ULONG *)OutputBuffer)[2] = (vi.flags & MYOS_VOL_CDROM) ? ~0u : 1;
+                    return device_ioctl_complete(Event, ApcRoutine, ApcContext, IoStatusBlock, STATUS_SUCCESS, 12);
+                }
+                break;
+            case 0x2d4808:                           /* IOCTL_STORAGE_EJECT_MEDIA */
+            case 0x24808:                            /* IOCTL_CDROM_EJECT_MEDIA */
+                if (there && (vi.flags & MYOS_VOL_REMOVABLE))
+                    return device_ioctl_complete(Event, ApcRoutine, ApcContext, IoStatusBlock, myos_unmount(path[0]) == 0 ? STATUS_SUCCESS : STATUS_ACCESS_DENIED, 0);
+                break;
+            }
             return device_ioctl_complete(Event, ApcRoutine, ApcContext, IoStatusBlock,
                                          STATUS_INVALID_DEVICE_REQUEST, 0);
+        }
 
         return device_ioctl_complete(Event, ApcRoutine, ApcContext, IoStatusBlock,
                                      STATUS_INVALID_HANDLE, 0);

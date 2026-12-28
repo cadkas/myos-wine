@@ -1084,7 +1084,7 @@ static void con_alloc(int headless, const ULONG *num, const WCHAR *title, int ti
         _snprintf(args, sizeof(args) - 1, "/host %d %d %d %d %d %d %d %d %s", (int)myos_get_pid(), wr, cols, rows, show, con_at_x, con_at_y, quiet, t);
         args[sizeof(args) - 1] = 0;
         myos_set_wine_mode(0);
-        pid = myos_start_task(arch && arch[0] == 'A' && arch[1] == 'R' ? "C:\\ARM64\\TERMINAL.EXE" : "C:\\TERMINAL.EXE", args);
+        pid = myos_start_task(arch && arch[0] == 'A' && arch[1] == 'R' ? "C:\\ARM64\\MYOS\\APPS\\TERMINAL.EXE" : "C:\\MYOS\\APPS\\TERMINAL.EXE", args);
         myos_set_wine_mode(1);
         if (pid <= 0 || myos_pipe_transfer_to_pid(rd, (uint32_t)pid) < 0 ||
             myos_console_ctl(MYOS_CONSOLE_NEW, (uint64_t)wr, (uint64_t)((uint32_t)cols | (uint32_t)rows << 16), 0) < 0) show = 0;

@@ -1185,6 +1185,7 @@ __declspec(dllimport) int myos_fsize64(int fd, uint64_t *size);
  * position of the open description is not used; with MYOS_PIO_UPDATE_POS it is set to offset + n
  * afterwards (a synchronous handle).  Returns the byte count or -1. */
 #define MYOS_PIO_UPDATE_POS 1
+#define MYOS_PIO_APPEND     2        /* a write at the end of the file, wherever that is when it is carried out; kernels before 2026-12-28 take the offset */
 __declspec(dllimport) int myos_pread64(int fd, void *buf, uint32_t len, uint64_t offset, uint32_t flags);
 __declspec(dllimport) int myos_pwrite64(int fd, const void *buf, uint32_t len, uint64_t offset, uint32_t flags);
 __declspec(dllimport) int myos_ftruncate64(int fd, uint64_t new_size);
@@ -1223,6 +1224,10 @@ __declspec(dllimport) int myos_user_delete(const char *name);
 __declspec(dllimport) int myos_user_passwd(const char *name, const char *old_password, const char *new_password);
 __declspec(dllimport) int myos_logon(const char *name, const char *password);
 __declspec(dllimport) int myos_user_rename(const char *old_name, const char *new_name);   /* administrators (OOBE) */
+/* The name people read (UTF-8, up to 99 bytes, blanks and any letters); without one it is the account's name.  Set by administrators and the
+ * account itself, "" takes it away.  Everything else here takes the account's own name; accname.h finds an account by either. */
+__declspec(dllimport) int myos_user_full_name(const char *name, char *buf, int cap);
+__declspec(dllimport) int myos_user_set_full_name(const char *name, const char *full);
 
 /* Get file size by path (without opening). Returns size or -1. */
 __declspec(dllimport) int myos_file_size(const char *path);
@@ -1876,7 +1881,7 @@ typedef struct {
 __declspec(dllimport) int myos_volume_space(char letter, uint64_t *total_bytes, uint64_t *free_bytes);
 /* file system, removability, serial, label and size of the volume behind a drive letter (2026-11-20) */
 typedef struct {
-    uint32_t fs_type;              /* 1 FAT32, 2 NTFS, 3 exFAT */
+    uint32_t fs_type;              /* 1 FAT32, 2 NTFS, 3 exFAT, 4 a network drive, 5 a disc */
     uint32_t flags;                /* MYOS_VOL_REMOVABLE | MYOS_VOL_READONLY | MYOS_VOL_SYSTEM */
     uint32_t serial;
     uint32_t cluster_size;
@@ -2212,6 +2217,20 @@ typedef struct {
 #define MYOS_NETUSE_SHARES     3    /* the shares of rq->server as lines "name<TAB>type<TAB>remark" in buf; returns their number */
 #define MYOS_VOL_NETWORK       16   /* myos_volume_info flags: a network drive */
 #define MYOS_VOL_HOST          32   /* ... and it is a folder of the computer in whose window MyOS runs (VMware, VirtualBox) */
+#define MYOS_VOL_CDROM         64   /* a CD, DVD or Blu-ray disc (fs_type 5: ISO 9660 or UDF, always read-only) ... */
+#define MYOS_VOL_FILE          128  /* ... that lies in a file (myos_disc_ctl) */
+#define MYOS_VOL_UDF           256  /* its file system: UDF ... */
+#define MYOS_VOL_JOLIET        512  /* ... or ISO 9660 with Joliet's names; neither = ISO 9660 */
+#define MYOS_VOL_UDF_NEW      1024  /* UDF 2.00 or newer (Windows says of it that it knows named streams) */
+/* Discs.  MYOS_DISC_ATTACH: the file `what` (.iso, .cue / .bin, .mdf, .nrg) becomes a drive; | 'X' << 8 = that letter.  Returns the letter, or -1 and the reason in words in buf (English, for
+ * gui_tr).  myos_unmount(letter) ends it; the same call lets a CD out of its drive.
+ * MYOS_DISC_FILE: the file behind the letter `what`.  MYOS_DISC_DRIVE: the `what`-th CD drive: "D NAME", "- NAME" without a disc; -1 = no more.  MYOS_DISC_TRAY: what = drive | 0x100 to open it. */
+#define MYOS_DISC_ATTACH 0
+#define MYOS_DISC_FILE   1
+#define MYOS_DISC_DRIVE  2
+#define MYOS_DISC_TRAY   3
+#define MYOS_DISC_OPEN   0x100
+__declspec(dllimport) int myos_disc_ctl(uint32_t op, uintptr_t what, char *buf, uint32_t cap);
 /* Shared folders of this machine (SMB server SMBSRV.EXE; "net share"): the text of
  * C:\MYOS\SHARES.CFG - lines "share|NAME|PATH|rw or ro[,enc]|ACCOUNTS|COMMENT" and
  * "option|signing=required", "option|encrypt=required".  op 0 reads it into buf (returns its

@@ -2132,7 +2132,7 @@ static uint64_t stable_name_id(const char *path)
 /* Is drive `letter` an NTFS volume (myos_volume_info)?  Cached per letter for a second: a letter only
  * gets another volume when one is mounted, ejected or formatted. */
 static char volume_letter_from_path(const char *path);
-static int volume_is_ntfs(char letter)
+static int volume_fs_type(char letter)
 {
     static volatile unsigned char fs_cache[26];        /* fs_type + 1, 0 = not asked yet */
     static volatile ULONG fs_cache_at[26];
@@ -2145,8 +2145,10 @@ static int volume_is_ntfs(char letter)
         fs_cache[i] = (unsigned char)((myos_volume_info(letter, &vi) == 0 ? vi.fs_type : 0) + 1);
         fs_cache_at[i] = now;
     }
-    return fs_cache[i] == 2 + 1;                         /* fs_type 2 = NTFS */
+    return fs_cache[i] - 1;
 }
+static int volume_is_ntfs(char letter) { return volume_fs_type(letter) == 2; }
+static int volume_is_disc(char letter) { return volume_fs_type(letter) == 5; }
 
 /* The index of a file - FileInternalInformation.IndexNumber, the FileId of FileStatInformation and of
  * the directory classes; one value everywhere, Cygwin's inode numbers and Rust's same_file compare
@@ -2420,9 +2422,16 @@ static int myos_follow_final_link(char *path, size_t cap)
         n = myos_reparse_ctl(path, MYOS_REPARSE_GET, rb, sizeof(rb));
         if (n < 16 || n > (int)sizeof(rb)) break;
         tag = (ULONG)rb[0] | (ULONG)rb[1] << 8 | (ULONG)rb[2] << 16 | (ULONG)rb[3] << 24;
-        hdr = tag == 0xA000000Cu ? 20 : tag == 0xA0000003u ? 16 : 0;
+        hdr = tag == 0xA000000Cu ? 20 : tag == 0xA0000003u || tag == 0x8000001Bu ? 16 : 0;
         if (!hdr || n < hdr) break;                       /* another kind of reparse point: the file itself */
         so = rb[8] | rb[9] << 8; sl = rb[10] | rb[11] << 8;
+        if (tag == 0x8000001Bu) {                         /* a command of a package: its family, its program, the file - each with a NUL (Windows opens only the last one, when it starts a program) */
+            int at = 12, z = 0;
+            for (; at + 1 < n && z < 2; at += 2) z += !(rb[at] | rb[at + 1]);
+            for (sl = 0; at + sl + 1 < n && (rb[at + sl] | rb[at + sl + 1]); ) sl += 2;
+            if (!sl) break;
+            so = at - 16;
+        }
         relative = tag == 0xA000000Cu && (rb[16] & 1);
         if (hdr + so + sl > n) break;
         if (relative) {                                   /* relative to the folder the link is in */
@@ -5453,6 +5462,11 @@ static NTSTATUS NtCreateFile_impl(
     int is_dir = (attr_rc >= 0 && (attr & 0x10));
     int exists = attr_rc >= 0;
     ULONG open_information = FILE_OPENED;
+    /* what lies on a CD or DVD is only opened for reading, whatever would have become of it (measured: build/apptest/apps/disctree.c) */
+    if (exists && path[0] && path[1] == ':' && volume_is_disc(path[0]) &&
+        ((DesiredAccess & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | 0x40 /* FILE_DELETE_CHILD */ | DELETE | 0x000C0000 /* WRITE_DAC, WRITE_OWNER */)) ||
+         (CreateDisposition != FILE_OPEN && CreateDisposition != FILE_OPEN_IF) || (CreateOptions & FILE_DELETE_ON_CLOSE)))
+        return iosb_return(IoStatusBlock, STATUS_ACCESS_DENIED, 0);
     if (!is_dir && !(CreateOptions & FILE_DIRECTORY_FILE) && asks_for_folder(ObjectAttributes, path) &&
         (exists || (CreateDisposition != FILE_OPEN && CreateDisposition != FILE_OVERWRITE)))
         return iosb_return(IoStatusBlock, STATUS_NOT_A_DIRECTORY, 0);
@@ -6027,15 +6041,15 @@ static NTSTATUS NtWriteFile_impl(
         bytes_written = myos_pwrite64(fd, Buffer, Length, (uint64_t)ByteOffset->QuadPart, sync ? MYOS_PIO_UPDATE_POS : 0);
     } else {
         file_pos_lock_t *pos_lock = file_pos_lock_acquire(fd);   /* the seek and the write together */
-        if (ByteOffset && ByteOffset->QuadPart == -1LL) {
-            /* FILE_WRITE_TO_END_OF_FILE: append (WriteFile with offset 0xFFFFFFFF/0xFFFFFFFF) */
-            myos_fseek(fd, 0, FSEEK_END);
-        } else if (track && (track->desired_access & FILE_APPEND_DATA) &&
-                   !(track->desired_access & FILE_WRITE_DATA)) {
-            /* Handle opened for append only (FILE_APPEND_DATA without FILE_WRITE_DATA) */
-            myos_fseek(fd, 0, FSEEK_END);
-        }
-        bytes_written = myos_fwrite(fd, (const uint8_t *)Buffer, Length);
+        /* FILE_WRITE_TO_END_OF_FILE (WriteFile with offset 0xFFFFFFFF/0xFFFFFFFF), or a handle opened for appending only: the kernel finds the end and writes there in one step,
+         * so programs that append to one file at the same time do not write over each other (probe appendrace.c) */
+        uint64_t end = 0;
+        if ((ByteOffset && ByteOffset->QuadPart == -1LL) ||
+            (track && (track->desired_access & FILE_APPEND_DATA) && !(track->desired_access & FILE_WRITE_DATA))) {
+            myos_fseek64(fd, 0, FSEEK_END, &end);
+            bytes_written = myos_pwrite64(fd, Buffer, Length, end, MYOS_PIO_APPEND | MYOS_PIO_UPDATE_POS);
+        } else
+            bytes_written = myos_fwrite(fd, (const uint8_t *)Buffer, Length);
         file_pos_lock_release(pos_lock);
     }
     NTSTATUS status = (bytes_written < 0) ? (myos_get_last_error() == 11 ? (NTSTATUS)0xC0000054 /* STATUS_FILE_LOCK_CONFLICT */
@@ -8426,7 +8440,7 @@ NTSTATUS __stdcall NtQueryVolumeInformationFile(
     uint64_t total_bytes = 0, free_bytes = 0;
     ULONG cluster_size = 0, vol_fs = 1, vol_flags = 0, vol_serial = 0;
     ULONG serial_number;
-    ULONG sectors_per_unit;
+    ULONG sectors_per_unit, bytes_per_sector = 512;
     ULONGLONG total_units;
     ULONGLONG free_units;
     ULONG label_chars = 0;
@@ -8507,24 +8521,25 @@ NTSTATUS __stdcall NtQueryVolumeInformationFile(
         total_bytes = vi.total_bytes; free_bytes = vi.free_bytes; cluster_size = vi.cluster_size;
         vol_fs = vi.fs_type; vol_flags = vi.flags; vol_serial = vi.serial;
     } else {
-        static volatile ULONGLONG vol_cache[26];          /* serial | fs << 32 | flags << 40 | valid << 48 */
+        static volatile ULONGLONG vol_cache[26];          /* serial | fs << 32 | flags << 40 | valid << 56 */
         static volatile ULONG vol_cache_at[26];
         int vi_idx = (letter >= 'a' && letter <= 'z') ? letter - 'a' : letter - 'A';
         ULONG now = (ULONG)myos_uptime();
         ULONGLONG packed = (vi_idx >= 0 && vi_idx < 26) ? vol_cache[vi_idx] : 0;
-        if (!(packed >> 48) || (ULONG)(now - vol_cache_at[vi_idx]) > 100) {
+        if (!(packed >> 56) || (ULONG)(now - vol_cache_at[vi_idx]) > 100) {
             myos_volume_info_t vi;
             if (myos_volume_info(letter, &vi) != 0)
                 return iosb_return(IoStatusBlock, STATUS_INVALID_HANDLE, 0);
             packed = (ULONGLONG)vi.serial | ((ULONGLONG)(vi.fs_type & 0xFF) << 32) |
-                     ((ULONGLONG)(vi.flags & 0xFF) << 40) | (1ULL << 48);
+                     ((ULONGLONG)(vi.flags & 0xFFFF) << 40) | (1ULL << 56);
             if (vi_idx >= 0 && vi_idx < 26) { vol_cache[vi_idx] = packed; vol_cache_at[vi_idx] = now; }
         }
-        vol_serial = (ULONG)packed; vol_fs = (ULONG)(packed >> 32) & 0xFF; vol_flags = (ULONG)(packed >> 40) & 0xFF;
+        vol_serial = (ULONG)packed; vol_fs = (ULONG)(packed >> 32) & 0xFF; vol_flags = (ULONG)(packed >> 40) & 0xFFFF;
         cluster_size = 4096;
     }
 
-    sectors_per_unit = cluster_size / 512;
+    if (vol_fs == 5) bytes_per_sector = 2048;            /* a disc */
+    sectors_per_unit = cluster_size / bytes_per_sector;
     if (!sectors_per_unit) sectors_per_unit = 1;
     total_units = total_bytes / cluster_size;
     free_units = free_bytes / cluster_size;
@@ -8567,7 +8582,7 @@ NTSTATUS __stdcall NtQueryVolumeInformationFile(
             info->TotalAllocationUnits.QuadPart = total_units;
             info->AvailableAllocationUnits.QuadPart = free_units;
             info->SectorsPerAllocationUnit = sectors_per_unit;
-            info->BytesPerSector = 512;
+            info->BytesPerSector = bytes_per_sector;
             if (IoStatusBlock) { IoStatusBlock->Status = STATUS_SUCCESS; IoStatusBlock->Information = sizeof(*info); }
             return STATUS_SUCCESS;
         }
@@ -8579,6 +8594,10 @@ NTSTATUS __stdcall NtQueryVolumeInformationFile(
              * is a raw device handle) - kernelbase's GetDriveTypeW said DRIVE_UNKNOWN for C: before */
             info->DeviceType = 0x00000008;                /* FILE_DEVICE_DISK_FILE_SYSTEM */
             info->Characteristics = (vol_flags & MYOS_VOL_REMOVABLE) ? 0x00000001 /* FILE_REMOVABLE_MEDIA */ : 0;
+            if (vol_flags & MYOS_VOL_CDROM) {             /* measured (disctree.c): FILE_DEVICE_CD_ROM; removable, mounted, secure open */
+                info->DeviceType = 0x00000002;
+                info->Characteristics = 0x00000121;
+            }
             if (vol_flags & MYOS_VOL_NETWORK) {           /* a share (kernel fs/smbfs.c): GetDriveType says DRIVE_REMOTE */
                 info->DeviceType = 0x00000014;            /* FILE_DEVICE_NETWORK_FILE_SYSTEM */
                 info->Characteristics = 0x00000010;       /* FILE_REMOTE_DEVICE */
@@ -8593,33 +8612,39 @@ NTSTATUS __stdcall NtQueryVolumeInformationFile(
             static const WCHAR fs_fat32[] = { 'F','A','T','3','2' };
             static const WCHAR fs_ntfs[] = { 'N','T','F','S' };
             static const WCHAR fs_exfat[] = { 'e','x','F','A','T' };
+            static const WCHAR fs_cdfs[] = { 'C','D','F','S' };
+            static const WCHAR fs_udf[] = { 'U','D','F' };
+            const int udf = (vol_flags & MYOS_VOL_UDF) != 0, joliet = (vol_flags & MYOS_VOL_JOLIET) != 0;
+            ULONG longest = 255, attributes = FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK;
             /* a network share (4) answers "NTFS" like most servers do, without the capabilities
              * the SMB client does not carry (ACLs, named streams, hard links) */
-            const WCHAR *fsname = vol_fs == 2 || vol_fs == 4 ? fs_ntfs : vol_fs == 3 ? fs_exfat : fs_fat32;
-            ULONG fsbytes = vol_fs == 2 || vol_fs == 4 ? (ULONG)sizeof(fs_ntfs) : vol_fs == 3 ? (ULONG)sizeof(fs_exfat) : (ULONG)sizeof(fs_fat32);
+            const WCHAR *fsname = vol_fs == 2 || vol_fs == 4 ? fs_ntfs : vol_fs == 3 ? fs_exfat : vol_fs == 5 ? udf ? fs_udf : fs_cdfs : fs_fat32;
+            ULONG fsbytes = vol_fs == 2 || vol_fs == 4 ? (ULONG)sizeof(fs_ntfs) : vol_fs == 3 ? (ULONG)sizeof(fs_exfat) :
+                            vol_fs == 5 ? udf ? (ULONG)sizeof(fs_udf) : (ULONG)sizeof(fs_cdfs) : (ULONG)sizeof(fs_fat32);
             ULONG fixed = (ULONG)offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
             ULONG needed = fixed + fsbytes;
             FILE_FS_ATTRIBUTE_INFORMATION *info = (FILE_FS_ATTRIBUTE_INFORMATION *)FsInformation;
             /* like FileFsVolumeInformation: a name that does not fit is cut, STATUS_BUFFER_OVERFLOW */
             if (Length < fixed) return iosb_return(IoStatusBlock, STATUS_INFO_LENGTH_MISMATCH, 0);
+            if (vol_fs == 2)
+                attributes |= 0x00000008 /* FILE_PERSISTENT_ACLS */ | 0x00000040 /* FILE_SUPPORTS_SPARSE_FILES */ | 0x00000080 /* FILE_SUPPORTS_REPARSE_POINTS */ | 0x00040000 /* FILE_NAMED_STREAMS */ |
+                              0x00400000 /* FILE_SUPPORTS_HARD_LINKS */ | 0x01000000 /* FILE_SUPPORTS_OPEN_BY_FILE_ID */;
+            if (vol_flags & MYOS_VOL_READONLY) attributes |= 0x00080000;                    /* FILE_READ_ONLY_VOLUME */
+            if (vol_fs == 5) {                                                             /* measured (disctree.c) */
+                attributes = udf ? (vol_flags & MYOS_VOL_UDF_NEW) ? 0x014C0207 : 0x01480207 : joliet ? 0x01080005 : 0x01080001;
+                longest = udf ? 254 : joliet ? 110 : 221;
+            }
             if (Length < needed) {
                 memset(info, 0, Length);
-                info->FileSystemAttributes = FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK;
-                if (vol_fs == 2)
-                    info->FileSystemAttributes |= 0x00000008 | 0x00000040 | 0x00000080 | 0x00040000 | 0x00400000 | 0x01000000;
-                if (vol_flags & MYOS_VOL_READONLY) info->FileSystemAttributes |= 0x00080000;
-                info->MaximumComponentNameLength = 255;
+                info->FileSystemAttributes = attributes;
+                info->MaximumComponentNameLength = longest;
                 info->FileSystemNameLength = fsbytes;
                 if (Length > fixed) memcpy(info->FileSystemName, fsname, (Length - fixed) & ~1u);
                 return iosb_return(IoStatusBlock, STATUS_BUFFER_OVERFLOW, Length & ~1u);
             }
             memset(info, 0, needed);
-            info->FileSystemAttributes = FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK;
-            if (vol_fs == 2)
-                info->FileSystemAttributes |= 0x00000008 /* FILE_PERSISTENT_ACLS */ | 0x00000040 /* FILE_SUPPORTS_SPARSE_FILES */ | 0x00000080 /* FILE_SUPPORTS_REPARSE_POINTS */ | 0x00040000 /* FILE_NAMED_STREAMS */ |
-                                              0x00400000 /* FILE_SUPPORTS_HARD_LINKS */ | 0x01000000 /* FILE_SUPPORTS_OPEN_BY_FILE_ID */;
-            if (vol_flags & MYOS_VOL_READONLY) info->FileSystemAttributes |= 0x00080000;   /* FILE_READ_ONLY_VOLUME */
-            info->MaximumComponentNameLength = 255;
+            info->FileSystemAttributes = attributes;
+            info->MaximumComponentNameLength = longest;
             info->FileSystemNameLength = fsbytes;
             memcpy(info->FileSystemName, fsname, fsbytes);
             if (IoStatusBlock) { IoStatusBlock->Status = STATUS_SUCCESS; IoStatusBlock->Information = needed; }
@@ -8633,7 +8658,7 @@ NTSTATUS __stdcall NtQueryVolumeInformationFile(
             info->CallerAvailableAllocationUnits.QuadPart = free_units;
             info->ActualAvailableAllocationUnits.QuadPart = free_units;
             info->SectorsPerAllocationUnit = sectors_per_unit;
-            info->BytesPerSector = 512;
+            info->BytesPerSector = bytes_per_sector;
             if (IoStatusBlock) { IoStatusBlock->Status = STATUS_SUCCESS; IoStatusBlock->Information = sizeof(*info); }
             return STATUS_SUCCESS;
         }

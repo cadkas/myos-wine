@@ -5152,7 +5152,8 @@ static BOOL broadcast_message( struct send_message_info *info, DWORD_PTR *res_pt
     HWND *list;
 
     /* MyOS: the windows of all programs.  Another program must not hold this one up: it has half a second for its answer, a thread that
-     * let one go by is not asked again, and after three seconds the rest of them is left out (the answers are thrown away anyway).
+     * let one go by is not asked again, and once somebody did, the rest of them is left out after three seconds (the answers are thrown
+     * away anyway).  While all answer, all are told, however many windows there are.
      * A posted message goes to windows without an owner only, as on Windows. */
     if (is_message_broadcastable( info->msg ) &&
         (list = list_everybodys_windows()))
@@ -5178,7 +5179,7 @@ static BOOL broadcast_message( struct send_message_info *info, DWORD_PTR *res_pt
                 DWORD k;
 
                 for (k = 0; k < late_count && late[k] != tid; k++) ;
-                if (k < late_count || NtGetTickCount() - start > 3000) continue;
+                if (k < late_count || NtGetTickCount() - start > (late_count ? 3000 : 20000)) continue;
                 flags |= SMTO_ABORTIFHUNG;
                 if (!timeout || timeout > 500) timeout = 500;
                 RtlSetLastWin32Error( 0 );

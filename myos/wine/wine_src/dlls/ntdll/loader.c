@@ -3448,6 +3448,55 @@ static int myos_native_path_dir( const WCHAR *s, SIZE_T n )
 }
 
 
+/* MyOS: a program from a package (C:\Program Files\WindowsApps\<full name>\...) finds libraries in its package and in
+ * the frameworks the package needs, before it looks anywhere else, as on Windows.  WINGET.EXE has written the folders
+ * down with the package: "C:\...;C:\..."  (userland/winget/wg_msix.c). */
+static WCHAR *package_path;         /* ends with a ';' */
+static int package_path_len;        /* 0: not in a package */
+
+static void init_package_path(void)
+{
+    static const WCHAR apps[] = L"C:\\Program Files\\WindowsApps\\";
+    static const WCHAR repo[] = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\";
+    const WCHAR *image = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer, *end;
+    UNICODE_STRING name = RTL_CONSTANT_STRING( L"LibraryPath" ), str;
+    KEY_VALUE_PARTIAL_INFORMATION *info;
+    WCHAR key[ARRAY_SIZE(repo) + 130];
+    HANDLE root, hkey;
+    OBJECT_ATTRIBUTES attr;
+    ULONG size = 0x3000, len;
+
+    if (!image || wcsnicmp( image, apps, ARRAY_SIZE(apps) - 1 )) return;
+    image += ARRAY_SIZE(apps) - 1;
+    if (!(end = wcschr( image, '\\' )) || end - image > 127) return;
+    wcscpy( key, repo );
+    memcpy( key + ARRAY_SIZE(repo) - 1, image, (end - image) * sizeof(WCHAR) );
+    key[ARRAY_SIZE(repo) - 1 + (end - image)] = 0;
+    if (RtlOpenCurrentUser( KEY_READ, &root )) return;
+    RtlInitUnicodeString( &str, key );
+    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, root, NULL );
+    if (!NtOpenKey( &hkey, KEY_READ, &attr ))
+    {
+        if ((info = RtlAllocateHeap( GetProcessHeap(), 0, size + 2 * sizeof(WCHAR) )))
+        {
+            if (!NtQueryValueKey( hkey, &name, KeyValuePartialInformation, info, size, &size ) && info->Type == REG_SZ)
+            {
+                len = info->DataLength / sizeof(WCHAR);
+                package_path = (WCHAR *)info;
+                memmove( package_path, info->Data, len * sizeof(WCHAR) );
+                while (len && (!package_path[len - 1] || package_path[len - 1] == ';')) len--;
+                if (len) package_path[len++] = ';';
+                package_path[len] = 0;
+                package_path_len = len;
+            }
+            else RtlFreeHeap( GetProcessHeap(), 0, info );
+        }
+        NtClose( hkey );
+    }
+    NtClose( root );
+}
+
+
 /******************************************************************
  *           get_dll_load_path
  */
@@ -3456,7 +3505,7 @@ static NTSTATUS get_dll_load_path( LPCWSTR module, LPCWSTR dll_dir, ULONG safe_m
     const WCHAR *mod_end = module;
     UNICODE_STRING name = RTL_CONSTANT_STRING( L"PATH" ), value;
     WCHAR *p, *ret;
-    int len = ARRAY_SIZE(system_path) + 1, path_len = 0;
+    int len = ARRAY_SIZE(system_path) + 1 + package_path_len, path_len = 0;
 
     if (module)
     {
@@ -3475,6 +3524,7 @@ static NTSTATUS get_dll_load_path( LPCWSTR module, LPCWSTR dll_dir, ULONG safe_m
     if (!(p = ret = RtlAllocateHeap( GetProcessHeap(), 0, path_len + len * sizeof(WCHAR) )))
         return STATUS_NO_MEMORY;
 
+    if (package_path_len) p = append_path( p, package_path, package_path_len - 1 );
     p = append_path( p, module, mod_end - module );
     if (dll_dir) p = append_path( p, dll_dir, -1 );
     else if (!safe_mode) p = append_path( p, L".", -1 );
@@ -3513,7 +3563,7 @@ static NTSTATUS get_dll_load_path_search_flags( LPCWSTR module, DWORD flags, WCH
     const WCHAR *image = NULL, *mod_end, *image_end;
     struct dll_dir_entry *dir;
     WCHAR *p, *ret;
-    int len = 1;
+    int len = 1 + package_path_len;
 
     if (flags & LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
         flags |= (LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
@@ -3549,6 +3599,7 @@ static NTSTATUS get_dll_load_path_search_flags( LPCWSTR module, DWORD flags, WCH
     if ((p = ret = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) )))
     {
         if (module) p = append_path( p, module, mod_end - module );
+        if (image && package_path_len) p = append_path( p, package_path, package_path_len - 1 );
         if (image) p = append_path( p, image, image_end - image );
         if (flags & LOAD_LIBRARY_SEARCH_USER_DIRS)
         {
@@ -6002,8 +6053,9 @@ void loader_init( CONTEXT *context, void **entry )
         loader_startup_logf( "open_known_dll_ntdir done" );
         DbgPrint("[WINE-LDR] open_known_dll_ntdir done\n");
 
+        init_package_path();
         default_load_path = peb->ProcessParameters->DllPath.Buffer;
-        if (!default_load_path || !default_load_path[0])
+        if (!default_load_path || !default_load_path[0] || package_path_len)
             get_dll_load_path( peb->ProcessParameters->ImagePathName.Buffer, NULL, dll_safe_mode, &default_load_path );
         else
         {
