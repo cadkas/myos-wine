@@ -28,7 +28,13 @@ static const struct
 }
 present_contracts[] =
 {
-    { L"Windows.Foundation.UniversalApiContract", 10, },
+    /* MyOS (0229): Windows 11 25H2 (26200) - what a program asks for when it wants to know which Windows it runs on.  Of the
+     * smaller contracts only those whose classes are here. */
+    { L"Windows.Foundation.UniversalApiContract", 19, },
+    { L"Windows.Foundation.FoundationContract", 4, },
+    { L"Windows.ApplicationModel.FullTrustAppContract", 2, },
+    { L"Windows.ApplicationModel.StartupTaskContract", 3, },
+    { L"Windows.Security.EnterpriseData.EnterpriseDataContract", 5, },
 };
 
 static BOOLEAN is_api_contract_present( const HSTRING hname, unsigned int version )
