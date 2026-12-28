@@ -51,7 +51,25 @@ struct cryptcat
     GUID      subject;
     DWORD     attr_count;
     CRYPTCATATTRIBUTE *attr;
+    struct catattr *cat_attrs;      /* MyOS: the catalogue's own attributes ... */
+    DWORD     cat_attr_count;
+    struct catmember *members;      /* ... and its members, one per entry of inner */
 };
+
+/* MyOS: a name with a value, and a member with its attributes.  They are read when somebody asks for them and stay valid until the catalogue is closed, as on Windows. */
+struct catattr
+{
+    CRYPTCATATTRIBUTE info;
+    CAT_NAMEVALUE *value;
+};
+struct catmember
+{
+    CRYPTCATMEMBER info;
+    struct catattr *attrs;
+    DWORD attr_count;
+    BOOL  read, good;
+};
+static void free_members( struct cryptcat *cc );
 
 struct catadmin
 {
@@ -738,6 +756,7 @@ BOOL WINAPI CryptCATClose(HANDLE hCatalog)
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+    free_members(cc);
     free(cc->attr);
     free(cc->inner);
     CryptMsgClose(cc->msg);
@@ -748,22 +767,259 @@ BOOL WINAPI CryptCATClose(HANDLE hCatalog)
     return TRUE;
 }
 
+/* MyOS: until 2026-12 the functions below only knew how to enumerate members; attributes and looking a member up by its tag were stubs.  What they answer was measured on
+ * Windows 11 (build/apptest/apps/catread.c). */
+#define CAT_MEMBERINFO2_OBJID "1.3.6.1.4.1.311.12.2.3"        /* catalogues of version 2 */
+#define CATALOG_LIST_MEMBER2_OBJID "1.3.6.1.4.1.311.12.1.3"
+
+static struct cryptcat *get_catalog( HANDLE handle )
+{
+    struct cryptcat *cc = handle;
+
+    if (handle && handle != INVALID_HANDLE_VALUE && cc->magic == CRYPTCAT_MAGIC) return cc;
+    SetLastError( ERROR_INVALID_PARAMETER );
+    return NULL;
+}
+
+static BOOL add_name_value( struct cryptcat *cc, const CRYPT_DATA_BLOB *blob, struct catattr **attrs, DWORD *count )
+{
+    CAT_NAMEVALUE *value;
+    struct catattr *list;
+    DWORD size;
+
+    if (!CryptDecodeObject( cc->encoding, CAT_NAMEVALUE_OBJID, blob->pbData, blob->cbData, 0, NULL, &size )) return FALSE;
+    if (!(value = malloc( size ))) return FALSE;
+    if (!CryptDecodeObject( cc->encoding, CAT_NAMEVALUE_OBJID, blob->pbData, blob->cbData, 0, value, &size ) ||
+        !(list = realloc( *attrs, (*count + 1) * sizeof(*list) )))
+    {
+        free( value );
+        return FALSE;
+    }
+    *attrs = list;
+    list += (*count)++;
+    memset( list, 0, sizeof(*list) );
+    list->info.cbStruct = sizeof(list->info);
+    list->info.pwszReferenceTag = value->pwszTag;
+    list->info.dwAttrTypeAndAction = value->fdwFlags;
+    list->info.cbValue = value->Value.cbData;
+    list->info.pbValue = value->Value.pbData;
+    list->value = value;
+    return TRUE;
+}
+
+/* told backwards, like the members */
+static void turn_attrs( struct catattr *attrs, DWORD count )
+{
+    DWORD i;
+
+    for (i = 0; i < count / 2; i++)
+    {
+        struct catattr tmp = attrs[i];
+        attrs[i] = attrs[count - 1 - i];
+        attrs[count - 1 - i] = tmp;
+    }
+    for (i = 0; i < count; i++) attrs[i].info.dwReserved = i;
+}
+
+static void free_attrs( struct catattr *attrs, DWORD count )
+{
+    DWORD i;
+    for (i = 0; i < count; i++) free( attrs[i].value );
+    free( attrs );
+}
+
+static void free_members( struct cryptcat *cc )
+{
+    DWORD i;
+
+    for (i = 0; cc->members && i < cc->inner->cCTLEntry; i++)
+    {
+        free( cc->members[i].info.pIndirectData );
+        free( cc->members[i].info.pwszReferenceTag );
+        free_attrs( cc->members[i].attrs, cc->members[i].attr_count );
+    }
+    free( cc->members );
+    free_attrs( cc->cat_attrs, cc->cat_attr_count );
+}
+
+/* the hash alone stands for a member of version 2 with SHA-1 */
+static SIP_INDIRECT_DATA *data_from_hash( const CRYPT_DATA_BLOB *hash )
+{
+    static char cab[] = SPC_CAB_DATA_OBJID, sha1[] = szOID_OIWSEC_sha1, sha256[] = szOID_NIST_sha256;
+    static WCHAR empty[] = L"";
+    static SPC_LINK link = { SPC_FILE_LINK_CHOICE };
+    SIP_INDIRECT_DATA *data;
+
+    if (!(data = calloc( 1, sizeof(*data) + hash->cbData ))) return NULL;
+    link.pwszFile = empty;
+    data->Data.pszObjId = cab;
+    data->Data.Value.cbData = sizeof(link);         /* the structure as it is, not encoded: so does native */
+    data->Data.Value.pbData = (BYTE *)&link;
+    data->DigestAlgorithm.pszObjId = hash->cbData == 32 ? sha256 : sha1;
+    data->Digest.cbData = hash->cbData;
+    data->Digest.pbData = (BYTE *)(data + 1);
+    memcpy( data + 1, hash->pbData, hash->cbData );
+    return data;
+}
+
+static BOOL read_member( struct cryptcat *cc, struct catmember *cm, DWORD index )
+{
+    static const GUID pe = { 0xc689aab8, 0x8e78, 0x11d0, {0x8c,0x47,0x00,0xc0,0x4f,0xc2,0x95,0xee} };
+    static const GUID cab = { 0xc689aaba, 0x8e78, 0x11d0, {0x8c,0x47,0x00,0xc0,0x4f,0xc2,0x95,0xee} };
+    static const GUID flat = { 0xde351a42, 0x8e59, 0x11d0, {0x8c,0x47,0x00,0xc0,0x4f,0xc2,0x95,0xee} };
+    const CTL_ENTRY *entry = &cc->inner->rgCTLEntry[cc->inner->cCTLEntry - index - 1];      /* listed backwards, like native */
+    const CRYPT_DATA_BLOB *id = &entry->SubjectIdentifier;
+    CRYPTCATMEMBER *member = &cm->info;
+    DWORD size, i, k;
+
+    if (cm->read) return cm->good;
+    cm->read = TRUE;
+    member->cbStruct = sizeof(*member);
+    member->gSubjectType = cc->subject;
+    member->dwCertVersion = cc->inner->dwVersion;
+    member->dwReserved = index;
+    member->hReserved = cc;
+
+    for (i = 0; i < entry->cAttribute; i++)
+    {
+        const CRYPT_ATTRIBUTE *attr = entry->rgAttribute + i;
+
+        if (!strcmp( attr->pszObjId, CAT_NAMEVALUE_OBJID ))
+        {
+            for (k = 0; k < attr->cValue; k++) add_name_value( cc, &attr->rgValue[k], &cm->attrs, &cm->attr_count );
+            continue;
+        }
+        if (attr->cValue != 1)
+        {
+            WARN( "%s has %lu values\n", debugstr_a(attr->pszObjId), attr->cValue );
+            continue;
+        }
+        if (!strcmp( attr->pszObjId, CAT_MEMBERINFO_OBJID ))
+        {
+            CAT_MEMBERINFO *mi;
+            UNICODE_STRING guid;
+
+            member->sEncodedMemberInfo = *attr->rgValue;
+            if (!CryptDecodeObject( cc->encoding, CAT_MEMBERINFO_OBJID, attr->rgValue->pbData, attr->rgValue->cbData, 0, NULL, &size )) return FALSE;
+            if (!(mi = malloc( size ))) return FALSE;
+            if (!CryptDecodeObject( cc->encoding, CAT_MEMBERINFO_OBJID, attr->rgValue->pbData, attr->rgValue->cbData, 0, mi, &size ))
+            {
+                free( mi );
+                return FALSE;
+            }
+            member->dwCertVersion = mi->dwCertVersion;
+            RtlInitUnicodeString( &guid, mi->pwszSubjGuid );
+            RtlGUIDFromString( &guid, &member->gSubjectType );
+            free( mi );
+        }
+        else if (!strcmp( attr->pszObjId, CAT_MEMBERINFO2_OBJID ))
+        {
+            member->sEncodedMemberInfo = *attr->rgValue;
+            member->dwCertVersion = 0x200;
+            member->gSubjectType = attr->rgValue->cbData && attr->rgValue->pbData[0] == 0x80 ? pe : attr->rgValue->cbData && attr->rgValue->pbData[0] == 0x81 ? cab : flat;
+        }
+        else if (!strcmp( attr->pszObjId, SPC_INDIRECT_DATA_OBJID ))
+        {
+            /* SPC_INDIRECT_DATA_CONTENT is equal to SIP_INDIRECT_DATA */
+            member->sEncodedIndirectData = *attr->rgValue;
+            if (member->pIndirectData || !CryptDecodeObject( cc->encoding, SPC_INDIRECT_DATA_OBJID, attr->rgValue->pbData, attr->rgValue->cbData, 0, NULL, &size )) return FALSE;
+            if (!(member->pIndirectData = malloc( size ))) return FALSE;
+            if (!CryptDecodeObject( cc->encoding, SPC_INDIRECT_DATA_OBJID, attr->rgValue->pbData, attr->rgValue->cbData, 0, member->pIndirectData, &size )) return FALSE;
+            if (member->pIndirectData->DigestAlgorithm.Parameters.cbData == 2 && member->pIndirectData->DigestAlgorithm.Parameters.pbData[0] == 5)
+            {
+                member->pIndirectData->DigestAlgorithm.Parameters.cbData = 0;        /* NULL counts as none */
+                member->pIndirectData->DigestAlgorithm.Parameters.pbData = NULL;
+            }
+        }
+        else WARN( "unknown attribute %s\n", debugstr_a(attr->pszObjId) );
+    }
+    turn_attrs( cm->attrs, cm->attr_count );
+
+    /* the tag: a text in version 1, the hash itself in version 2 */
+    if (cc->inner->SubjectAlgorithm.pszObjId && !strcmp( cc->inner->SubjectAlgorithm.pszObjId, CATALOG_LIST_MEMBER2_OBJID ))
+    {
+        if (!(member->pwszReferenceTag = malloc( (2 * id->cbData + 1) * sizeof(WCHAR) ))) return FALSE;
+        for (i = 0; i < id->cbData; i++)
+        {
+            member->pwszReferenceTag[2 * i] = L"0123456789ABCDEF"[id->pbData[i] >> 4];
+            member->pwszReferenceTag[2 * i + 1] = L"0123456789ABCDEF"[id->pbData[i] & 15];
+        }
+        member->pwszReferenceTag[2 * i] = 0;
+        if (!member->pIndirectData && !(member->pIndirectData = data_from_hash( id ))) return FALSE;
+    }
+    else
+    {
+        if (!(member->pwszReferenceTag = calloc( 1, id->cbData + 2 * sizeof(WCHAR) ))) return FALSE;
+        memcpy( member->pwszReferenceTag, id->pbData, id->cbData );
+    }
+    if (!member->sEncodedMemberInfo.cbData || !member->pIndirectData)
+    {
+        WARN( "member %lu is not complete\n", index );
+        SetLastError( CRYPT_E_ATTRIBUTES_MISSING );
+        return FALSE;
+    }
+    return cm->good = TRUE;
+}
+
+static struct catmember *get_member( struct cryptcat *cc, DWORD index )
+{
+    if (!cc->inner || index >= cc->inner->cCTLEntry) return NULL;
+    if (!cc->members && !(cc->members = calloc( cc->inner->cCTLEntry, sizeof(*cc->members) )))
+    {
+        SetLastError( ERROR_OUTOFMEMORY );
+        return NULL;
+    }
+    return read_member( cc, &cc->members[index], index ) ? &cc->members[index] : NULL;
+}
+
+/* the member a program shows us, when it is one of this catalogue */
+static struct catmember *check_member( struct cryptcat *cc, CRYPTCATMEMBER *member )
+{
+    struct catmember *cm = CONTAINING_RECORD( member, struct catmember, info );
+
+    if (member && cc->members && cm >= cc->members && cm < cc->members + cc->inner->cCTLEntry && cm->good) return cm;
+    SetLastError( ERROR_INVALID_PARAMETER );
+    return NULL;
+}
+
+static void read_cat_attrs( struct cryptcat *cc )
+{
+    DWORD i;
+
+    if (cc->cat_attrs || !cc->inner) return;
+    for (i = 0; i < cc->inner->cExtension; i++)
+        if (!strcmp( cc->inner->rgExtension[i].pszObjId, CAT_NAMEVALUE_OBJID )) add_name_value( cc, &cc->inner->rgExtension[i].Value, &cc->cat_attrs, &cc->cat_attr_count );
+    turn_attrs( cc->cat_attrs, cc->cat_attr_count );
+}
+
+static CRYPTCATATTRIBUTE *find_attr( struct catattr *attrs, DWORD count, const WCHAR *tag )
+{
+    DWORD i;
+
+    for (i = 0; tag && i < count; i++) if (!wcsicmp( attrs[i].info.pwszReferenceTag, tag )) return &attrs[i].info;
+    SetLastError( CRYPT_E_NOT_FOUND );
+    return NULL;
+}
+
+static CRYPTCATATTRIBUTE *next_attr( struct catattr *attrs, DWORD count, CRYPTCATATTRIBUTE *prev )
+{                                                   /* (at the end the last error stays what it was) */
+    DWORD i = prev ? CONTAINING_RECORD( prev, struct catattr, info ) - attrs + 1 : 0;
+
+    return i < count ? &attrs[i].info : NULL;
+}
+
 /***********************************************************************
  *      CryptCATGetAttrInfo  (WINTRUST.@)
  */
 CRYPTCATATTRIBUTE * WINAPI CryptCATGetAttrInfo(HANDLE hCatalog, CRYPTCATMEMBER *member, LPWSTR tag)
 {
-    struct cryptcat *cc = hCatalog;
+    struct cryptcat *cc;
+    struct catmember *cm;
 
-    FIXME("%p, %p, %s\n", hCatalog, member, debugstr_w(tag));
+    TRACE("%p, %p, %s\n", hCatalog, member, debugstr_w(tag));
 
-    if (!hCatalog || hCatalog == INVALID_HANDLE_VALUE || cc->magic != CRYPTCAT_MAGIC)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return NULL;
-    }
-    SetLastError(CRYPT_E_NOT_FOUND);
-    return NULL;
+    if (!(cc = get_catalog( hCatalog )) || !(cm = check_member( cc, member ))) return NULL;
+    return find_attr( cm->attrs, cm->attr_count, tag );
 }
 
 /***********************************************************************
@@ -771,32 +1027,27 @@ CRYPTCATATTRIBUTE * WINAPI CryptCATGetAttrInfo(HANDLE hCatalog, CRYPTCATMEMBER *
  */
 CRYPTCATATTRIBUTE * WINAPI CryptCATGetCatAttrInfo(HANDLE hCatalog, LPWSTR tag)
 {
-    struct cryptcat *cc = hCatalog;
+    struct cryptcat *cc;
 
-    FIXME("%p, %s\n", hCatalog, debugstr_w(tag));
+    TRACE("%p, %s\n", hCatalog, debugstr_w(tag));
 
-    if (!hCatalog || hCatalog == INVALID_HANDLE_VALUE || cc->magic != CRYPTCAT_MAGIC)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return NULL;
-    }
-    SetLastError(CRYPT_E_NOT_FOUND);
-    return NULL;
+    if (!(cc = get_catalog( hCatalog ))) return NULL;
+    read_cat_attrs( cc );
+    return find_attr( cc->cat_attrs, cc->cat_attr_count, tag );
 }
 
 CRYPTCATMEMBER * WINAPI CryptCATGetMemberInfo(HANDLE hCatalog, LPWSTR tag)
 {
-    struct cryptcat *cc = hCatalog;
+    struct cryptcat *cc;
+    struct catmember *cm;
+    DWORD i;
 
-    FIXME("%p, %s\n", hCatalog, debugstr_w(tag));
+    TRACE("%p, %s\n", hCatalog, debugstr_w(tag));
 
-    if (!hCatalog || hCatalog == INVALID_HANDLE_VALUE || cc->magic != CRYPTCAT_MAGIC)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return NULL;
-    }
-    SetLastError(CRYPT_E_NOT_FOUND);
-    return NULL;
+    if (!(cc = get_catalog( hCatalog ))) return NULL;
+    for (i = 0; tag && cc->inner && i < cc->inner->cCTLEntry; i++)
+        if ((cm = get_member( cc, i )) && !wcscmp( cm->info.pwszReferenceTag, tag )) return &cm->info;
+    return NULL;            /* (the last error stays what it was) */
 }
 
 /***********************************************************************
@@ -804,17 +1055,13 @@ CRYPTCATMEMBER * WINAPI CryptCATGetMemberInfo(HANDLE hCatalog, LPWSTR tag)
  */
 CRYPTCATATTRIBUTE * WINAPI CryptCATEnumerateAttr(HANDLE hCatalog, CRYPTCATMEMBER *member, CRYPTCATATTRIBUTE *prev)
 {
-    struct cryptcat *cc = hCatalog;
+    struct cryptcat *cc;
+    struct catmember *cm;
 
-    FIXME("%p, %p, %p\n", hCatalog, member, prev);
+    TRACE("%p, %p, %p\n", hCatalog, member, prev);
 
-    if (!hCatalog || hCatalog == INVALID_HANDLE_VALUE || cc->magic != CRYPTCAT_MAGIC)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return NULL;
-    }
-    SetLastError(CRYPT_E_NOT_FOUND);
-    return NULL;
+    if (!(cc = get_catalog( hCatalog )) || !(cm = check_member( cc, member ))) return NULL;
+    return next_attr( cm->attrs, cm->attr_count, prev );
 }
 
 /***********************************************************************
@@ -822,17 +1069,14 @@ CRYPTCATATTRIBUTE * WINAPI CryptCATEnumerateAttr(HANDLE hCatalog, CRYPTCATMEMBER
  */
 CRYPTCATATTRIBUTE * WINAPI CryptCATEnumerateCatAttr(HANDLE hCatalog, CRYPTCATATTRIBUTE *prev)
 {
-    struct cryptcat *cc = hCatalog;
+    struct cryptcat *cc;
 
-    FIXME("%p, %p\n", hCatalog, prev);
+    TRACE("%p, %p\n", hCatalog, prev);
 
-    if (!hCatalog || hCatalog == INVALID_HANDLE_VALUE || cc->magic != CRYPTCAT_MAGIC)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return NULL;
-    }
-    SetLastError(CRYPT_E_NOT_FOUND);
-    return NULL;
+    if (!(cc = get_catalog( hCatalog ))) return NULL;
+    read_cat_attrs( cc );
+    if (!(prev = next_attr( cc->cat_attrs, cc->cat_attr_count, prev ))) SetLastError( CRYPT_E_NOT_FOUND );
+    return prev;
 }
 
 /***********************************************************************
@@ -840,151 +1084,19 @@ CRYPTCATATTRIBUTE * WINAPI CryptCATEnumerateCatAttr(HANDLE hCatalog, CRYPTCATATT
  */
 CRYPTCATMEMBER * WINAPI CryptCATEnumerateMember(HANDLE hCatalog, CRYPTCATMEMBER *prev)
 {
-    struct cryptcat *cc = hCatalog;
-    CRYPTCATMEMBER *member = prev;
-    CTL_ENTRY *entry;
-    DWORD size, i;
+    struct cryptcat *cc;
+    struct catmember *cm;
 
     TRACE("%p, %p\n", hCatalog, prev);
 
-    if (!hCatalog || hCatalog == INVALID_HANDLE_VALUE || cc->magic != CRYPTCAT_MAGIC)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return NULL;
-    }
-
+    if (!(cc = get_catalog( hCatalog ))) return NULL;
     if (!cc->inner)  /* MyOS (0161): the file is no catalog, or a new empty one */
     {
-        SetLastError(ERROR_INVALID_PARAMETER);
+        SetLastError( ERROR_INVALID_PARAMETER );
         return NULL;
     }
-
-    /* dumping the contents makes me think that dwReserved is the iteration number */
-    if (!member)
-    {
-        if (!(member = malloc(sizeof(*member))))
-        {
-            SetLastError(ERROR_OUTOFMEMORY);
-            return NULL;
-        }
-        member->cbStruct = sizeof(*member);
-        member->pwszFileName = member->pwszReferenceTag = NULL;
-        member->dwReserved = 0;
-        member->hReserved = NULL;
-        member->gSubjectType = cc->subject;
-        member->fdwMemberFlags = 0;
-        member->pIndirectData = NULL;
-        member->dwCertVersion = cc->inner->dwVersion;
-    }
-    else member->dwReserved++;
-
-    if (member->dwReserved >= cc->inner->cCTLEntry)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        goto error;
-    }
-
-    /* list them backwards, like native */
-    entry = &cc->inner->rgCTLEntry[cc->inner->cCTLEntry - member->dwReserved - 1];
-
-    member->sEncodedIndirectData.cbData = member->sEncodedMemberInfo.cbData = 0;
-    member->sEncodedIndirectData.pbData = member->sEncodedMemberInfo.pbData = NULL;
-    free(member->pIndirectData);
-    member->pIndirectData = NULL;
-
-    for (i = 0; i < entry->cAttribute; i++)
-    {
-        CRYPT_ATTRIBUTE *attr = entry->rgAttribute + i;
-
-        if (attr->cValue != 1)
-        {
-            ERR("Can't handle attr->cValue of %lu\n", attr->cValue);
-            continue;
-        }
-        if (!strcmp(attr->pszObjId, CAT_MEMBERINFO_OBJID))
-        {
-            CAT_MEMBERINFO *mi;
-            BOOL ret;
-
-            member->sEncodedMemberInfo.cbData = attr->rgValue->cbData;
-            member->sEncodedMemberInfo.pbData = attr->rgValue->pbData;
-
-            CryptDecodeObject(cc->encoding, CAT_MEMBERINFO_OBJID, attr->rgValue->pbData, attr->rgValue->cbData, 0, NULL, &size);
-
-            if (!(mi = malloc(size)))
-            {
-                SetLastError(ERROR_OUTOFMEMORY);
-                goto error;
-            }
-            ret = CryptDecodeObject(cc->encoding, CAT_MEMBERINFO_OBJID, attr->rgValue->pbData, attr->rgValue->cbData, 0, mi, &size);
-            if (ret)
-            {
-                UNICODE_STRING guid;
-
-                member->dwCertVersion = mi->dwCertVersion;
-                RtlInitUnicodeString(&guid, mi->pwszSubjGuid);
-                if (RtlGUIDFromString(&guid, &member->gSubjectType))
-                {
-                    free(mi);
-                    goto error;
-                }
-            }
-            free(mi);
-            if (!ret) goto error;
-        }
-        else if (!strcmp(attr->pszObjId, SPC_INDIRECT_DATA_OBJID))
-        {
-            /* SPC_INDIRECT_DATA_CONTENT is equal to SIP_INDIRECT_DATA */
-
-            member->sEncodedIndirectData.cbData = attr->rgValue->cbData;
-            member->sEncodedIndirectData.pbData = attr->rgValue->pbData;
-
-            CryptDecodeObject(cc->encoding, SPC_INDIRECT_DATA_OBJID, attr->rgValue->pbData, attr->rgValue->cbData, 0, NULL, &size);
-
-            if (!(member->pIndirectData = malloc(size)))
-            {
-                SetLastError(ERROR_OUTOFMEMORY);
-                goto error;
-            }
-            CryptDecodeObject(cc->encoding, SPC_INDIRECT_DATA_OBJID, attr->rgValue->pbData, attr->rgValue->cbData, 0, member->pIndirectData, &size);
-        }
-        else
-            /* this object id should probably be handled in CryptCATEnumerateAttr */
-            FIXME("unhandled object id \"%s\"\n", attr->pszObjId);
-    }
-
-    if (!member->sEncodedMemberInfo.cbData || !member->sEncodedIndirectData.cbData)
-    {
-        ERR("Corrupted catalog entry?\n");
-        SetLastError(CRYPT_E_ATTRIBUTES_MISSING);
-        goto error;
-    }
-    size = (2 * member->pIndirectData->Digest.cbData + 1) * sizeof(WCHAR);
-    member->pwszReferenceTag = realloc(member->pwszReferenceTag, size);
-
-    if (!member->pwszReferenceTag)
-    {
-        SetLastError(ERROR_OUTOFMEMORY);
-        goto error;
-    }
-    /* FIXME: reference tag is usually the file hash but doesn't have to be */
-    for (i = 0; i < member->pIndirectData->Digest.cbData; i++)
-    {
-        DWORD sub;
-
-        sub = member->pIndirectData->Digest.pbData[i] >> 4;
-        member->pwszReferenceTag[i * 2] = (sub < 10 ? '0' + sub : 'A' + sub - 10);
-        sub = member->pIndirectData->Digest.pbData[i] & 0xf;
-        member->pwszReferenceTag[i * 2 + 1] = (sub < 10 ? '0' + sub : 'A' + sub - 10);
-    }
-    member->pwszReferenceTag[i * 2] = 0;
-    return member;
-
-error:
-    free(member->pIndirectData);
-    free(member->pwszReferenceTag);
-    free(member);
-    return NULL;
+    cm = get_member( cc, prev ? prev->dwReserved + 1 : 0 );
+    return cm ? &cm->info : NULL;
 }
 
 static CTL_INFO *decode_inner_content(HANDLE hmsg, DWORD encoding, DWORD *len)
