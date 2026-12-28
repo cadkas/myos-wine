@@ -3562,6 +3562,10 @@ HRESULT WINAPI SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD flags, HANDLE t
     if (folder < 0)
         return HRESULT_FROM_WIN32( ERROR_FILE_NOT_FOUND );
 
+    /* KF_FLAG_NO_PACKAGE_REDIRECTION, _FORCE_PACKAGE_REDIRECTION, _RETURN_FILTER_REDIRECTION_TARGET, _FORCE_APP_DATA_REDIRECTION: programs from packages write into the
+     * same folders as all others here, there is nothing to choose between */
+    flags &= ~0x000f0000;
+
     if (flags & ~(KF_FLAG_CREATE|KF_FLAG_SIMPLE_IDLIST|KF_FLAG_DONT_UNEXPAND|
         KF_FLAG_DONT_VERIFY|KF_FLAG_NO_ALIAS|KF_FLAG_INIT|KF_FLAG_DEFAULT_PATH|KF_FLAG_NOT_PARENT_RELATIVE))
     {
