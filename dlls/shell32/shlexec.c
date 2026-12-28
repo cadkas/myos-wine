@@ -1071,8 +1071,8 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env, LPCWST
 			     SHELL_ExecuteW32 execfunc,
                              LPSHELLEXECUTEINFOW psei, LPSHELLEXECUTEINFOW psei_out)
 {
-    WCHAR cmd[256], parambuffer[1024], ddeexec[256], *param = parambuffer;
-    LONG cmdlen = sizeof(cmd), ddeexeclen = sizeof(ddeexec);
+    WCHAR *cmd = NULL, parambuffer[1024], ddeexec[256], *param = parambuffer;
+    LONG cmdlen = 0, ddeexeclen = sizeof(ddeexec);
     UINT_PTR retval = SE_ERR_NOASSOC;
     DWORD resultLen;
     LPWSTR tmp;
@@ -1080,19 +1080,14 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env, LPCWST
     TRACE("%s %s %s %s %s\n", debugstr_w(key), debugstr_w(lpFile), debugstr_w(env),
            debugstr_w(szCommandline), debugstr_w(executable_name));
 
-    cmd[0] = '\0';
     param[0] = '\0';
 
-    /* Get the application from the registry */
-    if (RegQueryValueW(HKEY_CLASSES_ROOT, key, cmd, &cmdlen) == ERROR_SUCCESS)
+    /* Get the application from the registry (MyOS: of any length, a longer one than 255 characters was not found) */
+    if (RegQueryValueW(HKEY_CLASSES_ROOT, key, NULL, &cmdlen) == ERROR_SUCCESS && (cmd = calloc(1, cmdlen + sizeof(WCHAR))) &&
+        RegQueryValueW(HKEY_CLASSES_ROOT, key, cmd, &cmdlen) == ERROR_SUCCESS)
     {
         TRACE("got cmd: %s\n", debugstr_w(cmd));
 
-        /* Is there a replace() function anywhere? */
-        cmdlen /= sizeof(WCHAR);
-        if (cmdlen >= ARRAY_SIZE(cmd))
-            cmdlen = ARRAY_SIZE(cmd) - 1;
-        cmd[cmdlen] = '\0';
         SHELL_ArgifyW(param, ARRAY_SIZE(parambuffer), cmd, lpFile, psei->lpIDList, szCommandline, &resultLen);
         if (resultLen > ARRAY_SIZE(parambuffer))
         {
@@ -1122,6 +1117,7 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env, LPCWST
         WARN("Nothing appropriate found for %s\n", debugstr_w(key));
 
     if (param != parambuffer) free(param);
+    free(cmd);
     return retval;
 }
 
@@ -2024,6 +2020,7 @@ end:
         free(wcmd);
 
     sei->hInstApp = (HINSTANCE)(retval > 32 ? 33 : retval);
+    if (retval == SE_ERR_NOASSOC) SetLastError( ERROR_NO_ASSOCIATION );          /* MyOS */
 
     if (retval <= 32 && !(sei_tmp.fMask & SEE_MASK_FLAG_NO_UI))
         do_error_dialog(retval, sei_tmp.hwnd);

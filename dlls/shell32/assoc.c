@@ -62,6 +62,8 @@ typedef struct
   LONG ref;
   HKEY hkeySource;
   HKEY hkeyProgID;
+  WCHAR *progid;            /* MyOS: its name */
+  BOOL direct;              /* MyOS: asked for by the name of the class or the kind of address itself */
 } IQueryAssociationsImpl;
 
 typedef struct
@@ -154,6 +156,7 @@ static ULONG WINAPI IQueryAssociations_fnRelease(IQueryAssociations *iface)
     RegCloseKey(This->hkeySource);
     if (This->hkeySource != This->hkeyProgID)
         RegCloseKey(This->hkeyProgID);
+    free(This->progid);
     SHFree(This);
   }
 
@@ -200,6 +203,9 @@ static HRESULT WINAPI IQueryAssociations_fnInit(
     if (This->hkeySource != This->hkeyProgID)
         RegCloseKey(This->hkeyProgID);
     This->hkeySource = This->hkeyProgID = NULL;
+    free(This->progid);
+    This->progid = NULL;
+    This->direct = FALSE;
 
     /* If the process of initializing hkeyProgID fails, just return S_OK. That's what Windows does. */
     if (pszAssoc != NULL)
@@ -218,6 +224,8 @@ static HRESULT WINAPI IQueryAssociations_fnInit(
         if (*pszAssoc != '.' && *pszAssoc != '{')
         {
             This->hkeyProgID = This->hkeySource;
+            This->progid = wcsdup(pszAssoc);
+            This->direct = TRUE;
             return S_OK;
         }
 
@@ -248,7 +256,8 @@ static HRESULT WINAPI IQueryAssociations_fnInit(
                             0,
                             KEY_READ,
                             &This->hkeyProgID);
-        free(progId);
+        if (This->hkeyProgID) This->progid = progId;
+        else free(progId);
 
         return S_OK;
     }
@@ -318,7 +327,7 @@ static HRESULT ASSOC_GetCommand(IQueryAssociationsImpl *This, const WCHAR *extra
   else
       ret = RegOpenKeyExW(This->hkeySource, L"shell", 0, KEY_READ, &hkeyShell);
 
-  if (ret) return HRESULT_FROM_WIN32(ret);
+  if (ret) return HRESULT_FROM_WIN32(ret == ERROR_FILE_NOT_FOUND ? ERROR_NO_ASSOCIATION : ret);
 
   if (!extra)
   {
@@ -359,12 +368,12 @@ static HRESULT ASSOC_GetCommand(IQueryAssociationsImpl *This, const WCHAR *extra
   ret = RegOpenKeyExW(hkeyShell, extra, 0, KEY_READ, &hkeyVerb);
   free(extra_from_reg);
   RegCloseKey(hkeyShell);
-  if (ret) return HRESULT_FROM_WIN32(ret);
+  if (ret) return HRESULT_FROM_WIN32(ret == ERROR_FILE_NOT_FOUND ? ERROR_NO_ASSOCIATION : ret);
 
   /* open command subkey */
   ret = RegOpenKeyExW(hkeyVerb, L"command", 0, KEY_READ, &hkeyCommand);
   RegCloseKey(hkeyVerb);
-  if (ret) return HRESULT_FROM_WIN32(ret);
+  if (ret) return HRESULT_FROM_WIN32(ret == ERROR_FILE_NOT_FOUND ? ERROR_NO_ASSOCIATION : ret);
 
   hr = ASSOC_GetValue(hkeyCommand, NULL, (void**)command, NULL);
   RegCloseKey(hkeyCommand);
@@ -649,6 +658,8 @@ get_friendly_name_fail:
           /* there is no DefaultIcon subkey or hkeyProgID is NULL, so return the default document icon */
           if (This->hkeyProgID == NULL)
               hr = ASSOC_ReturnString(flags, pszOut, pcchOut, L"shell32.dll,0", lstrlenW(L"shell32.dll,0") + 1);
+          else if (This->direct && SUCCEEDED(ASSOC_GetExecutable(This, NULL, path, MAX_PATH, &len)))
+              hr = ASSOC_ReturnString(flags, pszOut, pcchOut, path, len + 1);       /* MyOS: the program's own picture, as on Windows 11 */
           else
               return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
       }
@@ -677,6 +688,10 @@ get_friendly_name_fail:
 
         return ASSOC_ReturnString(flags, pszOut, pcchOut, guid, size / sizeof(WCHAR));
     }
+
+    case (ASSOCSTR)20:                 /* MyOS: ASSOCSTR_PROGID */
+      if (!This->progid) return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+      return ASSOC_ReturnString(flags, pszOut, pcchOut, This->progid, lstrlenW(This->progid) + 1);
 
     default:
       FIXME("assocstr %d unimplemented!\n", str);
@@ -945,6 +960,18 @@ static HRESULT WINAPI ApplicationAssociationRegistration_QueryCurrentDefault(IAp
         }
     }
 
+    /* MyOS: a kind of address without a choice of the user stands for itself (HKEY_CLASSES_ROOT\\claude).  Browsers ask this before they start a program: with "no association" a click on
+     * such a link did nothing at all in Firefox.  Measured on Windows 11 with build/apptest/apps/protoassoc.c */
+    if (hr != S_OK && type == AT_URLPROTOCOL && level == AL_EFFECTIVE)
+    {
+        HKEY scheme;
+
+        if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, query, 0, KEY_READ, &scheme))
+        {
+            RegCloseKey(scheme);
+            hr = SHStrDupW(query, association);
+        }
+    }
     RegCloseKey(hkey);
 
     return hr;
@@ -953,15 +980,19 @@ static HRESULT WINAPI ApplicationAssociationRegistration_QueryCurrentDefault(IAp
 static HRESULT WINAPI ApplicationAssociationRegistration_QueryAppIsDefault(IApplicationAssociationRegistration* This, LPCWSTR query,
                                                                            ASSOCIATIONTYPE type, ASSOCIATIONLEVEL level, LPCWSTR appname, BOOL *is_default)
 {
-    FIXME("(%p)->(%s, %d, %d, %s, %p)\n", This, debugstr_w(query), type, level, debugstr_w(appname), is_default);
-    return E_NOTIMPL;
+    TRACE("(%p)->(%s, %d, %d, %s, %p)\n", This, debugstr_w(query), type, level, debugstr_w(appname), is_default);
+    if (!is_default) return E_INVALIDARG;
+    *is_default = TRUE;             /* MyOS: Windows 11 says so whatever is asked: no program shall ask the user to become the default */
+    return S_OK;
 }
 
 static HRESULT WINAPI ApplicationAssociationRegistration_QueryAppIsDefaultAll(IApplicationAssociationRegistration* This, ASSOCIATIONLEVEL level,
                                                                               LPCWSTR appname, BOOL *is_default)
 {
-    FIXME("(%p)->(%d, %s, %p)\n", This, level, debugstr_w(appname), is_default);
-    return E_NOTIMPL;
+    TRACE("(%p)->(%d, %s, %p)\n", This, level, debugstr_w(appname), is_default);
+    if (!is_default) return E_INVALIDARG;
+    *is_default = TRUE;
+    return S_OK;
 }
 
 static HRESULT WINAPI ApplicationAssociationRegistration_SetAppAsDefault(IApplicationAssociationRegistration* This, LPCWSTR appname,
@@ -1015,6 +1046,8 @@ HRESULT WINAPI QueryAssociations_Constructor(IUnknown *pUnkOuter, REFIID riid, L
     this->ref = 0;
     this->hkeySource = 0;
     this->hkeyProgID = 0;
+    this->progid = NULL;
+    this->direct = FALSE;
     if (FAILED(ret = IQueryAssociations_QueryInterface(&this->IQueryAssociations_iface, riid, ppOutput))) SHFree( this );
     TRACE("returning %p\n", *ppOutput);
     return ret;
