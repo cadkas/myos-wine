@@ -17,11 +17,14 @@
  */
 
 #include <stdarg.h>
+#include <stdlib.h>
+#include <wchar.h>
 
 #include "windef.h"
 #include "winbase.h"
 #include "winnls.h"
 #include "winstring.h"
+#include "appmodel.h"
 
 #include "wine/debug.h"
 
@@ -57,8 +60,70 @@ HRESULT WINAPI GetFontFallbackLanguageList(const WCHAR *lang, size_t buffer_leng
     return S_OK;
 }
 
+/* MyOS (0231): the languages the user has chosen, "de-DE;en-US" */
 HRESULT WINAPI GetUserLanguages(WCHAR delim, HSTRING *langs)
 {
-    FIXME("%lc, %p\n", delim, langs);
-    return S_OK;
+    ULONG count = 0, len = 0, i, n;
+    WCHAR *list;
+    HRESULT hr;
+
+    TRACE("%lc, %p\n", delim, langs);
+
+    if (!langs) return E_POINTER;
+    *langs = NULL;
+    if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, NULL, &len) || len < 3) return E_FAIL;
+    if (!(list = malloc(len * sizeof(WCHAR)))) return E_OUTOFMEMORY;
+    if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, list, &len)) { free(list); return E_FAIL; }
+    n = len - 2;                                /* without the two zeros at its end */
+    for (i = 0; i < n; i++) if (!list[i]) list[i] = delim;
+    hr = WindowsCreateString(list, n, langs);
+    free(list);
+    return hr;
+}
+
+/* MyOS (0231): of a program that comes from a package; others have none */
+HRESULT WINAPI GetApplicationLanguages(HSTRING app, WCHAR delim, HSTRING *langs)
+{
+    UINT32 len = 0;
+
+    TRACE("%s, %lc, %p\n", debugstr_hstring(app), delim, langs);
+
+    if (!langs) return E_POINTER;
+    *langs = NULL;
+    if (GetCurrentPackageFullName(&len, NULL) != ERROR_INSUFFICIENT_BUFFER) return HRESULT_FROM_WIN32(APPMODEL_ERROR_NO_PACKAGE);
+    return GetUserLanguages(delim, langs);
+}
+
+/* MyOS (0231): "zh-Hans-CN;fr" as SetProcessPreferredUILanguages() takes it: "zh-CN", 0, "fr-FR", 0 (and the zero behind every string);
+ * names the system does not know are left out, and none comes twice */
+HRESULT WINAPI LanguageListAsMuiForm(WCHAR delim, HSTRING langs, BOOL joined, HSTRING *mui)
+{
+    WCHAR tag[LOCALE_NAME_MAX_LENGTH], name[LOCALE_NAME_MAX_LENGTH], *list, *p;
+    const WCHAR *s = WindowsGetStringRawBuffer(langs, NULL);
+    ULONG n = 0, i, len;
+    HRESULT hr;
+
+    TRACE("%lc, %s, %d, %p\n", delim, debugstr_hstring(langs), joined, mui);
+
+    if (!mui) return E_POINTER;
+    *mui = NULL;
+    if (!s || !*s) return E_POINTER;
+    len = (wcslen(s) + 2) * LOCALE_NAME_MAX_LENGTH;
+    if (!(list = malloc(len * sizeof(WCHAR)))) return E_OUTOFMEMORY;
+    while (*s)
+    {
+        for (i = 0; s[i] && s[i] != delim; i++) if (i < ARRAY_SIZE(tag) - 1) tag[i] = s[i];
+        tag[min(i, ARRAY_SIZE(tag) - 1)] = 0;
+        s += i;
+        if (*s) s++;
+        if (!tag[0] || !ResolveLocaleName(tag, name, ARRAY_SIZE(name)) || !name[0]) continue;
+        for (p = list; p < list + n; p += wcslen(p) + 1) if (!wcsicmp(p, name)) break;
+        if (p < list + n) continue;
+        wcscpy(list + n, name);
+        n += wcslen(name) + 1;
+    }
+    if (joined) for (i = len = 0; i < n; i++) if (list[i]) list[len++] = list[i];
+    hr = WindowsCreateString(list, joined ? len : n, mui);
+    free(list);
+    return hr;
 }
