@@ -105,6 +105,259 @@ static BOOL validate_buffer( void *buffer, DWORD *buflen, DWORD required )
     return TRUE;
 }
 
+/* MyOS: the options Windows 11 knows for sessions, connections and requests and this file does nothing with; most of them only tune how something is done.  What setting one
+ * and asking for one answers was measured (build/apptest/apps/whopt.c).  A value is kept, told again and goes on to the connections and requests made afterwards.  Before, a
+ * program that set one of them got an error it never gets on Windows, and gave up. */
+struct tuning
+{
+    WORD  option;
+    BYTE  early;                  /* a session takes it only as long as it has no connection */
+    WORD  set[3], wrong[3];       /* session, connection, request: what setting it answers, with 4 bytes and with another size */
+    WORD  ask[3];                 /* what asking for it answers */
+    DWORD start[3];               /* what it is before anybody has set it */
+};
+static const struct tuning tunings[] =
+{
+    {   2, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,    0,    0}, {0xffffffff, 0xffffffff, 0xffffffff} },
+    {   3, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,    0,    0}, {0xea60, 0xea60, 0xea60} },
+    {   4, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,    0,    0}, {0x5, 0x5, 0x5} },   /* CONNECT_RETRIES */
+    {   5, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,    0,    0}, {0x7530, 0x7530, 0x7530} },
+    {   6, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,    0,    0}, {0x7530, 0x7530, 0x7530} },
+    {   7, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,    0,    0}, {0x15f90, 0x15f90, 0x15f90} },
+    {   9, 0, {12011,12011,12011}, {12011,12011,12011}, {    0,    0,    0}, {0x1, 0x2, 0x3} },   /* HANDLE_TYPE */
+    {  12, 0, {12018,12018,    0}, {12018,12018,  122}, {12018,12018,    0}, {0, 0, 0x2000} },   /* READ_BUFFER_SIZE */
+    {  13, 0, {12018,12018,    0}, {12018,12018,  122}, {12018,12018,    0}, {0, 0, 0x2000} },   /* WRITE_BUFFER_SIZE */
+    {  21, 0, {12009,12009,12009}, {12009,12009,12009}, {   87,   87,   87}, {0} },
+    {  24, 0, {12009,12009,12009}, {12009,12009,12009}, {    0,    0,    0}, {0} },   /* EXTENDED_ERROR */
+    {  31, 0, {12018,12018,    0}, {  122,  122,  122}, {12018,12018,    0}, {0, 0, 0x0} },
+    {  32, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    {  34, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,   87}, {0} },
+    {  36, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    {  38, 0, {    0,12018,    0}, {  122,12018,  122}, {   87,12018,   87}, {0} },
+    {  39, 0, {  122,12018,  122}, {  122,12018,  122}, {   87,   87,   87}, {0} },
+    {  40, 0, {12009,12009,12009}, {12009,12009,12009}, {   87,   87,   87}, {0} },
+    {  41, 0, {    0,12018,    0}, {    0,12018,    0}, {   87,12018,12018}, {0} },
+    {  47, 0, {12018,12018,  122}, {12018,12018,  122}, {   87,   87,   87}, {0} },
+    {  58, 0, {12018,12018,    0}, {12018,12018,  122}, {12018,12018,    0}, {0, 0, 0x0} },
+    {  59, 0, {    0,    0,    0}, {  122,  122,  122}, {   87,   87,   87}, {0} },
+    {  63, 0, {12018,12018,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    {  68, 0, {    0,    0,12018}, {  122,  122,12018}, {   87,   87,   87}, {0} },
+    {  73, 0, {    0,12018,12018}, {  122,12018,12018}, {    0,12018,12018}, {0xffffffff, 0, 0} },   /* MAX_CONNS_PER_SERVER */
+    {  74, 0, {    0,12018,12018}, {  122,12018,12018}, {    0,12018,12018}, {0xffffffff, 0, 0} },   /* MAX_CONNS_PER_1_0_SERVER */
+    {  77, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,12018,    0}, {0x0, 0, 0x0} },   /* AUTOLOGON_POLICY */
+    {  78, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    {  79, 0, {   87,12018,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* ENABLE_FEATURE */
+    {  80, 0, {    0,    0,    0}, {  122,  122,  122}, {    0,    0,    0}, {0} },   /* WORKER_THREAD_COUNT */
+    {  81, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12150}, {0} },
+    {  82, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12150}, {0} },
+    {  83, 0, {    0,12018,12018}, {    0,12018,12018}, {   87,   87,   87}, {0} },   /* CONFIGURE_PASSPORT_AUTH */
+    {  84, 0, {   87,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },
+    {  85, 0, {   87,   87,   87}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    {  86, 0, {    0,12018,12018}, {    0,12018,12018}, {   87,   87,   87}, {0} },   /* PASSPORT_SIGN_OUT */
+    {  87, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12150}, {0} },
+    {  88, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,12018,    0}, {0x1, 0, 0x1} },   /* REDIRECT_POLICY */
+    {  89, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,12018,    0}, {0xa, 0, 0xa} },   /* MAX_HTTP_AUTOMATIC_REDIRECTS */
+    {  90, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,12018,    0}, {0xa, 0, 0xa} },   /* MAX_HTTP_STATUS_CONTINUE */
+    {  91, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,12018,    0}, {0x10000, 0, 0x10000} },   /* MAX_RESPONSE_HEADER_SIZE */
+    {  92, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,12018,    0}, {0xfa000, 0, 0xfa000} },   /* MAX_RESPONSE_DRAIN_SIZE */
+    {  93, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    {  94, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    {  96, 0, {12018,12018,    0}, {12018,12018,   87}, {   87,   87,   87}, {0} },
+    {  99, 0, {   87,   87,   87}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 100, 0, {    0,12018,    0}, {   87,12018,   87}, {    0,12018,    0}, {0x0, 0, 0x0} },   /* REJECT_USERPWD_IN_URL */
+    { 101, 0, {    0,12018,12018}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* USE_GLOBAL_SERVER_CREDENTIALS */
+    { 102, 0, {   50,   50,   50}, {   50,   50,   50}, {   87,   87,   87}, {0} },
+    { 103, 0, {12018,12018,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* RECEIVE_PROXY_CONNECT_RESPONSE */
+    { 104, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,    0}, {0, 0, 0x0} },   /* IS_PROXY_CONNECT_RESPONSE */
+    { 105, 1, {    0,12018,12018}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 106, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018, 1168}, {0} },
+    { 107, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018, 1168}, {0} },
+    { 108, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018, 1168}, {0} },
+    { 109, 0, {12018,12018,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 110, 0, {12018,12018,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* UNSAFE_HEADER_PARSING */
+    { 111, 1, {    0,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },   /* ASSURED_NON_BLOCKING_CALLBACKS */
+    { 112, 1, {    0,12018,12018}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 113, 1, {    0,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },
+    { 114, 0, {12018,12018,   87}, {12018,12018,   87}, {   87,   87,   87}, {0} },
+    { 115, 0, {12018,12018,12018}, {12018,12018,12018}, {   87,   87,   87}, {0} },
+    { 116, 0, {12018,12018,12018}, {12018,12018,12018}, {   87,   87,   87}, {0} },
+    { 118, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* DECOMPRESSION */
+    { 119, 0, {    0,12018,12018}, {    0,12018,12018}, {   87,12018,12018}, {0} },
+    { 120, 0, {   50,   50,   50}, {   50,   50,   50}, {   87,   87,   87}, {0} },
+    { 121, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 122, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,12018,    0}, {0x8000, 0, 0x8000} },   /* WEB_SOCKET_RECEIVE_BUFFER_SIZE */
+    { 123, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,12018,    0}, {0x8000, 0, 0x8000} },   /* WEB_SOCKET_SEND_BUFFER_SIZE */
+    { 124, 0, {12018,12018,   87}, {12018,12018,   87}, {   87,   87,   87}, {0} },
+    { 125, 0, {12018,12018,   87}, {12018,12018,   87}, {   87,   87,   87}, {0} },
+    { 126, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    { 127, 0, {   87,12018,12018}, {   87,12018,12018}, {   87,   87,   87}, {0} },
+    { 128, 1, {    0,12018,12018}, {   87,12018,12018}, {   87,   87,   87}, {0} },   /* TCP_PRIORITY_HINT */
+    { 129, 1, {    0,12018,12018}, {   87,12018,12018}, {   87,   87,   87}, {0} },
+    { 130, 0, {12018,   87,12018}, {12018,   87,12018}, {   87,   87,   87}, {0} },
+    { 131, 0, {12018,    0,12018}, {12018,    0,12018}, {   87,   87,   87}, {0} },
+    { 132, 0, {    0,12018,    0}, {  122,  122,  122}, {    0,12018,    0}, {0xffffffff, 0, 0xffffffff} },
+    { 133, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* ENABLE_HTTP_PROTOCOL */
+    { 134, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,    0}, {0, 0, 0x0} },   /* HTTP_PROTOCOL_USED */
+    { 135, 0, {   87,12018,12018}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 136, 0, {   87,   87,   87}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 137, 1, {    0,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },   /* PROXY_DISABLE_SERVICE_CALLS */
+    { 138, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* ENCODE_EXTRA */
+    { 139, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* DISABLE_STREAM_QUEUE */
+    { 140, 1, {    0,12018,12018}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* IPV6_FAST_FALLBACK */
+    { 141, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    { 142, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,   87}, {0} },
+    { 143, 0, {12018,12018,12019}, {12018,12018,12019}, {   87,   87,   87}, {0} },
+    { 144, 1, {    0,12018,12018}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* DISABLE_SECURE_PROTOCOL_FALLBACK */
+    { 145, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* HTTP_PROTOCOL_REQUIRED */
+    { 146, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    { 147, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    { 148, 0, {12018,12018,12019}, {12018,12018,   87}, {   87,   87,   87}, {0} },
+    { 149, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 150, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    { 151, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,   87}, {0} },
+    { 152, 0, {   87,   87,   87}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 153, 1, {    0,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },   /* TCP_FAST_OPEN */
+    { 154, 1, {    0,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },   /* TCP_FALSE_START */
+    { 155, 0, {12018,12018,12019}, {12018,12018,   87}, {   87,   87,   87}, {0} },
+    { 156, 0, {  122,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },
+    { 157, 0, {   87,   87,   87}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 158, 1, {    0,12018,12018}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* TLS_PROTOCOL_INSECURE_FALLBACK */
+    { 159, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    { 160, 0, {    0,    0,    0}, {  122,  122,  122}, {   87,   87,   87}, {0} },   /* REQUIRE_STREAM_END */
+    { 161, 1, {    0,12018,12018}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* ENABLE_HTTP2_PLUS_CLIENT_CERT */
+    { 162, 0, {  122,  122,  122}, {  122,  122,  122}, {   87,   87,   87}, {0} },
+    { 163, 0, {12018,12018,12018}, {12018,12018,12018}, {   87,   87,   87}, {0} },
+    { 164, 0, {   87,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },
+    { 165, 0, {12018,12018,    0}, {12018,12018,    0}, {   87,   87,   87}, {0} },   /* RESOLUTION_HOSTNAME */
+    { 166, 1, {    0,12018,12018}, {   87,   87,   87}, {   87,   87,   87}, {0} },   /* SET_TOKEN_BINDING */
+    { 167, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    { 168, 0, {12018,12018,    0}, {12018,12018,    0}, {   87,   87,   87}, {0} },   /* REFERER_TOKEN_BINDING_HOSTNAME */
+    { 169, 0, {    0,    0,    0}, {  122,  122,  122}, {   87,   87,   87}, {0} },   /* HTTP2_PLUS_TRANSFER_ENCODING */
+    { 170, 0, {  122,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },
+    { 171, 1, {    0,12018,12018}, {   87,12018,12018}, {   87,   87,   87}, {0} },   /* DISABLE_CERT_CHAIN_BUILDING */
+    { 172, 1, {    0,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },   /* BACKGROUND_CONNECTIONS */
+    { 173, 1, {    0,12018,12018}, {  122,12018,12018}, {   87,   87,   87}, {0} },   /* FIRST_AVAILABLE_CONNECTION */
+    { 174, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 175, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 176, 0, {    0,    0,    0}, {   87,   87,   87}, {   87,   87,   87}, {0} },
+    { 177, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12019}, {0} },
+    { 178, 0, {12018,12018,   87}, {12018,12018,   87}, {12018,12018,12019}, {0} },
+    { 179, 0, {12018,12018,   87}, {12018,12018,   87}, {   87,   87,   87}, {0} },
+    { 180, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,12018}, {0} },
+    { 181, 0, {12011,12018,12018}, {12011,12018,12018}, {   87,   87,   87}, {0} },
+    { 182, 0, {12009,12009,12009}, {12009,12009,12009}, {12018,12018,   87}, {0} },
+    { 183, 0, {   87,12018,12018}, {   87,12018,12018}, {   87,   87,   87}, {0} },
+};
+C_ASSERT( ARRAY_SIZE(tunings) == TUNINGS );
+
+static const struct tuning *find_tuning( DWORD option )
+{
+    unsigned int i;
+    for (i = 0; i < ARRAY_SIZE(tunings); i++) if (tunings[i].option == option) return &tunings[i];
+    return NULL;
+}
+
+static unsigned int handle_kind( const struct object_header *hdr )
+{
+    return hdr->type == WINHTTP_HANDLE_TYPE_SESSION ? 0 : hdr->type == WINHTTP_HANDLE_TYPE_CONNECT ? 1 : 2;
+}
+
+static BOOL set_tuning( struct object_header *hdr, DWORD option, const void *buffer, DWORD buflen )
+{
+    const struct tuning *tuning = find_tuning( option );
+    unsigned int kind = handle_kind( hdr );
+    DWORD err;
+
+    switch (option)
+    {
+    case WINHTTP_OPTION_TCP_KEEPALIVE:                    /* struct tcp_keepalive */
+        err = buflen != 3 * sizeof(DWORD) ? ERROR_INVALID_PARAMETER : kind ? ERROR_WINHTTP_INCORRECT_HANDLE_TYPE : 0;
+        break;
+    case WINHTTP_OPTION_FAILED_CONNECTION_RETRIES:        /* WINHTTP_FAILED_CONNECTION_RETRIES */
+        err = buflen != 2 * sizeof(DWORD) ? ERROR_INSUFFICIENT_BUFFER : 0;
+        break;
+    case WINHTTP_OPTION_HTTP2_KEEPALIVE:
+        err = kind ? ERROR_WINHTTP_INCORRECT_HANDLE_TYPE : buflen != sizeof(DWORD) ? ERROR_INSUFFICIENT_BUFFER : *(const DWORD *)buffer < 5000 ? ERROR_INVALID_PARAMETER : 0;
+        break;
+    default:
+        if (!tuning)
+        {
+            FIXME( "unimplemented option %lu\n", option );
+            SetLastError( ERROR_WINHTTP_INVALID_OPTION );
+            return FALSE;
+        }
+        if (buflen != sizeof(DWORD)) err = tuning->wrong[kind];
+        else if (tuning->early && !kind && hdr->refs > 2) err = ERROR_WINHTTP_INCORRECT_HANDLE_STATE;
+        else err = tuning->set[kind];
+        if (!err && option == WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL && *(const DWORD *)buffer & ~WINHTTP_PROTOCOL_MASK) err = ERROR_INVALID_PARAMETER;
+        break;
+    }
+    if (err)
+    {
+        SetLastError( err );
+        return FALSE;
+    }
+    if (tuning && buflen == sizeof(DWORD))
+    {
+        hdr->tuned[tuning - tunings] = *(const DWORD *)buffer;
+        hdr->told[tuning - tunings] = TRUE;
+    }
+    WARN( "option %lu has no effect\n", option );
+    return TRUE;
+}
+
+static DWORD get_tuning( const struct object_header *hdr, DWORD option )
+{
+    const struct tuning *tuning = find_tuning( option );
+    if (!tuning) return 0;
+    return hdr->told[tuning - tunings] ? hdr->tuned[tuning - tunings] : tuning->start[handle_kind( hdr )];
+}
+
+static BOOL query_tuning( struct object_header *hdr, DWORD option, void *buffer, DWORD *buflen )
+{
+    const struct tuning *tuning = find_tuning( option );
+
+    if (!tuning)
+    {
+        FIXME( "unimplemented option %lu\n", option );
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (tuning->ask[handle_kind( hdr )])
+    {
+        SetLastError( tuning->ask[handle_kind( hdr )] );
+        return FALSE;
+    }
+    if (!validate_buffer( buffer, buflen, sizeof(DWORD) )) return FALSE;
+    *(DWORD *)buffer = get_tuning( hdr, option );
+    *buflen = sizeof(DWORD);
+    return TRUE;
+}
+
+/* the proxy of a session; the caller frees the strings with GlobalFree */
+static BOOL query_proxy( struct session *session, void *buffer, DWORD *buflen )
+{
+    WINHTTP_PROXY_INFO *info = buffer;
+
+    if (!validate_buffer( buffer, buflen, sizeof(*info) )) return FALSE;
+    memset( info, 0, sizeof(*info) );
+    info->dwAccessType = session->proxy_server ? WINHTTP_ACCESS_TYPE_NAMED_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY;
+    if (session->proxy_server && (info->lpszProxy = GlobalAlloc( 0, (wcslen( session->proxy_server ) + 1) * sizeof(WCHAR) ))) wcscpy( info->lpszProxy, session->proxy_server );
+    if (session->proxy_bypass && (info->lpszProxyBypass = GlobalAlloc( 0, (wcslen( session->proxy_bypass ) + 1) * sizeof(WCHAR) ))) wcscpy( info->lpszProxyBypass, session->proxy_bypass );
+    *buflen = sizeof(*info);
+    return TRUE;
+}
+
+/* a connection or a request takes over what its session was told */
+static void inherit_tunings( struct object_header *hdr, const struct object_header *from )
+{
+    memcpy( hdr->tuned, from->tuned, sizeof(hdr->tuned) );
+    memcpy( hdr->told, from->told, sizeof(hdr->told) );
+}
+
+static BOOL return_string_option( WCHAR *buffer, const WCHAR *str, LPDWORD buflen );
+static WCHAR *buffer_to_str( WCHAR *buffer, DWORD buflen );
+
 static BOOL session_query_option( struct object_header *hdr, DWORD option, void *buffer, DWORD *buflen )
 {
     struct session *session = (struct session *)hdr;
@@ -119,6 +372,12 @@ static BOOL session_query_option( struct object_header *hdr, DWORD option, void 
         *buflen = sizeof(DWORD);
         return TRUE;
     }
+    case WINHTTP_OPTION_PROXY:
+        return query_proxy( session, buffer, buflen );
+
+    case WINHTTP_OPTION_USER_AGENT:
+        return return_string_option( buffer, session->agent, buflen );
+
     case WINHTTP_OPTION_RESOLVE_TIMEOUT:
         if (!validate_buffer( buffer, buflen, sizeof(DWORD) )) return FALSE;
 
@@ -169,9 +428,7 @@ static BOOL session_query_option( struct object_header *hdr, DWORD option, void 
         return TRUE;
 
     default:
-        FIXME( "unimplemented option %lu\n", option );
-        SetLastError( ERROR_INVALID_PARAMETER );
-        return FALSE;
+        return query_tuning( hdr, option, buffer, buflen );
     }
 }
 
@@ -183,12 +440,58 @@ static BOOL session_set_option( struct object_header *hdr, DWORD option, void *b
     {
     case WINHTTP_OPTION_PROXY:
     {
-        WINHTTP_PROXY_INFO *pi = buffer;
+        const WINHTTP_PROXY_INFO *info = buffer;
+        WCHAR *server = NULL, *bypass = NULL;
 
-        FIXME( "dwAccessType %lu lpszProxy %s lpszProxyBypass %s\n", pi->dwAccessType, debugstr_w(pi->lpszProxy),
-               debugstr_w(pi->lpszProxyBypass) );
+        if (buflen != sizeof(*info))
+        {
+            SetLastError( ERROR_INSUFFICIENT_BUFFER );
+            return FALSE;
+        }
+        TRACE( "access type %lu proxy %s bypass %s\n", info->dwAccessType, debugstr_w(info->lpszProxy), debugstr_w(info->lpszProxyBypass) );
+        if (info->dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY)
+        {
+            if (!info->lpszProxy || !info->lpszProxy[0])
+            {
+                SetLastError( ERROR_INVALID_PARAMETER );
+                return FALSE;
+            }
+            if (!(server = wcsdup( info->lpszProxy )) || (info->lpszProxyBypass && !(bypass = wcsdup( info->lpszProxyBypass ))))
+            {
+                free( server );
+                SetLastError( ERROR_OUTOFMEMORY );
+                return FALSE;
+            }
+        }
+        else if (info->dwAccessType != WINHTTP_ACCESS_TYPE_NO_PROXY && info->dwAccessType != WINHTTP_ACCESS_TYPE_DEFAULT_PROXY)
+        {
+            SetLastError( ERROR_INVALID_PARAMETER );
+            return FALSE;
+        }
+        EnterCriticalSection( &session->cs );
+        free( session->proxy_server );
+        free( session->proxy_bypass );
+        session->proxy_server = server;
+        session->proxy_bypass = bypass;
+        session->access = info->dwAccessType;
+        LeaveCriticalSection( &session->cs );
         return TRUE;
     }
+    case WINHTTP_OPTION_USER_AGENT:
+    {
+        WCHAR *agent;
+
+        if (!buflen || !(agent = buffer_to_str( buffer, buflen / sizeof(WCHAR) ))) return FALSE;
+        free( session->agent );
+        session->agent = agent;
+        TRACE( "agent %s\n", debugstr_w(agent) );
+        return TRUE;
+    }
+    case WINHTTP_OPTION_ENABLE_FEATURE:
+        if (buflen == sizeof(DWORD) && *(DWORD *)buffer == WINHTTP_ENABLE_SSL_REVERT_IMPERSONATION) return TRUE;
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+
     case WINHTTP_OPTION_REDIRECT_POLICY:
     {
         if (buflen != sizeof(hdr->redirect_policy))
@@ -287,24 +590,6 @@ static BOOL session_set_option( struct object_header *hdr, DWORD option, void *b
         TRACE( "unload_event %p\n", session->unload_event );
         return TRUE;
 
-    case WINHTTP_OPTION_MAX_CONNS_PER_SERVER:
-        if (buflen != sizeof(DWORD))
-        {
-            SetLastError( ERROR_INSUFFICIENT_BUFFER );
-            return FALSE;
-        }
-        FIXME( "WINHTTP_OPTION_MAX_CONNS_PER_SERVER: %lu\n", *(DWORD *)buffer );
-        return TRUE;
-
-    case WINHTTP_OPTION_MAX_CONNS_PER_1_0_SERVER:
-        if (buflen != sizeof(DWORD))
-        {
-            SetLastError( ERROR_INSUFFICIENT_BUFFER );
-            return FALSE;
-        }
-        FIXME( "WINHTTP_OPTION_MAX_CONNS_PER_1_0_SERVER: %lu\n", *(DWORD *)buffer );
-        return TRUE;
-
     case WINHTTP_OPTION_WEB_SOCKET_RECEIVE_BUFFER_SIZE:
     {
         if (buflen != sizeof(session->websocket_receive_buffer_size))
@@ -346,19 +631,8 @@ static BOOL session_set_option( struct object_header *hdr, DWORD option, void *b
         session->hdr.decompression = decompression;
         return TRUE;
     }
-    case WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL:
-        if (buflen != sizeof(DWORD))
-        {
-            SetLastError( ERROR_INSUFFICIENT_BUFFER );
-            return FALSE;
-        }
-        FIXME( "WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL: %lx\n", *(DWORD *)buffer );
-        return TRUE;
-
     default:
-        FIXME( "unimplemented option %lu\n", option );
-        SetLastError( ERROR_WINHTTP_INVALID_OPTION );
-        return FALSE;
+        return set_tuning( hdr, option, buffer, buflen );
     }
 }
 
@@ -379,7 +653,14 @@ HINTERNET WINAPI WinHttpOpen( LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWST
     HINTERNET handle = NULL;
 
     TRACE( "%s, %lu, %s, %s, %#lx\n", debugstr_w(agent), access, debugstr_w(proxy), debugstr_w(bypass), flags );
-    if (flags & ~WINHTTP_FLAG_ASYNC) FIXME( "flags %#lx not supported\n", flags );
+    /* MyOS: what Windows 11 takes (build/apptest/apps/whopt.c); programs try WINHTTP_FLAG_SECURE_DEFAULTS and the newer access types and go on without them when they are refused */
+    if ((flags & ~(WINHTTP_FLAG_ASYNC | WINHTTP_FLAG_SECURE_DEFAULTS)) || (flags & WINHTTP_FLAG_SECURE_DEFAULTS & ~WINHTTP_FLAG_ASYNC && !(flags & WINHTTP_FLAG_ASYNC)) ||
+        (access != WINHTTP_ACCESS_TYPE_DEFAULT_PROXY && access != WINHTTP_ACCESS_TYPE_NO_PROXY && access != WINHTTP_ACCESS_TYPE_NAMED_PROXY &&
+         access != WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY) || (access == WINHTTP_ACCESS_TYPE_NAMED_PROXY && (!proxy || !proxy[0])))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return NULL;
+    }
 
     if (!(session = calloc( 1, sizeof(*session) ))) return NULL;
 
@@ -500,10 +781,13 @@ static BOOL connect_query_option( struct object_header *hdr, DWORD option, void 
         return TRUE;
 
     default:
-        FIXME( "unimplemented option %lu\n", option );
-        SetLastError( ERROR_INVALID_PARAMETER );
-        return FALSE;
+        return query_tuning( hdr, option, buffer, buflen );
     }
+}
+
+static BOOL connect_set_option( struct object_header *hdr, DWORD option, void *buffer, DWORD buflen )
+{
+    return set_tuning( hdr, option, buffer, buflen );
 }
 
 static const struct object_vtbl connect_vtbl =
@@ -511,7 +795,7 @@ static const struct object_vtbl connect_vtbl =
     NULL,
     connect_destroy,
     connect_query_option,
-    NULL
+    connect_set_option
 };
 
 static BOOL domain_matches(LPCWSTR server, LPCWSTR domain)
@@ -698,6 +982,7 @@ HINTERNET WINAPI WinHttpConnect( HINTERNET hsession, const WCHAR *server, INTERN
     connect->hdr.context = session->hdr.context;
     connect->hdr.redirect_policy = session->hdr.redirect_policy;
     connect->hdr.decompression = session->hdr.decompression;
+    inherit_tunings( &connect->hdr, &session->hdr );
 
     addref_object( &session->hdr );
     connect->session = session;
@@ -905,6 +1190,11 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
 
         if (!validate_buffer( buffer, buflen, sizeof(cert) )) return FALSE;
 
+        if (!request->server_cert)
+        {
+            SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
+            return FALSE;
+        }
         if (!(cert = CertDuplicateCertificateContext( request->server_cert ))) return FALSE;
         *(CERT_CONTEXT **)buffer = (CERT_CONTEXT *)cert;
         *buflen = sizeof(cert);
@@ -923,6 +1213,11 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
         chainPara.RequestedUsage.Usage.rgpszUsageIdentifier = server_auth;
 
         if (!validate_buffer( buffer, buflen, sizeof(cert_chain) )) return FALSE;
+        if (!request->server_cert)                            /* it crashed */
+        {
+            SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
+            return FALSE;
+        }
         if (!CertGetCertificateChain(NULL, request->server_cert, NULL, NULL, &chainPara, 0, NULL, &cert_chain)) return FALSE;
 
         *(CERT_CHAIN_CONTEXT **)buffer = (CERT_CHAIN_CONTEXT *)cert_chain;
@@ -938,7 +1233,12 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
 
         FIXME("partial stub\n");
 
-        if (!validate_buffer( buffer, buflen, sizeof(*ci) ) || !cert) return FALSE;
+        if (!validate_buffer( buffer, buflen, sizeof(*ci) )) return FALSE;
+        if (!cert)
+        {
+            SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
+            return FALSE;
+        }
 
         ci->ftExpiry = cert->pCertInfo->NotAfter;
         ci->ftStart  = cert->pCertInfo->NotBefore;
@@ -1031,6 +1331,16 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
     case WINHTTP_OPTION_PROXY_PASSWORD:
         return return_string_option( buffer, request->connect->session->proxy_password, buflen );
 
+    case WINHTTP_OPTION_PROXY:
+        return query_proxy( request->connect->session, buffer, buflen );
+
+    case WINHTTP_OPTION_REDIRECT_POLICY:
+        if (!validate_buffer( buffer, buflen, sizeof(DWORD) )) return FALSE;
+
+        *(DWORD *)buffer = hdr->redirect_policy;
+        *buflen = sizeof(DWORD);
+        return TRUE;
+
     case WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS:
         if (!validate_buffer( buffer, buflen, sizeof(DWORD) )) return FALSE;
 
@@ -1072,9 +1382,7 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
     }
 
     default:
-        FIXME( "unimplemented option %lu\n", option );
-        SetLastError( ERROR_INVALID_PARAMETER );
-        return FALSE;
+        return query_tuning( hdr, option, buffer, buflen );
     }
 }
 
@@ -1121,17 +1429,44 @@ static BOOL request_set_option( struct object_header *hdr, DWORD option, void *b
         TRACE( "disable_flags %#lx\n", hdr->disable_flags );
         return TRUE;
     }
-    case WINHTTP_OPTION_AUTOLOGON_POLICY:
+    case WINHTTP_OPTION_USER_AGENT:
     {
-        if (buflen != sizeof(hdr->logon_policy))
+        WCHAR *agent, *header;
+        BOOL ret = FALSE;
+
+        if (!buflen || !(agent = buffer_to_str( buffer, buflen / sizeof(WCHAR) ))) return FALSE;
+        if ((header = malloc( (wcslen( agent ) + 13) * sizeof(WCHAR) )))
         {
-            SetLastError( ERROR_INSUFFICIENT_BUFFER );
+            wcscpy( header, L"User-Agent: " );
+            wcscat( header, agent );
+            ret = WinHttpAddRequestHeaders( hdr->handle, header, ~0u, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE );
+            free( header );
+        }
+        free( agent );
+        return ret;
+    }
+    case WINHTTP_OPTION_EXPIRE_CONNECTION:
+        if (!request->netconn)
+        {
+            SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
             return FALSE;
         }
-        hdr->logon_policy = *(DWORD *)buffer;
-        TRACE( "logon_policy %#lx\n", hdr->logon_policy );
+        hdr->disable_flags |= WINHTTP_DISABLE_KEEP_ALIVE;     /* nobody uses the connection again */
         return TRUE;
-    }
+
+    case WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE:
+        if (buflen != sizeof(DWORD))
+        {
+            SetLastError( ERROR_INVALID_PARAMETER );
+            return FALSE;
+        }
+        if (!(hdr->flags & WINHTTP_FLAG_SECURE))
+        {
+            SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
+            return FALSE;
+        }
+        return TRUE;
+
     case WINHTTP_OPTION_REDIRECT_POLICY:
     {
         if (buflen != sizeof(hdr->redirect_policy))
@@ -1302,51 +1637,15 @@ static BOOL request_set_option( struct object_header *hdr, DWORD option, void *b
         TRACE( "enabled upgrade to web socket\n" );
         return TRUE;
 
-    case WINHTTP_OPTION_CONNECT_RETRIES:
-        if (buflen != sizeof(DWORD))
-        {
-            SetLastError( ERROR_INVALID_PARAMETER );
-            return FALSE;
-        }
-        FIXME( "WINHTTP_OPTION_CONNECT_RETRIES %lu\n", *(DWORD *)buffer );
-        return TRUE;
-
     case WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS:
         if (buflen != sizeof(request->max_redirects))
         {
-            SetLastError( ERROR_INVALID_PARAMETER );
+            SetLastError( ERROR_INSUFFICIENT_BUFFER );
             return FALSE;
         }
         request->max_redirects = *(DWORD *)buffer;
         TRACE( "max_redirects %lu\n", request->max_redirects );
         SetLastError(NO_ERROR);
-        return TRUE;
-
-    case WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE:
-        if (buflen != sizeof(DWORD))
-        {
-            SetLastError( ERROR_INVALID_PARAMETER );
-            return FALSE;
-        }
-        FIXME("WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE %#lx\n", *(DWORD *)buffer );
-        return TRUE;
-
-    case WINHTTP_OPTION_MAX_RESPONSE_DRAIN_SIZE:
-        if (buflen != sizeof(DWORD))
-        {
-            SetLastError( ERROR_INVALID_PARAMETER );
-            return FALSE;
-        }
-        FIXME("WINHTTP_OPTION_MAX_RESPONSE_DRAIN_SIZE %#lx\n", *(DWORD *)buffer );
-        return TRUE;
-
-    case WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL:
-        if (buflen != sizeof(DWORD))
-        {
-            SetLastError( ERROR_INVALID_PARAMETER );
-            return FALSE;
-        }
-        FIXME( "WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL %#lx\n", *(DWORD *)buffer );
         return TRUE;
 
     case WINHTTP_OPTION_WEB_SOCKET_RECEIVE_BUFFER_SIZE:
@@ -1392,9 +1691,7 @@ static BOOL request_set_option( struct object_header *hdr, DWORD option, void *b
         return TRUE;
     }
     default:
-        FIXME( "unimplemented option %lu\n", option );
-        SetLastError( ERROR_WINHTTP_INVALID_OPTION );
-        return FALSE;
+        return set_tuning( hdr, option, buffer, buflen );
     }
 }
 
@@ -1481,6 +1778,7 @@ HINTERNET WINAPI WinHttpOpenRequest( HINTERNET hconnect, const WCHAR *verb, cons
     request->hdr.context = connect->hdr.context;
     request->hdr.redirect_policy = connect->hdr.redirect_policy;
     request->hdr.decompression = connect->hdr.decompression;
+    inherit_tunings( &request->hdr, &connect->hdr );
     init_queue( &request->queue );
 
     addref_object( &connect->hdr );
@@ -1491,7 +1789,7 @@ HINTERNET WINAPI WinHttpOpenRequest( HINTERNET hconnect, const WCHAR *verb, cons
     request->send_timeout = connect->session->send_timeout;
     request->receive_timeout = connect->session->receive_timeout;
     request->receive_response_timeout = connect->session->receive_response_timeout;
-    request->max_redirects = 10;
+    request->max_redirects = get_tuning( &request->hdr, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS );
     request->websocket_receive_buffer_size = connect->session->websocket_receive_buffer_size;
     request->websocket_send_buffer_size = connect->session->websocket_send_buffer_size;
     request->websocket_set_send_buffer_size = request->websocket_send_buffer_size;

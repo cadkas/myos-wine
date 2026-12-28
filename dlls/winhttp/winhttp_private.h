@@ -34,6 +34,7 @@ struct object_vtbl
     BOOL (*set_option)( struct object_header *, DWORD, void *, DWORD );
 };
 
+#define TUNINGS 129         /* MyOS: options without effect, see session.c */
 struct object_header
 {
     DWORD type;
@@ -51,6 +52,8 @@ struct object_header
     DWORD notify_mask;
     LONG recursion_count;
     LONG closed;          /* MyOS: WinHttpCloseHandle was called on the handle */
+    DWORD tuned[TUNINGS]; /* MyOS: what options without effect were set to ... */
+    BYTE told[TUNINGS];   /* ... and whether they were */
     struct list entry;
 };
 
