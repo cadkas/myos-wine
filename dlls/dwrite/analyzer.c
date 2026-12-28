@@ -239,6 +239,17 @@ system_fallback_config[] =
     /* Cyrillic, Cyrillic Supplement */
     { "0400-052F",              L"Tahoma, DejaVu Sans" },
 
+    /* MyOS: what everybody expects as a coloured picture, also without being asked (Unicode: Emoji_Presentation).
+     * It comes before the symbols, DejaVu Sans has black ones for some of them. */
+    { "231A-231B, 23E9-23EC, 23F0-23F0, 23F3-23F3, 25FD-25FE, 2614-2615, 2648-2653, 267F-267F, 2693-2693, "
+      "26A1-26A1, 26AA-26AB, 26BD-26BE, 26C4-26C5, 26CE-26CE, 26D4-26D4, 26EA-26EA, 26F2-26F3, 26F5-26F5, "
+      "26FA-26FA, 26FD-26FD, 2705-2705, 270A-270B, 2728-2728, 274C-274C, 274E-274E, 2753-2755, 2757-2757, "
+      "2795-2797, 27B0-27B0, 27BF-27BF, 2B1B-2B1C, 2B50-2B50, 2B55-2B55, 1F004-1F004, 1F0CF-1F0CF, 1F18E-1F18E, "
+      "1F191-1F19A, 1F1E6-1F251, 1F300-1FAFF", L"Twemoji Mozilla, Noto Color Emoji, DejaVu Sans" },
+
+    /* MyOS: Greek, Vietnamese and other letters with accents */
+    { "0370-03FF, 1E00-1EFF, 1F00-1FFF, 2C60-2C7F, A720-A7FF", L"Tahoma, DejaVu Sans" },
+
     /* MyOS: fallback for punctuation and symbols.  Nothing was named for these blocks, and a
      * character the program's font lacks (a non-breaking hyphen U+2011, an arrow, a check mark)
      * was drawn as a missing-glyph box.  DejaVu Sans covers them; Noto fonts first where Wine
@@ -247,17 +258,17 @@ system_fallback_config[] =
       "2200-22FF, 2300-23FF, 2440-245F, 2460-24FF, 2500-257F, 2580-259F, "
       "25A0-25FF, 2600-26FF, 2B00-2BFF", L"DejaVu Sans, Noto Sans Symbols, Noto Sans Symbols2" },
 
-    { "0530-058F, FB10-FB1C",   L"Noto Sans Armenian" },
+    { "0530-058F, FB10-FB1C",   L"Noto Sans Armenian, DejaVu Sans" },
 
-    { "0590-05FF, FB1D-FB4F",   L"Noto Sans Hebrew" },
+    { "0590-05FF, FB1D-FB4F",   L"Noto Sans Hebrew, DejaVu Sans" },
 
     { "0600-06FF, 0750-077F, "
       "08A0-08FF, FB50-FDCF, "
-      "FDF0-FDFF, FE70-FEFE",   L"Noto Sans Arabic" },
+      "FDF0-FDFF, FE70-FEFE",   L"Noto Sans Arabic, DejaVu Sans" },
 
     { "0700-074F",              L"Noto Sans Syriac" },
     { "0780-07BF",              L"Noto Sans Thaana" },
-    { "07C0-07FF",              L"Noto Sans NKo" },
+    { "07C0-07FF",              L"Noto Sans NKo, DejaVu Sans" },
     { "0800-083F",              L"Noto Sans Samaritan" },
     { "0840-085F",              L"Noto Sans Mandaic" },
 
@@ -273,13 +284,16 @@ system_fallback_config[] =
     { "0D80-0DFF",              L"Noto Sans Sinhala" },
 
     { "0E00-0E7F",              L"Noto Sans Thai" },
-    { "0E80-0EFF",              L"Noto Sans Lao" },
+    { "0E80-0EFF",              L"Noto Sans Lao, DejaVu Sans" },
 
     { "0F00-0FFF",              L"Noto Serif Tibetan" },
 
     { "1000-109F, A9E0-A9FF, AA60-AA7F", L"Noto Sans Myanmar" },
 
-    { "10A0-10FF, 2D00-2D2F",   L"Noto Sans Georgian" },
+    { "1200-139F, 2D80-2DDF, AB00-AB2F", L"Noto Sans Ethiopic" },
+    { "1780-17FF, 19E0-19FF",   L"Noto Sans Khmer" },
+
+    { "10A0-10FF, 1C90-1CBF, 2D00-2D2F",   L"Noto Sans Georgian, DejaVu Sans" },
 
     /* Hangul Jamo               - 1100-11FF
        Hangul Compatibility Jamo - 3130-318F
@@ -294,7 +308,7 @@ system_fallback_config[] =
       "A960-A97F, AC00-D7FF, "
       "D7B0-D7FF",              L"Noto Sans CJK KR" },
 
-    { "1680-169F",              L"Noto Sans Ogham" },
+    { "1680-169F",              L"Noto Sans Ogham, DejaVu Sans" },
 
     { "16A0-16FF",              L"Noto Sans Runic" },
 
@@ -320,7 +334,13 @@ system_fallback_config[] =
     { "2700-27BF",              L"Noto Sans Symbols2, Noto Sans Symbols 2, DejaVu Sans" },
 
     { "2C80-2CFF",              L"Noto Sans Coptic" },
-    { "2D30-2D7F",              L"Noto Sans Tifinagh" },
+    { "2D30-2D7F",              L"Noto Sans Tifinagh, DejaVu Sans" },
+
+    /* MyOS: signs of these scripts nothing was named for (radicals, Bopomofo, strokes, characters in circles and squares), and rare characters */
+
+    { "2E80-2FFF, 3100-312F, 3190-31EF, 3220-325F, 3280-33FF, 20000-3FFFF", L"Noto Sans CJK SC", L"zh-Hans" },
+    { "2E80-2FFF, 3100-312F, 3190-31EF, 3220-325F, 3280-33FF, 20000-3FFFF", L"Noto Sans CJK TC", L"zh-Hant" },
+    { "2E80-2FFF, 3100-312F, 3190-31EF, 3220-325F, 3280-33FF, 20000-3FFFF", L"Noto Sans CJK JP" },
 
     /* CJK Radicals Supplement - 2E80-2EFF */
 
@@ -539,19 +559,30 @@ static HRESULT fallback_locale_add_mapping(struct fallback_locale *locale, size_
     return S_OK;
 }
 
-/* TODO: potentially needs improvement to consider partially matching locale names. */
+/* MyOS: "zh-TW", "zh-CN", "ko-KR", "ja-JP" ... name a language the table knows by its script or by the language alone */
+static const WCHAR *fallback_short_locale(const WCHAR *name)
+{
+    if (!wcsnicmp(name, L"zh", 2) && (!name[2] || name[2] == '-'))
+        return wcsstr(name, L"Hant") || wcsstr(name, L"TW") || wcsstr(name, L"HK") || wcsstr(name, L"MO") ? L"zh-Hant" : L"zh-Hans";
+    if (!wcsnicmp(name, L"ko-", 3)) return L"ko";
+    if (!wcsnicmp(name, L"ja-", 3)) return L"ja";
+    return name;
+}
+
 static struct fallback_locale * font_fallback_get_locale(const struct list *locales,
         const WCHAR *locale_name, bool use_neutral)
 {
-    struct fallback_locale *locale, *neutral = NULL;
+    struct fallback_locale *locale, *neutral = NULL, *similar = NULL;
+    const WCHAR *short_name = fallback_short_locale(locale_name);
 
     LIST_FOR_EACH_ENTRY(locale, locales, struct fallback_locale, entry)
     {
         if (!wcsicmp(locale->name, locale_name)) return locale;
+        if (use_neutral && !wcsicmp(locale->name, short_name)) similar = locale;
         if (use_neutral && !*locale->name) neutral = locale;
     }
 
-    return neutral;
+    return similar ? similar : neutral;
 }
 
 struct fallback_data
@@ -2508,6 +2539,26 @@ static UINT32 fallback_font_get_supported_length(IDWriteFont3 *font, IDWriteText
     return mapped;
 }
 
+HRESULT create_matching_font(IDWriteFontCollection *collection, const WCHAR *name, DWRITE_FONT_WEIGHT weight,
+        DWRITE_FONT_STYLE style, DWRITE_FONT_STRETCH stretch, REFIID riid, void **obj);
+
+static IDWriteFont *fallback_last_resort(const struct dwrite_fontfallback *fallback, IDWriteTextAnalysisSource *source,
+        UINT32 position, UINT32 length, DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style, DWRITE_FONT_STRETCH stretch, UINT32 *ret_length)
+{
+    static const WCHAR *const names[] = { L"DejaVu Sans", L"MyOS Symbols", L"Noto Sans CJK JP", L"Twemoji Mozilla" };
+    IDWriteFont3 *font;
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(names); ++i)
+    {
+        if (FAILED(create_matching_font(fallback->systemcollection, names[i], weight, style, stretch, &IID_IDWriteFont3, (void **)&font))) continue;
+        if ((*ret_length = fallback_font_get_supported_length(font, source, position, length))) return (IDWriteFont *)font;
+        IDWriteFont3_Release(font);
+    }
+
+    return NULL;
+}
+
 static HRESULT fallback_map_characters(const struct dwrite_fontfallback *fallback, IDWriteTextAnalysisSource *source,
         UINT32 position, UINT32 text_length, DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style,
         DWRITE_FONT_STRETCH stretch, IDWriteFont **ret_font, UINT32 *ret_length, float *scale)
@@ -2549,6 +2600,9 @@ static HRESULT fallback_map_characters(const struct dwrite_fontfallback *fallbac
 
     if (!mapping)
     {
+        if (data == &system_fallback && (*ret_font = fallback_last_resort(fallback, source, position, mapped, weight, style, stretch, ret_length)))
+            return S_OK;
+
         *ret_font = NULL;
         *ret_length = mapped;
 
@@ -2573,6 +2627,10 @@ static HRESULT fallback_map_characters(const struct dwrite_fontfallback *fallbac
             return S_OK;
         }
     }
+
+    /* MyOS: no family of the table has it: one of the system's other fonts for missing characters may */
+    if (data == &system_fallback && (*ret_font = fallback_last_resort(fallback, source, position, mapped, weight, style, stretch, ret_length)))
+        return S_OK;
 
     /* Mapping was found, but either font couldn't be created or there's no font that supports given input. */
     *ret_font = NULL;
@@ -3093,8 +3151,8 @@ static BOOL WINAPI dwrite_system_fallback_initonce(INIT_ONCE *once, void *param,
     IDWriteFontFallbackBuilder *builder_iface;
     unsigned int range_count, families_count;
     IDWriteFactory7 *factory = param;
-    DWRITE_UNICODE_RANGE ranges[16];
-    WCHAR *families[4], *str;
+    DWRITE_UNICODE_RANGE ranges[64];
+    WCHAR *families[8], *str;
     HRESULT hr;
     size_t i;
 
