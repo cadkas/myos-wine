@@ -67,6 +67,7 @@ static const struct {
 	{&CLSID_ControlPanel,	IControlPanel_Constructor},
 	{&CLSID_DragDropHelper, IDropTargetHelper_Constructor},
 	{&CLSID_FolderShortcut, FolderShortcut_Constructor},
+	{&CLSID_Internet,       Internet_Constructor},
 	{&CLSID_MyComputer,	ISF_MyComputer_Constructor},
 	{&CLSID_MyDocuments,    MyDocuments_Constructor},
 	{&CLSID_NetworkPlaces,  ISF_NetworkPlaces_Constructor},

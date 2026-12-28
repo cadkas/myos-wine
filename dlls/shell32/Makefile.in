@@ -87,6 +87,7 @@ SOURCES = \
 	shellstring.c \
 	shfldr_desktop.c \
 	shfldr_fs.c \
+	shfldr_internet.c \
 	shfldr_mycomp.c \
 	shfldr_netplaces.c \
 	shfldr_printers.c \

@@ -229,6 +229,19 @@ static HRESULT WINAPI IExtractIconW_fnGetIconLocation(IExtractIconW * iface, UIN
 	  }
 	}
 
+	else if (Internet_GetUrl(pSimplePidl))
+	{
+	  WCHAR scheme[64];
+
+	  if (Internet_GetScheme(pSimplePidl, scheme, ARRAY_SIZE(scheme)) && HCR_GetDefaultIconW(scheme, szIconFile, cchMax, &icon_idx))
+	    *piIndex = icon_idx;
+	  else
+	  {
+	    lstrcpynW(szIconFile, swShell32Name, cchMax);
+	    *piIndex = -IDI_SHELL_ENTIRE_NETWORK;
+	  }
+	}
+
 	else if (_ILIsDrive (pSimplePidl))
 	{
 	  icon_idx = -1;

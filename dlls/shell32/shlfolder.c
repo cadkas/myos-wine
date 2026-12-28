@@ -405,6 +405,11 @@ HRESULT SHELL32_GetItemAttributes (IShellFolder2 *psf, LPCITEMIDLIST pidl, LPDWO
     }
 
     has_guid = _ILGetGUIDPointer(pidl) != NULL;
+    if (has_guid && IsEqualCLSID(_ILGetGUIDPointer(pidl), &CLSID_Internet))
+    {
+        *pdwAttributes &= SFGAO_CANLINK | SFGAO_CANRENAME | SFGAO_CANDELETE | SFGAO_HASPROPSHEET;
+        return S_OK;
+    }
 
     dwAttributes = *pdwAttributes;
 

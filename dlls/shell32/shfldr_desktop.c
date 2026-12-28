@@ -49,7 +49,6 @@
 WINE_DEFAULT_DEBUG_CHANNEL (shell);
 
 /* Undocumented functions from shdocvw */
-extern HRESULT WINAPI IEParseDisplayNameWithBCW(DWORD codepage, LPCWSTR lpszDisplayName, LPBC pbc, LPITEMIDLIST *ppidl);
 
 /***********************************************************************
 *     Desktopfolder implementation
@@ -207,8 +206,26 @@ static HRESULT WINAPI ISF_Desktop_fnParseDisplayName (IShellFolder2 * iface,
             SHCLSIDFromStringW (urldata.pszSuffix+2, &clsid);
             pidlTemp = _ILCreateGuid (PT_GUID, &clsid);
         }
-        else
-            return IEParseDisplayNameWithBCW(CP_ACP,lpszDisplayName,pbc,ppidl);
+        else if (urldata.nScheme == URL_SCHEME_FILE)     /* the file or folder it means */
+        {
+            DWORD size = lstrlenW(lpszDisplayName) + 1;
+            WCHAR *path = malloc(size * sizeof(WCHAR));
+
+            if (!path) return E_OUTOFMEMORY;
+            hr = PathCreateFromUrlW(lpszDisplayName, path, &size, 0);
+            if (SUCCEEDED(hr) && !PathIsURLW(path))
+                hr = ISF_Desktop_fnParseDisplayName(iface, hwndOwner, pbc, path, pchEaten, ppidl, pdwAttributes);
+            else hr = E_INVALIDARG;
+            free(path);
+            return hr;
+        }
+        else                                             /* an item of "The Internet" */
+        {
+            hr = Internet_ParseUrl(lpszDisplayName, ppidl);
+            if (SUCCEEDED(hr) && pdwAttributes && *pdwAttributes)
+                *pdwAttributes &= Internet_GetAttributes(ILFindLastID(*ppidl));
+            return hr;
+        }
     }
     else
     {
@@ -468,6 +485,8 @@ static HRESULT WINAPI ISF_Desktop_fnGetAttributesOf (IShellFolder2 * iface,
                 *rgfInOut &= dwDesktopAttributes;
             } else if (_ILIsMyComputer(*apidl)) {
                 *rgfInOut &= dwMyComputerAttributes;
+            } else if (_ILGetGUIDPointer(*apidl) && IsEqualCLSID(_ILGetGUIDPointer(*apidl), &CLSID_Internet)) {
+                *rgfInOut &= SFGAO_BROWSABLE | SFGAO_NONENUMERATED | SFGAO_CANDELETE | SFGAO_CANRENAME | SFGAO_HASPROPSHEET | SFGAO_CANLINK;
             } else {
                 SHELL32_GetItemAttributes(iface, *apidl, rgfInOut);
             }
@@ -581,6 +600,16 @@ static HRESULT WINAPI ISF_Desktop_fnGetDisplayNameOf (IShellFolder2 * iface,
 
     if (!strRet)
         return E_INVALIDARG;
+
+    if (pidl && _ILGetGUIDPointer(pidl) && IsEqualCLSID(_ILGetGUIDPointer(pidl), &CLSID_Internet))
+    {
+        IShellFolder *internet;              /* addresses have any length */
+
+        if (FAILED(hr = Internet_Constructor(NULL, &IID_IShellFolder, (void **)&internet))) return hr;
+        hr = IShellFolder_GetDisplayNameOf(internet, ILGetNext(pidl), dwFlags, strRet);
+        IShellFolder_Release(internet);
+        return hr;
+    }
 
     pszPath = CoTaskMemAlloc((MAX_PATH +1) * sizeof(WCHAR));
     if (!pszPath)

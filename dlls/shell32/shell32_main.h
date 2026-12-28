@@ -90,6 +90,11 @@ HRESULT WINAPI ISF_Desktop_Constructor(IUnknown * pUnkOuter, REFIID riid, LPVOID
 HRESULT WINAPI ISF_MyComputer_Constructor(IUnknown * pUnkOuter, REFIID riid, LPVOID * ppv);
 HRESULT WINAPI ISF_NetworkPlaces_Constructor(IUnknown * pUnkOuter, REFIID riid, LPVOID * ppv);
 HRESULT WINAPI Printers_Constructor(IUnknown * pUnkOuter, REFIID riid, LPVOID * ppv);
+HRESULT WINAPI Internet_Constructor(IUnknown *outer, REFIID riid, void **ret);
+HRESULT Internet_ParseUrl(const WCHAR *address, LPITEMIDLIST *ret);
+const WCHAR *Internet_GetUrl(LPCITEMIDLIST pidl);
+BOOL Internet_GetScheme(LPCITEMIDLIST pidl, WCHAR *scheme, unsigned int size);
+DWORD Internet_GetAttributes(LPCITEMIDLIST pidl);
 HRESULT WINAPI IDropTargetHelper_Constructor (IUnknown * pUnkOuter, REFIID riid, LPVOID * ppv);
 HRESULT WINAPI IFileSystemBindData_Constructor(const WIN32_FIND_DATAW *pfd, LPBC *ppV);
 HRESULT WINAPI IControlPanel_Constructor(IUnknown * pUnkOuter, REFIID riid, LPVOID * ppv);

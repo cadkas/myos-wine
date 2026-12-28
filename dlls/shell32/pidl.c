@@ -1442,11 +1442,29 @@ HRESULT WINAPI SHGetNameFromIDList(PCIDLIST_ABSOLUTE pidl, SIGDN sigdnName, PWST
             else
             {
                 CoTaskMemFree(*ppszName);
+                *ppszName = NULL;
                 ret = E_INVALIDARG;
             }
             break;
 
         case SIGDN_URL:
+        {
+            DWORD attributes = SFGAO_FILESYSTEM;
+
+            ret = E_NOTIMPL;
+            if (Internet_GetUrl(child_pidl))
+                ret = SHStrDupW(Internet_GetUrl(child_pidl), ppszName);
+            else if (SUCCEEDED(IShellFolder_GetAttributesOf(psfparent, 1, &child_pidl, &attributes)) && (attributes & SFGAO_FILESYSTEM))
+            {
+                WCHAR path[MAX_PATH], url[3 * MAX_PATH + 16];
+                DWORD len = ARRAY_SIZE(url);
+
+                if (SHGetPathFromIDListW(pidl, path) && SUCCEEDED(UrlCreateFromPathW(path, url, &len, 0)))
+                    ret = SHStrDupW(url, ppszName);
+            }
+            break;
+        }
+
         default:
             FIXME("Unsupported SIGDN %x\n", sigdnName);
             ret = E_FAIL;

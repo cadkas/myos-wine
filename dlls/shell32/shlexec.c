@@ -1793,7 +1793,19 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
             }
 	}
 
-        SHGetPathFromIDListW(sei_tmp.lpIDList, wszApplicationName);
+        if (!SHGetPathFromIDListW(sei_tmp.lpIDList, wszApplicationName) && Internet_GetUrl(ILFindLastID(sei_tmp.lpIDList)))
+        {
+            WCHAR *url = wcsdup(Internet_GetUrl(ILFindLastID(sei_tmp.lpIDList)));
+
+            if (url)
+            {
+                free(wszApplicationName);
+                sei_tmp.lpFile = wszApplicationName = url;
+                dwApplicationNameLen = lstrlenW(url) + 1;
+                sei_tmp.fMask &= ~SEE_MASK_INVOKEIDLIST;
+                sei_tmp.lpIDList = NULL;
+            }
+        }
         TRACE("-- idlist=%p (%s)\n", sei_tmp.lpIDList, debugstr_w(wszApplicationName));
     }
 
