@@ -24,6 +24,7 @@
 #include "roerrorapi.h"
 #include "winstring.h"
 #include "errhandlingapi.h"
+#include "appmodel.h"
 
 #include "combase_private.h"
 
@@ -39,6 +40,53 @@ struct activatable_class_data
     DWORD module_offset;
     DWORD threading_model;
 };
+
+/* MyOS: a program from a package (.msix) finds the runtime classes of its package and of the packages it needs - the Windows App Runtime alone brings
+ * 958 of them (WhatsApp, 2026-12-28).  Our installer notes them per package as Windows does (userland/winget/wg_msix.c reg_winrt), with the DLL's whole path. */
+struct package_info { UINT32 reserved, flags; const WCHAR *path, *full, *family; PACKAGE_ID id; };      /* PACKAGE_INFO of appmodel.h */
+LONG WINAPI GetCurrentPackageInfo(const UINT32 flags, UINT32 *size, BYTE *buffer, UINT32 *count);
+static WCHAR **package_names;       /* the program's package first, then what it needs */
+static UINT32 package_count;
+static INIT_ONCE package_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK read_package_names(INIT_ONCE *once, void *param, void **context)
+{
+    UINT32 size = 0, count = 0, i;
+    struct package_info *info;
+    WCHAR **names;
+
+    if (GetCurrentPackageInfo(0x30 /* HEAD | DIRECT */, &size, NULL, &count) != ERROR_INSUFFICIENT_BUFFER) return TRUE;
+    if (!(info = malloc(size))) return TRUE;
+    if (!GetCurrentPackageInfo(0x30 /* HEAD | DIRECT */, &size, (BYTE *)info, &count) && count &&
+        (names = calloc(count, sizeof(*names))))
+    {
+        for (i = 0; i < count; i++) names[i] = wcsdup(info[i].full);
+        package_names = names;
+        package_count = count;
+    }
+    free(info);
+    return TRUE;
+}
+
+static WCHAR *library_of_package_class(const WCHAR *classid)
+{
+    WCHAR key[700], path[1024];
+    DWORD size;
+    UINT32 i;
+
+    InitOnceExecuteOnce(&package_once, read_package_names, NULL, NULL);
+    if (!package_count || wcslen(classid) > 400 || wcschr(classid, '\\')) return NULL;
+    for (i = 0; i < package_count; i++)
+    {
+        if (!package_names[i]) continue;
+        swprintf(key, ARRAY_SIZE(key), L"Software\\Classes\\ActivatableClasses\\Package\\%s\\ActivatableClassId\\%s", package_names[i], classid);
+        size = sizeof(path);
+        if (!RegGetValueW(HKEY_CURRENT_USER, key, L"DllPath", RRF_RT_REG_SZ, NULL, path, &size) && path[0]) return wcsdup(path);
+        size = sizeof(path);
+        if (!RegGetValueW(HKEY_LOCAL_MACHINE, key, L"DllPath", RRF_RT_REG_SZ, NULL, path, &size) && path[0]) return wcsdup(path);
+    }
+    return NULL;
+}
 
 static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)
 {
@@ -60,6 +108,8 @@ static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)
         *out = wcsdup(ptr);
         return S_OK;
     }
+
+    if ((*out = library_of_package_class(classid))) return S_OK;     /* MyOS */
 
     /* load class registry key */
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\WindowsRuntime\\ActivatableClassId",
