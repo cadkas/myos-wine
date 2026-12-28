@@ -33,6 +33,7 @@ extern int myos_win32u_get_visible_region_fast( unsigned int window, unsigned in
 #define WM_REPLY_LAYER       110
 #define LAYER_ADAPTER        0x80000000u
 #define LAYER_UNLESS_NEW     2
+#define LAYER_SOON           3                   /* the same, sooner */
 typedef struct { wm_cmd_header_t hdr; uint32_t pid; int edge_l, edge_r, edge_b; int glass_top; uint32_t glass_color; } layer_allow_cmd_t;
 typedef struct { wm_cmd_header_t hdr; uint32_t section, pitch; int x, y, w, h, sx, sy; uint32_t token; } layer_picture_cmd_t;
 typedef struct { uint32_t reply_type, token, status; } layer_reply_t;
@@ -342,6 +343,21 @@ static void layer_painted( const wine_wm_window_t *ww, const RECT *part, const B
             InterlockedExchange( &r->painted, 1 );
             layer_command( &c, 0, 0, 0, &sent );
         }
+    }
+}
+
+/* This process has painted into the other program's window with GDI: Intel's driver shows the first picture of each new size that way.  A picture of ours that lies over
+ * the place goes, unless the next one comes at once.  No waiting for a lock, as above. */
+static void layer_far_painted( HWND root, const RECT *part )
+{
+    int i, sent;
+    if (!layer_users) return;
+    for (i = 0; i < (int)ARRAY_SIZE(layer_roots); i++)
+    {
+        struct layer_root c = layer_roots[i];
+        if (c.own || !c.shown || !c.window_id || c.root != root) continue;
+        if (part->left >= c.x + c.w || part->right <= c.x || part->top >= c.y + c.h || part->bottom <= c.y) continue;
+        layer_command( &c, 0, LAYER_SOON, 0, &sent );
     }
 }
 

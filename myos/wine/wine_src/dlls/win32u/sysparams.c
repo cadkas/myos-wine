@@ -135,6 +135,7 @@ struct source
     DEVMODEW current;
     DEVMODEW physical;
     DEVMODEW *modes;
+    SIZE modes_for;     /* MyOS: the size of the screen the list was made for by this process */
 };
 
 #define MONITOR_INFO_HAS_MONITOR_ID 0x00000001
@@ -619,42 +620,58 @@ static BOOL read_source_mode( HKEY hkey, UINT index, DEVMODEW *mode )
     return TRUE;
 }
 
-static BOOL source_get_registry_settings( const struct source *source, DEVMODEW *mode )
+/* MyOS: another size of the screen that a program asks for (games do) is its own.  The screen keeps its size, MyOS' programs and all other Windows programs stand
+ * on it; the window manager shows the part the program uses stretched over the whole screen while it is in front (myos_driver.c, gui/wm.c).  It ends with the program.
+ * It stood in the registry for every Windows program, also when its maker had ended or crashed without setting it back: from then on Chrome, Firefox and all others turned
+ * each place of the pointer into one of a 1600 x 900 screen (the user's VirtualBox, 2026-12-28; probe build/apptest/apps/modeset.c).  dmSize 0 = none; display_lock. */
+static DEVMODEW own_mode;           /* what it has set */
+static DEVMODEW own_usual;          /* what it wants as the usual one (CDS_UPDATEREGISTRY): what ChangeDisplaySettings( NULL ) goes back to, for itself */
+
+static BOOL is_real_mode( const struct source *source, const DEVMODEW *mode )
 {
-    BOOL ret = FALSE;
-    HANDLE mutex;
-    HKEY hkey;
+    return mode->dmPelsWidth == source->physical.dmPelsWidth && mode->dmPelsHeight == source->physical.dmPelsHeight &&
+           (!(mode->dmFields & DM_BITSPERPEL) || !mode->dmBitsPerPel || mode->dmBitsPerPel == source->physical.dmBitsPerPel);
+}
 
-    mutex = get_display_device_init_mutex();
-
-    if (!(hkey = reg_open_ascii_key( config_key, source->path ))) ret = FALSE;
+static void note_own_mode( const struct source *source, const DEVMODEW *mode, DEVMODEW *own )
+{
+    if (is_real_mode( source, mode ) || is_detached_mode( mode )) own->dmSize = 0;
     else
     {
-        ret = read_source_mode( hkey, ENUM_REGISTRY_SETTINGS, mode );
-        NtClose( hkey );
+        *own = *mode;
+        own->dmSize = sizeof(*own);
+        own->dmDriverExtra = 0;
+        own->dmPosition.x = own->dmPosition.y = 0;
+        own->dmFields |= DM_POSITION;
     }
+}
 
-    release_display_device_init_mutex( mutex );
-    return ret;
+/* the size the program's coordinates are pixels of */
+static const DEVMODEW *source_shown_mode( const struct source *source )
+{
+    return own_mode.dmSize ? &source->current : &source->physical;
+}
+
+/* the size this program has set for itself, 0 = none: its pointer and its desktop window go so far */
+BOOL myos_own_screen( int *width, int *height )
+{
+    if (!own_mode.dmSize) return FALSE;
+    *width = own_mode.dmPelsWidth;
+    *height = own_mode.dmPelsHeight;
+    return TRUE;
+}
+
+static BOOL source_get_registry_settings( const struct source *source, DEVMODEW *mode )
+{
+    const DEVMODEW *from = own_usual.dmSize ? &own_usual : &source->physical;
+    memcpy( &mode->dmFields, &from->dmFields, offsetof(DEVMODEW, dmICMMethod) - offsetof(DEVMODEW, dmFields) );
+    return TRUE;
 }
 
 static BOOL source_set_registry_settings( const struct source *source, const DEVMODEW *mode )
 {
-    HANDLE mutex;
-    HKEY hkey;
-    BOOL ret;
-
-    mutex = get_display_device_init_mutex();
-
-    if (!(hkey = reg_open_ascii_key( config_key, source->path ))) ret = FALSE;
-    else
-    {
-        ret = write_source_mode( hkey, ENUM_REGISTRY_SETTINGS, mode );
-        NtClose( hkey );
-    }
-
-    release_display_device_init_mutex( mutex );
-    return ret;
+    note_own_mode( source, mode, &own_usual );
+    return TRUE;
 }
 
 static BOOL source_get_current_settings( const struct source *source, DEVMODEW *mode )
@@ -666,22 +683,8 @@ static BOOL source_get_current_settings( const struct source *source, DEVMODEW *
 
 static BOOL source_set_current_settings( const struct source *source, const DEVMODEW *mode )
 {
-    HANDLE mutex;
-    HKEY hkey;
-    BOOL ret;
-
-    mutex = get_display_device_init_mutex();
-
-    if (!(hkey = reg_open_ascii_key( config_key, source->path ))) ret = FALSE;
-    else
-    {
-        ret = write_source_mode( hkey, ENUM_CURRENT_SETTINGS, mode );
-        if (ret) set_reg_value( hkey, depthW, REG_DWORD, &mode->dmBitsPerPel, sizeof(mode->dmBitsPerPel) );
-        NtClose( hkey );
-    }
-
-    release_display_device_init_mutex( mutex );
-    return ret;
+    if (!source->id) note_own_mode( source, mode, &own_mode );
+    return TRUE;
 }
 
 static int mode_compare(const void *p1, const void *p2)
@@ -2325,7 +2328,7 @@ static DEVMODEW *get_virtual_modes( const DEVMODEW *initial, const DEVMODEW *max
 static void add_modes( const DEVMODEW *current, UINT host_modes_count, const DEVMODEW *host_modes, void *param )
 {
     struct device_manager_ctx *ctx = param;
-    DEVMODEW dummy, physical, detached = *current, virtual, *virtual_modes = NULL;
+    DEVMODEW physical, detached = *current, virtual, *virtual_modes = NULL;
     UINT virtual_count, modes_count = host_modes_count;
     const DEVMODEW *modes = host_modes;
     struct source *source;
@@ -2355,8 +2358,7 @@ static void add_modes( const DEVMODEW *current, UINT host_modes_count, const DEV
     }
     else
     {
-        if (!read_source_mode( source->key, ENUM_CURRENT_SETTINGS, &virtual ) || is_detached_mode( &virtual ))
-            virtual = physical;
+        virtual = physical;     /* MyOS: a program's own size is not kept in the registry (own_mode) */
 
         if ((virtual_modes = get_virtual_modes( current, &physical, host_modes, host_modes_count, &virtual_count )))
         {
@@ -2368,8 +2370,7 @@ static void add_modes( const DEVMODEW *current, UINT host_modes_count, const DEV
         }
     }
 
-    if (current == &detached || !read_source_mode( source->key, ENUM_REGISTRY_SETTINGS, &dummy ))
-        write_source_mode( source->key, ENUM_REGISTRY_SETTINGS, current );
+    write_source_mode( source->key, ENUM_REGISTRY_SETTINGS, current );
     write_source_mode( source->key, ENUM_CURRENT_SETTINGS, current );
 
     assert( !modes_count || modes->dmDriverExtra == 0 );
@@ -2441,7 +2442,7 @@ static void monitor_virt_to_raw_ratio( struct monitor *monitor, UINT *num, UINT 
     struct source *source = monitor->source;
 
     *num = *den = 1;
-    if (!source) return;
+    if (!source || own_mode.dmSize) return;     /* MyOS: the window manager stretches it */
 
     if (source->physical.dmPelsWidth * source->current.dmPelsHeight <=
         source->physical.dmPelsHeight * source->current.dmPelsWidth)
@@ -2484,7 +2485,7 @@ static RECT map_monitor_rect( struct monitor *monitor, RECT rect, UINT dpi_from,
         UINT num, den, dpi;
 
         source_get_current_settings( monitor->source, &current_mode );
-        physical_mode = monitor->source->physical;
+        physical_mode = *source_shown_mode( monitor->source );
 
         dpi = monitor_get_dpi( monitor, MDT_DEFAULT, &x, &y );
         if (!dpi_from) dpi_from = dpi;
@@ -2534,7 +2535,7 @@ static RECT monitor_get_rect( struct monitor *monitor, UINT dpi, MONITOR_DPI_TYP
     RECT rect = {0, 0, 1024, 768};
     struct source *source;
     UINT dpi_from, x, y;
-    DEVMODEW *mode;
+    const DEVMODEW *mode;
 
     /* services do not have any adapters, only a virtual monitor */
     if (!(source = monitor->source)) return rect;
@@ -2543,7 +2544,7 @@ static RECT monitor_get_rect( struct monitor *monitor, UINT dpi, MONITOR_DPI_TYP
     if (!(source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) return rect;
     source_get_current_settings( source, &current_mode );
 
-    mode = type != MDT_EFFECTIVE_DPI ? &source->physical : &current_mode;
+    mode = type != MDT_EFFECTIVE_DPI ? source_shown_mode( source ) : &current_mode;
     SetRect( &rect, mode->dmPosition.x, mode->dmPosition.y,
              mode->dmPosition.x + mode->dmPelsWidth,
              mode->dmPosition.y + mode->dmPelsHeight );
@@ -2699,7 +2700,8 @@ static struct monitor *find_monitor_from_path( const char *path )
  * cache is shared: a process outside the desktop session wrote a work area without the taskbar into it for
  * everybody, and a program whose registry calls are redirected (Office's App-V layer hooks NtOpenKey) read
  * no work area at all - Word made its main window 0 x 0 and its sign-in dialog invisible (2026-12-23).
- * A mode a program has set for itself (current differs from physical) is kept. */
+ * A mode this program has set for itself (own_mode) is what it sees instead.  The list of sizes is made for the screen
+ * as it is, too: the one in the registry was as old as the last renewal (up to 1920 x 1200 on a screen of 2560 x 1440). */
 static void myos_monitors_from_driver(void)
 {
     extern void myos_screen_geometry( RECT *screen, RECT *work );
@@ -2714,19 +2716,31 @@ static void myos_monitors_from_driver(void)
     {
         struct source *source = monitor->source;
         DWORD w = screen.right - screen.left, h = screen.bottom - screen.top;
-        BOOL own_mode;
+        DEVMODEW *modes;
+        UINT count = 0;
 
         if (!source || source->id) continue;                    /* one monitor: \\.\DISPLAY1 */
-        own_mode = source->current.dmPelsWidth && source->current.dmPelsHeight &&
-                   (source->current.dmPelsWidth != source->physical.dmPelsWidth || source->current.dmPelsHeight != source->physical.dmPelsHeight);
         source->physical.dmSize = sizeof(source->physical);
         source->physical.dmFields |= DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
         source->physical.dmPelsWidth = w;
         source->physical.dmPelsHeight = h;
+        source->physical.dmPosition.x = source->physical.dmPosition.y = 0;
         if (!source->physical.dmBitsPerPel) source->physical.dmBitsPerPel = 32;
-        if (!own_mode) source->current = source->physical;
+        source->current = own_mode.dmSize ? own_mode : source->physical;
+        source->depth = own_mode.dmSize ? own_mode.dmBitsPerPel : 0;
         source->state_flags |= DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE;
         monitor->rc_work = work;
+        if (own_mode.dmSize) SetRect( &monitor->rc_work, 0, 0, own_mode.dmPelsWidth, max( 1, (int)own_mode.dmPelsHeight - (screen.bottom - work.bottom) ) );
+        if (source->modes && source->modes_for.cx == w && source->modes_for.cy == h) continue;
+        if (!(modes = get_virtual_modes( &source->physical, &source->physical, NULL, 0, &count ))) continue;
+        if (!count || !(modes = realloc( modes, (count + 1) * sizeof(*modes) ))) continue;
+        memset( modes + count, 0, sizeof(*modes) );             /* the end of the list */
+        qsort( modes, count, sizeof(*modes), mode_compare );
+        free( source->modes );
+        source->modes = modes;
+        source->mode_count = count;
+        source->modes_for.cx = w;
+        source->modes_for.cy = h;
     }
 }
 
@@ -4648,6 +4662,32 @@ static BOOL get_primary_source_mode( DEVMODEW *mode )
     return ret;
 }
 
+/* MyOS: this program has another size of the screen now: only its own windows hear of it */
+static void own_mode_changed(void)
+{
+    DEVMODEW current_mode = {.dmSize = sizeof(DEVMODEW)};
+    HWND *list;
+    LPARAM size;
+    int i;
+
+    if (!lock_display_devices( FALSE )) return;
+    myos_monitors_from_driver();
+    unlock_display_devices();
+    if (!get_primary_source_mode( &current_mode )) return;
+    size = MAKELPARAM( current_mode.dmPelsWidth, current_mode.dmPelsHeight );
+    NtUserClipCursor( NULL );
+    send_notify_message( get_desktop_window(), WM_DISPLAYCHANGE, current_mode.dmBitsPerPel, size, FALSE );
+    if ((list = list_window_children( 0 )))
+    {
+        for (i = 0; list[i]; i++)
+            if (is_current_process_window( list[i] ))
+                send_message_timeout( list[i], WM_DISPLAYCHANGE, current_mode.dmBitsPerPel, size, SMTO_ABORTIFHUNG, 2000, FALSE );
+        free( list );
+    }
+    if (is_current_process_window( NtUserGetForegroundWindow() ))       /* the pointer stays in a window that fills the screen */
+        NtUserPostMessage( NtUserGetForegroundWindow(), WM_WINE_CLIPCURSOR, SET_CURSOR_FSCLIP, 0 );
+}
+
 static void display_mode_changed( BOOL broadcast )
 {
     DEVMODEW current_mode = {.dmSize = sizeof(DEVMODEW)};
@@ -4683,13 +4723,9 @@ static void display_mode_changed( BOOL broadcast )
 static LONG apply_display_settings( struct source *target, const DEVMODEW *devmode,
                                     HWND hwnd, DWORD flags, void *lparam )
 {
-    static const WCHAR restorerW[] = {'_','_','w','i','n','e','_','d','i','s','p','l','a','y','_',
-                                      's','e','t','t','i','n','g','s','_','r','e','s','t','o','r','e','r',0};
-    UNICODE_STRING restorer_str = RTL_CONSTANT_STRING( restorerW );
     WCHAR primary_name[CCHDEVICENAME];
     struct source *primary, *source;
     DEVMODEW *mode, *displays;
-    HWND restorer_window;
     LONG ret;
 
     if (!lock_display_devices( FALSE )) return DISP_CHANGE_FAILED;
@@ -4736,16 +4772,7 @@ static LONG apply_display_settings( struct source *target, const DEVMODEW *devmo
     free( displays );
     if (ret) return ret;
 
-    if ((restorer_window = NtUserFindWindowEx( NULL, NULL, &restorer_str, NULL, 0 )))
-    {
-        if (NtUserGetWindowThread( restorer_window, NULL ) != GetCurrentThreadId())
-        {
-            DWORD fullscreen_process_id = (flags & CDS_FULLSCREEN) ? GetCurrentProcessId() : 0;
-            send_message( restorer_window, WM_USER + 0, 0, fullscreen_process_id );
-        }
-    }
-
-    display_mode_changed( TRUE );
+    own_mode_changed();     /* MyOS: nobody has to set it back when this program ends */
     return ret;
 }
 
@@ -7882,6 +7909,7 @@ static void thread_detach(void)
     free( thread_info->rawinput );
     thread_info->rawinput = NULL;
 
+    core_port_thread_gone();
     cleanup_imm_thread();
     if (thread_info->server_queue)
     {

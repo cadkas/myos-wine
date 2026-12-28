@@ -689,6 +689,8 @@ typedef struct _myos_wait_packet_object {
     int state;
     int last_result;
     int direct_target;
+    int number;                 /* the packet in the kernel (kernel/waitpacket.c), -1 = none */
+    int own_way;                /* the last association went by our own thread (below) */
     char name[260];
     HANDLE iocp_handle;
     HANDLE target_handle;
@@ -1359,6 +1361,16 @@ static myos_wait_packet_object_t *get_wait_packet_object_from_handle(HANDLE hand
     }
 }
 
+#ifndef STATUS_INVALID_PARAMETER_1
+#define STATUS_INVALID_PARAMETER_1 ((NTSTATUS)0xC00000EF)
+#endif
+#ifndef STATUS_INVALID_PARAMETER_3
+#define STATUS_INVALID_PARAMETER_3 ((NTSTATUS)0xC00000F1)
+#endif
+
+/* Packets live in the kernel since 2026-12-28 (kernel/waitpacket.c): who signals the object puts the message into the port himself.  What is left here are the
+ * handles - and the old way, a thread per packet that looks every millisecond, for objects the kernel does not know (those of WIN32SRV) and for the kernel
+ * before this one. */
 static HANDLE allocate_wait_packet_handle(int object_slot, int inherit)
 {
     for (int i = 0;; i++) {
@@ -1368,8 +1380,7 @@ static HANDLE allocate_wait_packet_handle(int object_slot, int inherit)
             track = wait_packet_handle_slot(i);
             if (!track) return INVALID_HANDLE_VALUE;
         }
-        if (!track->used) {
-            track->used = 1;
+        if (__sync_bool_compare_and_swap(&track->used, 0, 1)) {
             track->object_slot = object_slot;
             track->inherit = inherit ? 1 : 0;
             return wait_packet_slot_to_handle(i);
@@ -1489,10 +1500,13 @@ static int wait_packet_targets_match(HANDLE left, HANDLE right)
     return myos_handle_get_id(left_handle) == myos_handle_get_id(right_handle);
 }
 
+static volatile int wait_packets_own_way;
+
 static void wait_packet_complete_direct_target(HANDLE target)
 {
     size_t capacity = sync_slot_capacity(&myos_wait_packet_objects);
 
+    if (!wait_packets_own_way) return;
     for (size_t i = 0; i < capacity; i++) {
         myos_wait_packet_object_t *object = wait_packet_object_slot((int)i);
         HANDLE iocp_handle;
@@ -1607,20 +1621,28 @@ static void wait_packet_worker(void *arg)
     myos_thread_exit(0);
 }
 
-static int wait_packet_init_object_slot(int slot, const char *name)
+/* the entry is the caller's (used = 1, wait_packet_claim_slot) */
+static void wait_packet_init_object_slot(int slot, const char *name)
 {
-    myos_wait_packet_object_t *object;
+    myos_wait_packet_object_t *object = wait_packet_object_slot(slot);
 
-    if (!wait_packet_object_ensure(slot)) return -1;
-    object = wait_packet_object_slot(slot);
-    if (!object) return -1;
-
-    memset(object, 0, sizeof(*object));
     object->arm_event_id = -1;
     object->cancel_event_id = -1;
     object->idle_event_id = -1;
     object->shutdown_event_id = -1;
     object->worker_tid = -1;
+    object->own_way = 0;
+    object->refcount = 0;
+    object->state = MYOS_WAIT_PACKET_STATE_IDLE;
+    object->last_result = MYOS_WAIT_PACKET_RESULT_CANCELLED;
+    sync_copy_name(object->name, sizeof(object->name), name);
+    object->number = myos_wait_packet(MYOS_WAIT_PACKET_CREATE, 0, NULL, 0);
+}
+
+/* what the old way needs: only when it is taken */
+static int wait_packet_start_worker(myos_wait_packet_object_t *object, int slot)
+{
+    if (object->worker_tid >= 0) return 0;
     object->arm_event_id = myos_event_create(1, 0);
     if (object->arm_event_id < 0) goto fail;
     object->cancel_event_id = myos_event_create(1, 0);
@@ -1630,15 +1652,9 @@ static int wait_packet_init_object_slot(int slot, const char *name)
     object->shutdown_event_id = myos_event_create(1, 0);
     if (object->shutdown_event_id < 0) goto fail;
 
-    object->used = 1;
-    object->refcount = 0;
-    object->state = MYOS_WAIT_PACKET_STATE_IDLE;
-    object->last_result = MYOS_WAIT_PACKET_RESULT_CANCELLED;
-    sync_copy_name(object->name, sizeof(object->name), name);
-
     object->worker_tid = myos_thread_create(wait_packet_worker, (void *)(intptr_t)slot, 0);
     if (object->worker_tid < 0) goto fail;
-
+    __sync_fetch_and_add(&wait_packets_own_way, 1);
     return 0;
 
 fail:
@@ -1646,8 +1662,17 @@ fail:
     if (object->cancel_event_id >= 0) myos_event_close(object->cancel_event_id);
     if (object->idle_event_id >= 0) myos_event_close(object->idle_event_id);
     if (object->shutdown_event_id >= 0) myos_event_close(object->shutdown_event_id);
-    memset(object, 0, sizeof(*object));
+    object->arm_event_id = object->cancel_event_id = object->idle_event_id = object->shutdown_event_id = object->worker_tid = -1;
     return -1;
+}
+
+static int wait_packet_claim_slot(void)
+{
+    for (int i = 0;; i++) {
+        myos_wait_packet_object_t *object = wait_packet_object_slot(i);
+        if (!object && (!wait_packet_object_ensure(i) || !(object = wait_packet_object_slot(i)))) return -1;
+        if (__sync_bool_compare_and_swap(&object->used, 0, 1)) return i;
+    }
 }
 
 static void wait_packet_destroy_object_slot(int slot)
@@ -1658,16 +1683,22 @@ static void wait_packet_destroy_object_slot(int slot)
     object = wait_packet_object_slot(slot);
     if (!object || !object->used) return;
 
-    myos_event_set(object->shutdown_event_id);
-    myos_event_set(object->arm_event_id);
-    myos_event_set(object->cancel_event_id);
-    if (object->worker_tid > 0) myos_thread_join(object->worker_tid, NULL);
-
-    if (object->arm_event_id >= 0) myos_event_close(object->arm_event_id);
-    if (object->cancel_event_id >= 0) myos_event_close(object->cancel_event_id);
-    if (object->idle_event_id >= 0) myos_event_close(object->idle_event_id);
-    if (object->shutdown_event_id >= 0) myos_event_close(object->shutdown_event_id);
-    memset(object, 0, sizeof(*object));
+    if (object->number >= 0) myos_wait_packet(MYOS_WAIT_PACKET_CLOSE, object->number, NULL, 0);
+    if (object->worker_tid >= 0) {
+        myos_event_set(object->shutdown_event_id);
+        myos_event_set(object->arm_event_id);
+        myos_event_set(object->cancel_event_id);
+        if (object->worker_tid > 0) myos_thread_join(object->worker_tid, NULL);
+        myos_event_close(object->arm_event_id);
+        myos_event_close(object->cancel_event_id);
+        myos_event_close(object->idle_event_id);
+        myos_event_close(object->shutdown_event_id);
+        __sync_fetch_and_sub(&wait_packets_own_way, 1);
+    }
+    object->name[0] = '\0';
+    object->number = object->worker_tid = -1;
+    __sync_synchronize();
+    object->used = 0;
 }
 
 int ntdll_wait_packet_handle_in_range(HANDLE handle)
@@ -5992,7 +6023,7 @@ NTSTATUS __stdcall NtCreateIoCompletion(
 
         if (!has_name) object_name[0] = '\0';
         build_private_iocp_queue_name(queue_name, sizeof(queue_name));
-        qid = myos_msgq_create(queue_name);
+        qid = myos_msgq_create_ex(queue_name, MYOS_MSGQ_PORT);
         if (qid < 0) return STATUS_INSUFFICIENT_RESOURCES;
 
         object_slot = allocate_iocp_object(qid, queue_name, has_name ? object_name : NULL);
@@ -6293,11 +6324,16 @@ NTSTATUS __stdcall NtQueryIoCompletion(
     DBG_END_ARGS();
     (void)IoCompletionInformationClass;
 
-    if (!get_iocp_object_from_handle(IoCompletionHandle, NULL))
+    myos_iocp_object_t *object = get_iocp_object_from_handle(IoCompletionHandle, NULL);
+    long long depth = 0;
+
+    if (!object)
         return STATUS_INVALID_HANDLE;
+    if (object->wait_handle_plus1) depth = myos_sync_ctl(MYOS_SYNC_QUEUE_DEPTH, object->wait_handle_plus1 - 1, 0);
+    if (depth < 0) depth = 0;       /* a kernel from before 2026-12-28 cannot say it */
 
     if (IoCompletionInformation && Length >= sizeof(ULONG))
-        *(ULONG *)IoCompletionInformation = 0;
+        *(ULONG *)IoCompletionInformation = (ULONG)depth;
     if (ReturnLength) *ReturnLength = sizeof(ULONG);
     return STATUS_SUCCESS;
 }
@@ -6344,21 +6380,9 @@ NTSTATUS __stdcall NtCreateWaitCompletionPacket(
         }
     }
 
-    for (int i = 0;; i++) {
-        myos_wait_packet_object_t *object = wait_packet_object_slot(i);
-        if (!object) {
-            if (!wait_packet_object_ensure(i)) return STATUS_INSUFFICIENT_RESOURCES;
-            object = wait_packet_object_slot(i);
-            if (!object) return STATUS_INSUFFICIENT_RESOURCES;
-        }
-        if (!object->used) {
-            object_slot = i;
-            break;
-        }
-    }
+    object_slot = wait_packet_claim_slot();
     if (object_slot < 0) return STATUS_INSUFFICIENT_RESOURCES;
-    if (wait_packet_init_object_slot(object_slot, has_name ? name : NULL) < 0)
-        return STATUS_INSUFFICIENT_RESOURCES;
+    wait_packet_init_object_slot(object_slot, has_name ? name : NULL);
 
     handle = allocate_wait_packet_handle(object_slot, inherit);
     if (handle == INVALID_HANDLE_VALUE) {
@@ -6378,6 +6402,13 @@ NTSTATUS __stdcall NtCreateWaitCompletionPacket(
     return STATUS_SUCCESS;
 }
 
+/* a handle that should have been something else */
+static NTSTATUS wait_packet_wrong_handle(HANDLE handle)
+{
+    if (get_wait_packet_handle_track(handle) || get_iocp_track(handle) || myos_handle_get_type((int)(intptr_t)handle) > 0) return STATUS_OBJECT_TYPE_MISMATCH;
+    return STATUS_INVALID_HANDLE;
+}
+
 NTSTATUS __stdcall NtAssociateWaitCompletionPacket(
     HANDLE WaitCompletionPacketHandle,
     HANDLE IoCompletionHandle,
@@ -6389,8 +6420,9 @@ NTSTATUS __stdcall NtAssociateWaitCompletionPacket(
     UCHAR *AlreadySignaled)
 {
     myos_wait_packet_object_t *object;
+    myos_iocp_object_t *port;
     NTSTATUS status;
-    int direct_target;
+    int direct_target, object_slot = -1;
 
     DBG_ENTER("NTDLL", "NtAssociateWaitCompletionPacket");
     DBG_ARG_HEX("WaitCompletionPacketHandle", WaitCompletionPacketHandle);
@@ -6403,17 +6435,56 @@ NTSTATUS __stdcall NtAssociateWaitCompletionPacket(
     DBG_SEP(); DBG_ARG_HEX("AlreadySignaled", AlreadySignaled);
     DBG_END_ARGS();
 
-    object = get_wait_packet_object_from_handle(WaitCompletionPacketHandle, NULL);
-    if (!object) return STATUS_INVALID_HANDLE;
-    if (!get_iocp_object_from_handle(IoCompletionHandle, NULL)) return STATUS_INVALID_HANDLE;
+    object = get_wait_packet_object_from_handle(WaitCompletionPacketHandle, &object_slot);
+    if (!object) return wait_packet_wrong_handle(WaitCompletionPacketHandle);
+    port = get_iocp_object_from_handle(IoCompletionHandle, NULL);
+    if (!port) return wait_packet_wrong_handle(IoCompletionHandle);
+    if (get_wait_packet_handle_track(TargetObjectHandle)) return STATUS_ACCESS_DENIED;
+    if (get_iocp_track(TargetObjectHandle)) return STATUS_INVALID_PARAMETER_3;
 
-    if (AlreadySignaled) *AlreadySignaled = 0;
+    if (object->number >= 0 && port->wait_handle_plus1) {
+        myos_iocp_packet_t message = { (ULONG_PTR)KeyContext, (ULONG_PTR)ApcContext, IoStatus, (ULONG)IoStatusInformation };
+        myos_wait_packet_t rq;
+        int close_temp = 0, type;
+        HANDLE target = wait_packet_prepare_target(TargetObjectHandle, &close_temp);
+
+        if (target == INVALID_HANDLE_VALUE) return STATUS_INVALID_HANDLE;
+        if (!is_srv_handle(target)) {
+            wait_packet_lock(object);
+            if (object->own_way && object->state != MYOS_WAIT_PACKET_STATE_IDLE) {
+                wait_packet_unlock(object);
+                if (close_temp) myos_handle_close((int)(intptr_t)target);
+                return STATUS_INVALID_PARAMETER_1;
+            }
+            object->own_way = 0;
+            wait_packet_unlock(object);
+            memset(&rq, 0, sizeof(rq));
+            rq.port = port->wait_handle_plus1 - 1;
+            rq.object = (int)(intptr_t)target;
+            memcpy(rq.message, &message, sizeof(message));
+            rq.size = sizeof(message);
+            rq.type = MYOS_IOCP_MSG_TYPE_PACKET;
+            type = myos_wait_packet(MYOS_WAIT_PACKET_ASSOCIATE, object->number, &rq, 0);
+            status = type == -5 ? (myos_handle_get_type((int)(intptr_t)target) == MYOS_HANDLE_TYPE_MUTEX ? STATUS_INVALID_PARAMETER_3 : STATUS_TIMEOUT)
+                   : type == -2 ? STATUS_INVALID_PARAMETER_1 : type < 0 ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
+            if (close_temp) myos_handle_close((int)(intptr_t)target);
+            if (status != STATUS_TIMEOUT) {                         /* else: something else that can be waited for, see below */
+                if (type >= 0 && AlreadySignaled) *AlreadySignaled = type;
+                return status;
+            }
+        } else if (close_temp) myos_handle_close((int)(intptr_t)target);
+    }
 
     wait_packet_lock(object);
-    if (object->state == MYOS_WAIT_PACKET_STATE_ACTIVE) {
+    if (object->own_way && object->state == MYOS_WAIT_PACKET_STATE_ACTIVE) {
         wait_packet_unlock(object);
-        return STATUS_INVALID_DEVICE_STATE;
+        return STATUS_INVALID_PARAMETER_1;
     }
+    if (wait_packet_start_worker(object, object_slot) < 0) {
+        wait_packet_unlock(object);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    object->own_way = 1;
     wait_packet_unlock(object);
 
     status = wait_packet_poll_target(TargetObjectHandle);
@@ -6450,6 +6521,7 @@ NTSTATUS __stdcall NtAssociateWaitCompletionPacket(
     wait_packet_unlock(object);
 
     if (!direct_target) myos_event_set(object->arm_event_id);
+    if (AlreadySignaled) *AlreadySignaled = 0;
     return STATUS_SUCCESS;
 }
 
@@ -6465,10 +6537,13 @@ NTSTATUS __stdcall NtCancelWaitCompletionPacket(
     DBG_ARG_HEX("WaitCompletionPacketHandle", WaitCompletionPacketHandle);
     DBG_SEP(); DBG_ARG_UINT("RemoveSignaledPacket", RemoveSignaledPacket);
     DBG_END_ARGS();
-    (void)RemoveSignaledPacket;
 
     object = get_wait_packet_object_from_handle(WaitCompletionPacketHandle, NULL);
-    if (!object) return STATUS_INVALID_HANDLE;
+    if (!object) return wait_packet_wrong_handle(WaitCompletionPacketHandle);
+    if (object->number >= 0 && !object->own_way) {
+        int rc = myos_wait_packet(MYOS_WAIT_PACKET_CANCEL, object->number, NULL, RemoveSignaledPacket != 0);
+        return rc == 0 ? STATUS_SUCCESS : rc == 2 ? STATUS_PENDING : STATUS_CANCELLED;
+    }
 
     wait_packet_lock(object);
     if (object->state != MYOS_WAIT_PACKET_STATE_ACTIVE) {

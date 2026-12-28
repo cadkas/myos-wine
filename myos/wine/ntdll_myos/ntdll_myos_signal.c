@@ -443,7 +443,7 @@ int myos_bp_exception(void *rec, void *context) { (void)rec; (void)context; retu
 #endif
 
 #if defined(__x86_64__) && !defined(__arm64ec__)
-static void myos_log_clr_messages(PCONTEXT context);
+static void myos_log_clr_messages(PCONTEXT context, unsigned int hr);
 #endif
 
 /* MYOS_EXC_TRACE=1: an exception at its first dispatch, with the stack of the throw */
@@ -453,7 +453,7 @@ void myos_log_first_chance(void *rec, void *context)
     myos_log_nt_exception("first-chance", r, context, 1, r ? (NTSTATUS)r->ExceptionCode : 0);
     if (context) myos_log_exception_backtrace(context);
 #if defined(__x86_64__) && !defined(__arm64ec__)
-    if (r && r->ExceptionCode == 0xe0434352 && context) myos_log_clr_messages(context);
+    if (r && r->ExceptionCode == 0xe0434352 && context) myos_log_clr_messages(context, r->NumberParameters ? (unsigned int)r->ExceptionInformation[0] : 0);
 #endif
 }
 
@@ -462,7 +462,9 @@ void myos_log_first_chance(void *rec, void *context)
  * is still referred to from the throwing thread's stack.  Every stack word that looks like a managed
  * Exception (method table pointer, _message at +0x20 = a String: length at +8, UTF-16 text at +0xc) is
  * printed with its message and the message of its inner exception (+0x30) - "[NTDLL-EXC-CLR] ...".
- * A heuristic for diagnosis only (64-bit .NET Framework 4.x layout). */
+ * A heuristic for diagnosis only (64-bit .NET Framework 4.x layout).
+ * .NET 5 and newer: _message at +0x10, the inner exception at +0x20; such an object is known by the HRESULT that is thrown, which stands
+ * among its last fields. */
 static int myos_clr_string(uintptr_t s, char *out, int cap)
 {
     unsigned int len, i, n = 0;
@@ -482,7 +484,7 @@ static int myos_clr_string(uintptr_t s, char *out, int cap)
     return 1;
 }
 
-static void myos_log_clr_messages(PCONTEXT context)
+static void myos_log_clr_messages(PCONTEXT context, unsigned int hr)
 {
     uintptr_t sp = context->Rsp & ~7ULL, seen[4];
     int found = 0;
@@ -496,6 +498,26 @@ static void myos_log_clr_messages(PCONTEXT context)
         if (p < 0x10000 || (p & 7) || !myos_signal_user_range_mapped(p, 0x60)) continue;
         mt = *(uintptr_t *)p;
         if (mt < 0x10000 || (mt & 7) || !myos_signal_user_range_mapped(mt, 16)) continue;
+        if (hr && myos_signal_user_range_mapped(p, 0xa0))                /* .NET 5 ... */
+        {
+            int is = 0;
+            for (int k = 0x58; k < 0x98 && !is; k += 4) is = *(unsigned int *)(p + k) == hr;
+            if (is && myos_clr_string(*(uintptr_t *)(p + 0x10), msg, sizeof(msg)))
+            {
+                for (int k = 0; k < found; k++) if (seen[k] == p) dup = 1;
+                if (dup) continue;
+                seen[found++] = p;
+                snprintf(line, sizeof(line), "[NTDLL-EXC-CLR] tid=%u \"%s\"\n", (unsigned)myos_thread_self(), msg);
+                myos_print(line);
+                in = *(uintptr_t *)(p + 0x20);
+                if (in >= 0x10000 && !(in & 7) && myos_signal_user_range_mapped(in, 0x60) && myos_clr_string(*(uintptr_t *)(in + 0x10), msg, sizeof(msg)))
+                {
+                    snprintf(line, sizeof(line), "[NTDLL-EXC-CLR]   because of \"%s\"\n", msg);
+                    myos_print(line);
+                }
+                continue;
+            }
+        }
         if (!myos_clr_string(*(uintptr_t *)(p + 0x20), msg, sizeof(msg))) continue;
         for (int k = 0; k < found; k++) if (seen[k] == p) dup = 1;
         if (dup) continue;

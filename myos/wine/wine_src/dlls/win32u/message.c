@@ -81,6 +81,8 @@ extern void myos_take_server_topmost( HWND hwnd );
 #define WM_WINE_MYOS_PLACEMENT 0x80000ff2           /* another program calls SetWindowPlacement (window.c send_window_placement) */
 #define WM_WINE_MYOS_KEYBOARD 0x80000ff3            /* the window manager gave the window the keyboard or took it (input.c) */
 extern void myos_keyboard_changed( HWND hwnd );
+#define WM_WINE_MYOS_DISPATCH 0x80000ff4            /* another thread asks for a dispatch (win32u_myos/coreport.h) */
+static BOOL core_port_ask( HWND hwnd );
 extern LRESULT myos_take_placement( HWND hwnd, WPARAM wparam, LPARAM lparam );
 extern int myos_win32u_set_window_text_fast( user_handle_t handle,
                                              const void *text, unsigned int text_len );
@@ -2368,6 +2370,9 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
     case WM_WINE_MYOS_KEYBOARD:
         myos_keyboard_changed( hwnd );
         return 0;
+    case WM_WINE_MYOS_DISPATCH:
+        core_port_ask( hwnd );
+        return 0;
     case WM_WINE_MYOS_PLACEMENT:
         return myos_take_placement( hwnd, wparam, lparam );
     case WM_WINE_MYOS_TOPMOST_CHANGED:
@@ -3440,6 +3445,8 @@ static BOOL myos_timer_filter_needs_window_validation( HWND hwnd, UINT signal_bi
             (first <= WM_SYSTIMER && last >= WM_SYSTIMER));
 }
 
+#include "../../../win32u_myos/coreport.h"
+
 /***********************************************************************
  *           peek_message
  *
@@ -3477,9 +3484,16 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
         size_t size = 0;
         const union message_data *msg_data = buffer;
         UINT wake_mask, signal_bits, wake_bits, changed_bits, clear_bits = 0;
+        UINT ask = flags;       /* what the server is asked for in this round */
+        UINT core = filter->internal ? 0 : core_port_due( hwnd, first, last, flags, filter->mask );
+
+        /* MyOS: what has arrived at the thread's completion port comes behind the posted messages, a dispatch somebody has asked for behind the
+         * input, too, and timers and painting come after both. */
+        if (core) ask = LOWORD(flags) | (((flags >> 16 ? flags >> 16 : QS_ALLINPUT) &
+                                          ((core & CORE_NEWS) ? QS_SENDMESSAGE | QS_POSTMESSAGE | QS_HOTKEY : ~(QS_TIMER | QS_PAINT))) << 16);
 
         /* use the same logic as in server/queue.c get_message */
-        if (!(signal_bits = flags >> 16)) signal_bits = QS_ALLINPUT;
+        if (!(signal_bits = ask >> 16)) signal_bits = QS_ALLINPUT;
 
         if (signal_bits & QS_POSTMESSAGE)
         {
@@ -3510,7 +3524,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
         {
             req->internal  = filter->internal;
             /* What is there is not new any more once a PeekMessage begins; what comes while it handles sent messages is (as on Windows, qstat.c). */
-            req->flags     = flags | (again ? MYOS_PM_AGAIN : 0);
+            req->flags     = ask | (again ? MYOS_PM_AGAIN : 0);
             req->get_win   = wine_server_user_handle( hwnd );
             req->get_first = first;
             req->get_last  = last;
@@ -3539,6 +3553,22 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
         if (res)
         {
             if (buffer != buffer_init) free( buffer );
+            if (res == STATUS_PENDING && core)
+            {
+                buffer = buffer_init;
+                buffer_size = sizeof(buffer_init);
+                if (!(core & CORE_NEWS)) core_port_dispatch();
+                else if (core_port_tell( hwnd, flags, msg ))
+                {
+                    thread_info->client_info.message_pos   = MAKELONG( msg->pt.x, msg->pt.y );
+                    thread_info->client_info.message_time  = msg->time;
+                    thread_info->client_info.message_extra = 0;
+                    thread_info->client_info.msg_source = msg_source_unavailable;
+                    call_hooks( WH_GETMESSAGE, HC_ACTION, flags & PM_REMOVE, (LPARAM)msg, sizeof(*msg) );
+                    return 1;
+                }
+                continue;
+            }
             if (res == STATUS_PENDING)
             {
                 if (hwnd == (HWND)-1) signal_idle_event( idle_event );
@@ -4056,6 +4086,8 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
      * of the objects waited for below; when the input is there already the others are).  The
      * shortcut returned "input" at once whenever the message had arrived before the wait began. */
     there = process_driver_events( QS_ALLINPUT, wake_mask, changed_mask, TRUE );
+    if (!there && type != WaitAll && get_user_thread_info()->core_port)
+        there = core_port_ready( get_user_thread_info()->core_port, wake_mask | changed_mask );
     if (there && type != WaitAll)
     {
         ret = count - 1;
@@ -4130,17 +4162,31 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
              * limit: Open Salamander's menu loop).  Not for a wait-all. */
             {
                 HANDLE all_handles[MAXIMUM_WAIT_OBJECTS];
-                DWORD extra = 0;
+                struct core_port *core = get_user_thread_info()->core_port;
+                DWORD extra = 0, core_at = MAXIMUM_WAIT_OBJECTS;
 
                 if (type == WaitAny && !input_handles_off && count && count < MAXIMUM_WAIT_OBJECTS)
                 {
                     DWORD room = MAXIMUM_WAIT_OBJECTS - count;
                     extra = myos_driver_input_wait_handles( all_handles + count, room > 8 ? 8 : room );
                 }
+                /* the completion port of the thread's messages (coreport.h) */
+                if (core && core->port && type == WaitAny && count && count + extra < MAXIMUM_WAIT_OBJECTS)
+                {
+                    core_at = count + extra++;
+                    all_handles[core_at] = core->port;
+                }
                 if (extra)
                 {
                     memcpy( all_handles, handles, count * sizeof(HANDLE) );
                     ret = NtWaitForMultipleObjects( count + extra, all_handles, type, !!(flags & MWMO_ALERTABLE), abs );
+                    if (ret == core_at)
+                    {
+                        queue_wakes_in_a_row = 0;
+                        if (!core_port_ready( core, wake_mask | changed_mask )) continue;
+                        ret = count - 1;
+                        break;
+                    }
                     if (ret >= count && ret < count + extra)
                     {
                         /* handled like a poll round below: the driver takes its events, and
@@ -4496,7 +4542,11 @@ BOOL WINAPI NtUserGetMessage( MSG *msg, HWND hwnd, UINT first, UINT last )
     filter.flags = PM_REMOVE | (mask << 16);
     while (!(ret = peek_message( &safe_msg, &filter )))
     {
+        struct core_port *core = get_user_thread_info()->core_port;
+
+        if (core) core->filter = &filter;
         wait_objects( 1, &server_queue, INFINITE, mask & (QS_SENDMESSAGE | QS_SMRESULT), mask, MYOS_MWMO_GETMESSAGE );
+        if (core) core->filter = NULL;
     }
     if (ret < 0)
     {

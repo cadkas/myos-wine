@@ -754,8 +754,9 @@ static void shim_screen_query( void )
     if (myos_get_fb_info( &fb ) == 0 && fb.width && fb.height) { shim_screen_w = (int)fb.width; shim_screen_h = (int)fb.height; }
     else { shim_screen_w = 1024; shim_screen_h = 768; }
 }
-static int shim_screen_width( void )  { shim_screen_query(); return shim_screen_w; }
-static int shim_screen_height( void ) { shim_screen_query(); return shim_screen_h; }
+extern BOOL myos_own_screen( int *width, int *height );         /* sysparams.c: the size this program has set for itself */
+static int shim_screen_width( void )  { int w, h; if (myos_own_screen( &w, &h )) return w; shim_screen_query(); return shim_screen_w; }
+static int shim_screen_height( void ) { int w, h; if (myos_own_screen( &w, &h )) return h; shim_screen_query(); return shim_screen_h; }
 void myos_shim_screen_changed( int tell );
 
 #define INITIAL_WINDOWS       1024

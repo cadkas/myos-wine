@@ -1901,8 +1901,7 @@ size_t __attribute__((stdcall)) AlpcGetHeaderSize(ULONG attributes)
     DBG_ENTER("NTDLL", "AlpcGetHeaderSize");
     DBG_ARG_UINT("attributes", attributes);
     DBG_END_ARGS();
-    if (attributes & ~ALPC_MESSAGE_ATTRIBUTE_ALL_NPF) return 0;
-    return myos_alpc_header_size_internal(attributes);
+    return myos_alpc_header_size_internal(attributes);          /* bits without a meaning count nothing (Windows 11, probe alpc.c) */
 }
 
 void * __attribute__((stdcall)) AlpcGetMessageAttribute(void *attributes, ULONG attribute)
@@ -1926,7 +1925,6 @@ NTSTATUS __attribute__((stdcall)) AlpcInitializeMessageAttribute(ULONG attribute
     DBG_SEP(); DBG_ARG_HEX("required_size", required_size);
     DBG_END_ARGS();
 
-    if (attributes & ~ALPC_MESSAGE_ATTRIBUTE_ALL_NPF) return STATUS_INVALID_PARAMETER;
     needed = myos_alpc_header_size_internal(attributes);
     if (required_size) *required_size = needed;
     if (!buffer || buffer_size < needed) return STATUS_BUFFER_TOO_SMALL;
@@ -3487,6 +3485,12 @@ late_call_t volatile __imp_myos_mailslot = late_mailslot;
 static uint64_t late_mailslot(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
     void *at = myos_get_syscall_thunk("myos_mailslot");
     return (__imp_myos_mailslot = at ? (late_call_t)at : late_nobody)(a, b, c, d, e);
+}
+static uint64_t late_wait_packet(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
+late_call_t volatile __imp_myos_wait_packet = late_wait_packet;
+static uint64_t late_wait_packet(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+    void *at = myos_get_syscall_thunk("myos_wait_packet");
+    return (__imp_myos_wait_packet = at ? (late_call_t)at : late_nobody)(a, b, c, d, e);
 }
 #endif
 

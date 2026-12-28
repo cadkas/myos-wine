@@ -716,6 +716,7 @@ static const WCHAR *object_type_name_for_handle(HANDLE handle)
     if (ntdll_keyed_event_handle_in_range(handle)) return L"KeyedEvent";
     if (ntdll_iocp_handle_in_range(handle)) return L"IoCompletion";
     if (ntdll_lpc_handle_in_range(handle)) return L"Port";
+    { extern int ntdll_alpc_is_port(HANDLE); if (ntdll_alpc_is_port(handle)) return L"ALPC Port"; }
     if (ntdll_wait_packet_handle_in_range(handle)) return L"WaitCompletionPacket";
     if (is_srv_object_handle(handle)) return L"Event";
     /* Sections, console pseudo handles and sockets have no kernel handle
@@ -2569,6 +2570,7 @@ NTSTATUS __stdcall NtDuplicateObject(
                                        &target, DesiredAccess, HandleAttributes, Options);
     if (!NT_SUCCESS(status)) return status;
     *TargetHandle = target;
+    if ((intptr_t)SourceProcessHandle == -1 && (intptr_t)TargetProcessHandle == -1) { extern void ntdll_alpc_copied(HANDLE, HANDLE); ntdll_alpc_copied(SourceHandle, target); }
 
     if ((intptr_t)TargetProcessHandle == -1 && ntdll_get_fd_from_handle(target) >= 0) {
         /* a file handle of this process: its flag is ntdll's (the fd number is no kernel handle -

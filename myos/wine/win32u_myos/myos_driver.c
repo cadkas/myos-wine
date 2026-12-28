@@ -205,6 +205,7 @@ static uint64_t myos_driver_monotonic_us(void)
 #define WM_CMD_SET_TOPMOST      27
 #define WM_CMD_BEGIN_CAPTION_DRAG 39
 #define WM_CMD_MAX_HOVER        48
+#define WM_CMD_OWN_SCREEN       56
 #define WM_CMD_HOST_HWND        49      /* tells the window manager whose window it shows (userland/front_order.h) */
 #define WM_CMD_SET_NC_TOP       30
 #define WM_CMD_SET_ALPHA        33
@@ -1497,6 +1498,8 @@ static UINT myos_opengl_init( UINT version, const struct opengl_funcs *opengl_fu
 
 /* WM client state */
 static int wm_cmd_qid = -1;        /* WM command queue */
+static int own_screen_w;
+static void tell_own_screen( void );
 static int wm_reply_qid = -1;      /* Our reply queue */
 static int wm_client_pid = 0;
 static int wm_init_attempted = 0;
@@ -1729,6 +1732,7 @@ static void wm_client_init( void )
         hello.reply_qid = -1;
         hello.sender_pid = (uint32_t)wm_client_pid;
         myos_msgq_try_send( wm_cmd_qid, 1, &hello, sizeof(hello) );
+        if (own_screen_w) tell_own_screen();        /* it has set a size before its first window */
     }
 
     DbgPrint("[DRV] WM client init OK: cmd_qid=%d reply_qid=%d pid=%d\n",
@@ -2457,6 +2461,10 @@ static BOOL is_transient_popup_hwnd( HWND hwnd )
      * window or stays on top; without either it is the program's own window as before (a
      * splash screen, a launcher). */
     if ((style & WS_CAPTION_) && !(ex_style & WS_EX_TOPMOST_) && !NtUserGetWindowRelative( hwnd, GW_OWNER ))
+        return FALSE;
+    /* No owner, no tool window, may take the keyboard: on Windows it has a button in the taskbar, with a frame or without, always on top or not - a game that
+     * fills the screen.  As a menu it could not be found again after the Windows key or Alt+Tab. */
+    if (!(ex_style & (WS_EX_TOOLWINDOW_ | WS_EX_NOACTIVATE_)) && !NtUserGetWindowRelative( hwnd, GW_OWNER ))
         return FALSE;
 
     return TRUE;
@@ -4667,6 +4675,7 @@ static struct { HWND hwnd; unsigned int serial; RECT r; } foreign_news[FOREIGN_S
 static pthread_mutex_t foreign_news_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile LONG foreign_news_count;
 
+static void layer_far_painted( HWND root, const RECT *part );
 static void foreign_paint_post( HWND hwnd, unsigned int serial, const RECT *r )
 {
     NtUserPostMessage( hwnd, WM_MYOS_FOREIGN_PAINT, (WPARAM)myos_get_pid() | ((WPARAM)serial << 32),
@@ -4726,6 +4735,7 @@ void myos_foreign_surfaces_tell(void)
         pthread_mutex_unlock( &foreign_news_mutex );
         if (!hwnd) break;
         foreign_paint_post( hwnd, serial, &r );
+        layer_far_painted( hwnd, &r );
     }
 }
 
@@ -7170,7 +7180,7 @@ static BOOL process_wm_events( void )
                  * taskbar, Firefox came back as a full-size frame with the 160-pixel icon
                  * window painted in its corner (2026-11-10).  Ask the window to restore
                  * itself like the Windows taskbar does. */
-                if (NtUserGetWindowLongW( ww->hwnd, GWL_STYLE ) & WS_MINIMIZE)
+                if (NtUserGetWindowLongW( ww->hwnd, GWL_STYLE ) & (ev.key == 1 ? WS_MINIMIZE | WS_MAXIMIZE : WS_MINIMIZE))
                 {
                     ww->host_minimized = 0;
                     ww->host_restore_pending = 0;
@@ -7354,9 +7364,40 @@ static void myos_beep( void )
 {
 }
 
-static LONG myos_change_display_settings( LPDEVMODEW mode, LPCWSTR device,
+/* The size of the screen this program has set for itself (sysparams.c own_mode; 0 = none): the window manager shows a window that fills it on the whole screen.
+ * It is told when there is a connection to it. */
+static int own_screen_w, own_screen_h;
+static void tell_own_screen( void )
+{
+    wm_cmd_geometry_t cmd = {0};
+
+    if (wm_cmd_qid < 0) return;
+    cmd.hdr.cmd = WM_CMD_OWN_SCREEN;
+    cmd.hdr.reply_qid = -1;
+    cmd.hdr.sender_pid = (uint32_t)wm_client_pid;
+    cmd.w = own_screen_w;
+    cmd.h = own_screen_h;
+    myos_msgq_send( wm_cmd_qid, 1, &cmd, sizeof(cmd) );
+}
+
+static LONG myos_change_display_settings( LPDEVMODEW displays, LPCWSTR primary,
                                            HWND hwnd, DWORD flags, LPVOID param )
 {
+    int w = 0, h = 0;
+
+    if (displays && displays->dmSize)           /* one monitor: the first one */
+    {
+        myos_get_fb_info( &fb_info );
+        w = displays->dmPelsWidth;
+        h = displays->dmPelsHeight;
+        if (w == (int)fb_info.width && h == (int)fb_info.height) w = h = 0;
+    }
+    if (w != own_screen_w || h != own_screen_h)
+    {
+        own_screen_w = w;
+        own_screen_h = h;
+        tell_own_screen();
+    }
     return 0; /* DISP_CHANGE_SUCCESSFUL */
 }
 

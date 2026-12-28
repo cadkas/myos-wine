@@ -7134,6 +7134,7 @@ LRESULT destroy_window( HWND hwnd )
      * object that owns a control up through its ancestors in every message, the last one included:
      * Excel's combo box procedure read a NULL object there and the program ended at its start. */
     send_message( hwnd, WM_NCDESTROY, 0, 0 );
+    core_port_window_gone( hwnd );
 
     /* Unlink now so we won't bother with the children later on */
     myos_win32u_set_parent_fast( wine_server_user_handle( hwnd ), 0, NULL, NULL );

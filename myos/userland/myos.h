@@ -909,6 +909,7 @@ __declspec(dllimport) int  myos_msgq_creator_pid(int qid);
 /* a display server's queue: processes of private USER sessions that may show windows reach it
  * (the command queue by name, to send; a window's event queue by the server's grant) */
 #define MYOS_MSGQ_DISPLAY 0x4
+#define MYOS_MSGQ_PORT 0x8          /* behind a completion port: room for as many messages as come */
 __declspec(dllimport) int64_t myos_msgq_sender_sd_rights(int qid, const void *sd, unsigned size,
                                                          const uint32_t mapping[4], uint32_t rights);
 __declspec(dllimport) int  myos_msgq_create_ex(const char *name, int flags);
@@ -1229,6 +1230,19 @@ __declspec(dllimport) int myos_user_rename(const char *old_name, const char *new
 __declspec(dllimport) int myos_user_full_name(const char *name, char *buf, int cap);
 __declspec(dllimport) int myos_user_set_full_name(const char *name, const char *full);
 
+/* Wait completion packets of Windows programs (kernel/waitpacket.h has the answers): "when this object is signalled, put this message into that queue".
+ * object = the handle of an event, a semaphore, a process or a thread, port = the handle of the message queue; the message has the kind `type`. */
+typedef struct {
+    int port, object;
+    unsigned char message[32];
+    unsigned int size, type;
+} myos_wait_packet_t;
+#define MYOS_WAIT_PACKET_CREATE    0
+#define MYOS_WAIT_PACKET_ASSOCIATE 1
+#define MYOS_WAIT_PACKET_CANCEL    2
+#define MYOS_WAIT_PACKET_CLOSE     3
+__declspec(dllimport) int myos_wait_packet(int op, int packet, const myos_wait_packet_t *rq, int take_back);
+
 /* Get file size by path (without opening). Returns size or -1. */
 __declspec(dllimport) int myos_file_size(const char *path);
 
@@ -1483,6 +1497,7 @@ __declspec(dllimport) int myos_wait_single(int handle, int timeout_ms);
 #define MYOS_SYNC_SEM_RELEASE    7    /* arg more: the count before; -2 = more than it may have, nothing changed */
 #define MYOS_SYNC_SEM_STATE      8    /* the count | the most it may have << 32 */
 #define MYOS_SYNC_SEM_LIMIT      9    /* arg = the most it may have */
+#define MYOS_SYNC_QUEUE_DEPTH    10   /* a message queue (a completion port of Windows programs is one): how many wait in it */
 __declspec(dllimport) long long myos_sync_ctl(int op, int handle, int arg);
 /* WaitForMultipleObjects. Returns index (wait_any), 0 (wait_all), or <0. */
 __declspec(dllimport) int myos_wait_multiple(int *handles, int count,

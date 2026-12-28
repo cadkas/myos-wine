@@ -139,7 +139,11 @@ struct user_thread_info
     UINT                          surface_flush;          /* MyOS: inside a driver's flush, the surface locked (see user_lock) */
     UINT                          message_call_depth;     /* MyOS: calls of NtUserMessageCall running inside each other */
     ULONG_PTR                     message_call_frame;     /* MyOS: stack address of the innermost of them */
+    struct core_port             *core_port;              /* MyOS: completion port of the thread's messages (win32u_myos/coreport.h) */
 };
+
+extern void core_port_window_gone( HWND hwnd );
+extern void core_port_thread_gone(void);
 
 C_ASSERT( sizeof(struct user_thread_info) <= sizeof(((TEB *)0)->Win32ClientInfo) );
 

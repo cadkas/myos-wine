@@ -601,3 +601,4 @@ EXPORTS
     myos_disc_ctl
     myos_user_full_name
     myos_user_set_full_name
+    myos_wait_packet

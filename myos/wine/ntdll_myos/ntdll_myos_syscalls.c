@@ -1444,7 +1444,7 @@ NTSTATUS __stdcall NtThawTransactions(void)
 }
 
 /* ============================================================================
- * 7. LPC & ALPC Ports (backed by real ntdll_myos_port.c & NtCreateSection)
+ * 7. What is left of the old ports (ntdll_myos_port.c) and of the message ports' sections and reserves; the ports themselves: ntdll_myos_alpc.c
  * ============================================================================ */
 NTSTATUS __stdcall NtCreateWaitablePort(HANDLE *PortHandle, PVOID ObjectAttributes,
                                         ULONG MaxConnectionInfoLength, ULONG MaxMessageLength,
@@ -1468,80 +1468,6 @@ NTSTATUS __stdcall NtQueryInformationPort(HANDLE PortHandle, ULONG PortInformati
 NTSTATUS __stdcall NtReplyWaitReplyPort(HANDLE PortHandle, PVOID ReplyMessage)
 {
     return NtReplyPort(PortHandle, ReplyMessage);
-}
-
-NTSTATUS __stdcall NtAlpcCreatePort(HANDLE *PortHandle, PVOID ObjectAttributes, PVOID PortAttributes)
-{
-    if (PortHandle) *PortHandle = 0;
-    (void)PortAttributes;
-    return NtCreatePort(PortHandle, ObjectAttributes, 256, 512, 0);
-}
-
-NTSTATUS __stdcall NtAlpcConnectPort(HANDLE *PortHandle, PVOID PortName, PVOID ObjectAttributes,
-                                     PVOID PortAttributes, ULONG Flags, PVOID RequiredServerSid,
-                                     PVOID ConnectionMessage, size_t *BufferLength,
-                                     PVOID OutMessageAttributes, PVOID InMessageAttributes,
-                                     LARGE_INTEGER_NS *Timeout)
-{
-    if (PortHandle) *PortHandle = 0;
-    (void)ObjectAttributes; (void)PortAttributes; (void)Flags; (void)RequiredServerSid;
-    (void)OutMessageAttributes; (void)InMessageAttributes; (void)Timeout;
-    ULONG max_msg = 0;
-    ULONG conn_len = (BufferLength && *BufferLength <= 0xFFFFFFFFu) ? (ULONG)*BufferLength : 0;
-    NTSTATUS st = NtConnectPort(PortHandle, PortName, NULL, NULL, NULL, &max_msg,
-                                ConnectionMessage, BufferLength ? &conn_len : NULL);
-    if (BufferLength) *BufferLength = conn_len;
-    return st;
-}
-
-NTSTATUS __stdcall NtAlpcConnectPortEx(HANDLE *PortHandle, PVOID ConnectionPortObjectAttributes,
-                                       PVOID ClientPortObjectAttributes, PVOID PortAttributes,
-                                       ULONG Flags, PVOID ServerSecurityRequirements,
-                                       PVOID ConnectionMessage, size_t *BufferLength,
-                                       PVOID OutMessageAttributes, PVOID InMessageAttributes,
-                                       LARGE_INTEGER_NS *Timeout)
-{
-    if (PortHandle) *PortHandle = 0;
-    const OBJECT_ATTRIBUTES_NS *oa = (const OBJECT_ATTRIBUTES_NS *)ConnectionPortObjectAttributes;
-    PVOID port_name = oa ? (PVOID)oa->ObjectName : NULL;
-    return NtAlpcConnectPort(PortHandle, port_name, ClientPortObjectAttributes, PortAttributes,
-                             Flags, ServerSecurityRequirements, ConnectionMessage, BufferLength,
-                             OutMessageAttributes, InMessageAttributes, Timeout);
-}
-
-NTSTATUS __stdcall NtAlpcAcceptConnectPort(HANDLE *PortHandle, HANDLE ConnectionPortHandle,
-                                           ULONG Flags, PVOID ObjectAttributes, PVOID PortAttributes,
-                                           PVOID PortContext, PVOID ConnectionRequest,
-                                           PVOID ConnectionMessageAttributes, BOOLEAN AcceptConnection)
-{
-    if (PortHandle) *PortHandle = 0;
-    (void)ConnectionPortHandle; (void)Flags; (void)ObjectAttributes;
-    (void)PortAttributes; (void)ConnectionMessageAttributes;
-    return NtAcceptConnectPort(PortHandle, PortContext, ConnectionRequest, AcceptConnection, NULL, NULL);
-}
-
-NTSTATUS __stdcall NtAlpcSendWaitReceivePort(HANDLE PortHandle, ULONG Flags, PVOID SendMessage,
-                                             PVOID SendMessageAttributes, PVOID ReceiveMessage,
-                                             size_t *BufferLength, PVOID ReceiveMessageAttributes,
-                                             LARGE_INTEGER_NS *Timeout)
-{
-    (void)Flags; (void)SendMessageAttributes; (void)ReceiveMessageAttributes; (void)Timeout;
-    (void)BufferLength;
-    if (SendMessage && ReceiveMessage)
-        return NtRequestWaitReplyPort(PortHandle, SendMessage, ReceiveMessage);
-    return NtReplyWaitReceivePort(PortHandle, NULL, SendMessage, ReceiveMessage);
-}
-
-NTSTATUS __stdcall NtAlpcDisconnectPort(HANDLE PortHandle, ULONG Flags)
-{
-    (void)Flags;
-    return NtClose(PortHandle);
-}
-
-NTSTATUS __stdcall NtAlpcCancelMessage(HANDLE PortHandle, ULONG Flags, PVOID MessageContext)
-{
-    (void)Flags; (void)MessageContext;
-    return PortHandle ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
 }
 
 NTSTATUS __stdcall NtAlpcCreatePortSection(HANDLE PortHandle, ULONG Flags, HANDLE SectionHandle,
@@ -1651,62 +1577,6 @@ NTSTATUS __stdcall NtAlpcDeleteSecurityContext(HANDLE PortHandle, ULONG Flags, H
 NTSTATUS __stdcall NtAlpcRevokeSecurityContext(HANDLE PortHandle, ULONG Flags, HANDLE ContextHandle)
 {
     return NtAlpcDeleteSecurityContext(PortHandle, Flags, ContextHandle);
-}
-
-NTSTATUS __stdcall NtAlpcImpersonateClientOfPort(HANDLE PortHandle, PVOID Message, PVOID Flags)
-{
-    (void)Flags;
-    return NtImpersonateClientOfPort(PortHandle, Message);
-}
-
-NTSTATUS __stdcall NtAlpcImpersonateClientContainerOfPort(HANDLE PortHandle, PVOID Message, ULONG Flags)
-{
-    (void)Flags;
-    return NtImpersonateClientOfPort(PortHandle, Message);
-}
-
-NTSTATUS __stdcall NtAlpcOpenSenderProcess(HANDLE *ProcessHandle, HANDLE PortHandle, PVOID PortMessage,
-                                           ULONG Flags, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes)
-{
-    if (ProcessHandle) *ProcessHandle = 0;
-    (void)PortMessage; (void)Flags; (void)DesiredAccess; (void)ObjectAttributes;
-    if (!PortHandle || !ProcessHandle) return STATUS_INVALID_PARAMETER;
-    *ProcessHandle = (HANDLE)(intptr_t)-1;
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS __stdcall NtAlpcOpenSenderThread(HANDLE *ThreadHandle, HANDLE PortHandle, PVOID PortMessage,
-                                          ULONG Flags, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes)
-{
-    if (ThreadHandle) *ThreadHandle = 0;
-    (void)PortMessage; (void)Flags; (void)DesiredAccess; (void)ObjectAttributes;
-    if (!PortHandle || !ThreadHandle) return STATUS_INVALID_PARAMETER;
-    *ThreadHandle = (HANDLE)(intptr_t)-2;
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS __stdcall NtAlpcQueryInformation(HANDLE PortHandle, ULONG PortInfoClass,
-                                          PVOID PortInformation, ULONG Length, ULONG *ReturnLength)
-{
-    return NtQueryInformationPort(PortHandle, PortInfoClass, PortInformation, Length, ReturnLength);
-}
-
-NTSTATUS __stdcall NtAlpcQueryInformationMessage(HANDLE PortHandle, PVOID PortMessage,
-                                                 ULONG MessageInfoClass, PVOID MessageInformation,
-                                                 ULONG Length, ULONG *ReturnLength)
-{
-    (void)PortMessage; (void)MessageInfoClass;
-    if (!PortHandle) return STATUS_INVALID_HANDLE;
-    if (MessageInformation && Length) memset(MessageInformation, 0, Length);
-    if (ReturnLength) *ReturnLength = Length;
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS __stdcall NtAlpcSetInformation(HANDLE PortHandle, ULONG PortInfoClass,
-                                        PVOID PortInformation, ULONG Length)
-{
-    (void)PortInfoClass; (void)PortInformation; (void)Length;
-    return PortHandle ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
 }
 
 /* ============================================================================

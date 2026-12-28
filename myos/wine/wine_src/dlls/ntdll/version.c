@@ -488,6 +488,21 @@ void version_init(void)
     current_version = &VersionData[WIN11];
 
 #if MYOS_WINE_FAST_VERSION_INIT
+    /* only the setting for this one program is looked up (HKCU\Software\Wine\AppDefaults\X.EXE, Version = win10): a key that nearly never is there */
+    if ((p = wcsrchr( appname, '\\' ))) appname = p + 1;
+    if (wcslen( appname ) < MAX_PATH - 20 && !RtlOpenCurrentUser( KEY_READ, &root ))
+    {
+        wcscpy( appversion, L"Software\\Wine\\AppDefaults\\" );
+        wcscat( appversion, appname );
+        RtlInitUnicodeString( &nameW, appversion );
+        InitializeObjectAttributes( &attr, &nameW, OBJ_CASE_INSENSITIVE, root, NULL );
+        if (!NtOpenKey( &hkey, KEY_READ, &attr ))
+        {
+            got_win_ver = parse_win_version( hkey );
+            NtClose( hkey );
+        }
+        NtClose( root );
+    }
     NtCurrentTeb()->Peb->OSMajorVersion = current_version->dwMajorVersion;
     NtCurrentTeb()->Peb->OSMinorVersion = current_version->dwMinorVersion;
     NtCurrentTeb()->Peb->OSBuildNumber  = current_version->dwBuildNumber;

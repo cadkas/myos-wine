@@ -4506,9 +4506,9 @@ NTSTATUS CDECL wine_server_handle_to_fd( HANDLE handle, unsigned int access, int
  *		LdrLoadDll (NTDLL.@)
  */
 /* MyOS: on Windows 11 Firefox brings the Windows App SDK along and asks it for one small thing: that the title bar it draws itself
- * counts as a collapsed one.  The library starts an input and message system of its own for that, which needs more of Windows than there
- * is here, and ends the program (0xe0464645 in CoreMessagingXP.dll).  Firefox goes on without it when it cannot be loaded.
- * MYOS_APPSDK=1 loads it all the same. */
+ * counts as a collapsed one.  Its message system runs here, but the library then asks for a DirectComposition device (dcomp.dll:
+ * E_NOTIMPL so far) and uses the pointer it did not get: Firefox would end 100 seconds after its start.  It goes on without the library when
+ * that cannot be loaded.  MYOS_APPSDK=1 loads it all the same; the rule can go when dcomp.dll makes devices. */
 static BOOL not_for_firefox( const WCHAR *libname )
 {
     static const WCHAR name[] = L"Microsoft.UI.Windowing.dll";

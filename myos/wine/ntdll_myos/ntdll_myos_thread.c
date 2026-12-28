@@ -592,9 +592,22 @@ static thread_meta_t *thread_meta_ensure(int tid, int owner_pid)
     return meta;
 }
 
+/* A thread somebody has a handle to.  Whose it is the kernel knows: noted as one of ours, a thread of another process was told as ours
+ * (GetProcessIdOfThread) and counted among our threads, so that the last one of them did not end the process. */
 void ntdll_myos_register_thread_handle(int tid)
 {
-    thread_meta_ensure(tid, current_process_id());
+    myos_task_identity_t identity;
+    thread_meta_t *meta;
+    int owner = 0;
+
+    thread_meta_lock_acquire();
+    meta = thread_meta_find_nolock(tid);
+    if (meta) owner = meta->owner_pid;
+    thread_meta_lock_release();
+    if (owner > 0) return;
+    if (myos_task_query_identity((uint32_t)tid, &identity) == 0)
+        owner = identity.owner_pid ? (int)identity.owner_pid : (int)identity.pid;
+    thread_meta_ensure(tid, owner > 0 ? owner : current_process_id());
 }
 
 void ntdll_myos_register_thread_info(int tid, int owner_pid, void *start_address,

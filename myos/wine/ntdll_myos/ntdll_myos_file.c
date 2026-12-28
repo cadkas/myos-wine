@@ -6391,6 +6391,11 @@ static NTSTATUS ntclose_impl(HANDLE Handle)
         }
     }
 
+    {   /* a message port (ntdll_myos_alpc.c) is a kernel semaphore or event with more to it: that goes before the number does */
+        extern void ntdll_alpc_closing(HANDLE);
+        ntdll_alpc_closing(Handle);
+    }
+
     /* Unnamed NT events (and other kernel sync objects) are kernel objects
      * wrapped in unified handles: small values below the NT file-handle
      * range.  Firefox release-asserts that CloseHandle() on its

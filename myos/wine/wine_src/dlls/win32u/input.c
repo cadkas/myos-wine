@@ -3043,7 +3043,16 @@ BOOL process_wine_clipcursor( HWND hwnd, UINT flags, BOOL reset )
  */
 BOOL WINAPI NtUserGetClipCursor( RECT *rect )
 {
-    return get_clip_cursor( rect, get_thread_dpi(), MDT_DEFAULT );
+    extern BOOL myos_own_screen( int *width, int *height );         /* MyOS: a size of the screen of its own (sysparams.c) */
+    int w, h;
+
+    if (!get_clip_cursor( rect, get_thread_dpi(), MDT_DEFAULT )) return FALSE;
+    if (myos_own_screen( &w, &h ))
+    {
+        rect->right = min( rect->right, w );
+        rect->bottom = min( rect->bottom, h );
+    }
+    return TRUE;
 }
 
 /***********************************************************************
@@ -3097,15 +3106,3 @@ BOOL WINAPI NtUserRegisterTouchPadCapable( BOOL capable )
     return FALSE;
 }
 
-/**********************************************************************
- *       NtUserScheduleDispatchNotification    (win32u.@)
- */
-INT WINAPI NtUserScheduleDispatchNotification( HWND hwnd )
-{
-    FIXME("hwnd %p stub!\n", hwnd);
-
-    if (is_window(hwnd))
-        return 2;
-
-    return 0;
-}
