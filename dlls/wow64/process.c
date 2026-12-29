@@ -677,6 +677,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
         return STATUS_INFO_LENGTH_MISMATCH;
 
     case ProcessImageFileName:
+    case ProcessCommandLineInformation:  /* MyOS (0254): the same form */
     case ProcessImageFileNameWin32:  /* UNICODE_STRING + string */
         {
             ULONG retsize, size = len + sizeof(UNICODE_STRING) - sizeof(UNICODE_STRING32);
