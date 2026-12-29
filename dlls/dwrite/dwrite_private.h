@@ -373,6 +373,20 @@ extern HRESULT get_fontsig_from_font(IDWriteFont*,FONTSIGNATURE*);
 extern HRESULT get_fontsig_from_fontface(IDWriteFontFace*,FONTSIGNATURE*);
 extern HRESULT create_gdiinterop(IDWriteFactory7 *factory, IDWriteGdiInterop1 **interop);
 extern void fontface_detach_from_cache(IDWriteFontFace5 *fontface);
+/* MyOS (0257): the factory remembers its collections and its GDI part without a reference; one that is on its way out is not handed out again */
+static inline BOOL try_addref(LONG *refcount)
+{
+    LONG ref = *(volatile LONG *)refcount, now;
+
+    while (ref > 0)
+    {
+        if ((now = InterlockedCompareExchange(refcount, ref + 1, ref)) == ref) return TRUE;
+        ref = now;
+    }
+    return FALSE;
+}
+extern BOOL fontcollection_try_addref(IDWriteFontCollection3 *collection);
+extern BOOL gdiinterop_try_addref(IDWriteGdiInterop1 *interop);
 extern void factory_lock(IDWriteFactory7 *factory);
 extern void factory_unlock(IDWriteFactory7 *factory);
 extern HRESULT create_inmemory_fileloader(IDWriteInMemoryFontFileLoader **loader);

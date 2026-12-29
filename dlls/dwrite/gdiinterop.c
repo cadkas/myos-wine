@@ -1103,6 +1103,11 @@ static const IDWriteFontFileLoaderVtbl memresourceloadervtbl =
     memresourceloader_CreateStreamFromKey,
 };
 
+BOOL gdiinterop_try_addref(IDWriteGdiInterop1 *iface)
+{
+    return try_addref(&impl_from_IDWriteGdiInterop1(iface)->refcount);
+}
+
 HRESULT create_gdiinterop(IDWriteFactory7 *factory, IDWriteGdiInterop1 **ret)
 {
     struct gdiinterop *interop;
