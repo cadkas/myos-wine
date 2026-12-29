@@ -34,6 +34,10 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(messaging);
 
+void queue_process_attach(void);         /* queue.c */
+void queue_process_detach(void);
+void queue_thread_detach(void);
+
 #define CUI_E_NAME_TAKEN    ((HRESULT)0x87b20803)
 #define CUI_E_NO_ENDPOINT   ((HRESULT)0x87b20806)
 #define CUI_E_NO_MESSAGE    ((HRESULT)0x87b20808)
@@ -579,12 +583,16 @@ BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, void *reserved )
     {
     case DLL_PROCESS_ATTACH:
         tls = TlsAlloc();
+        queue_process_attach();
         break;
     case DLL_THREAD_DETACH:
         thread_detach();
+        queue_thread_detach();
         break;
     case DLL_PROCESS_DETACH:
-        if (!reserved && tls != TLS_OUT_OF_INDEXES) TlsFree( tls );
+        if (reserved) break;
+        if (tls != TLS_OUT_OF_INDEXES) TlsFree( tls );
+        queue_process_detach();
         break;
     }
     return TRUE;

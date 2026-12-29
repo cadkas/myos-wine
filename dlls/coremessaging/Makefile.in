@@ -6,5 +6,5 @@ SOURCES = \
 	async.c \
 	async_private.idl \
 	classes.idl \
-	main.c \
+	queue.c \
 	session.c
