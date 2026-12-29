@@ -16,7 +16,10 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
 #include "dxgi_private.h"
+#include "winternl.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
 
@@ -363,14 +366,35 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_FindClosestMatchingMode(IDXGIOutput
 
 static HRESULT STDMETHODCALLTYPE dxgi_output_WaitForVBlank(IDXGIOutput6 *iface)
 {
-    static BOOL once = FALSE;
+    struct dxgi_output *output = impl_from_IDXGIOutput6(iface);
+    enum wined3d_display_rotation rotation;
+    struct wined3d_display_mode mode;
+    LARGE_INTEGER now, rate, delay;
+    LONGLONG period, next;
+    HRESULT hr;
 
-    if (!once++)
-        FIXME("iface %p stub!\n", iface);
-    else
-        TRACE("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
-    return E_NOTIMPL;
+    /* MyOS (0244): the pictures of the screen are counted by the clock, the same for all programs (DwmFlush() does it, too).  Never
+     * back before the time: a program that waits in a loop would run twice for each picture. */
+    wined3d_mutex_lock();
+    hr = wined3d_output_get_display_mode(output->wined3d_output, &mode, &rotation);
+    wined3d_mutex_unlock();
+    if (FAILED(hr) || mode.refresh_rate < 10 || mode.refresh_rate > 1000)
+        mode.refresh_rate = 60;
+
+    QueryPerformanceFrequency(&rate);
+    QueryPerformanceCounter(&now);
+    period = rate.QuadPart / mode.refresh_rate;
+    next = (now.QuadPart / period + 1) * period;
+    while (now.QuadPart < next)
+    {
+        delay.QuadPart = -max((next - now.QuadPart) * 10000000 / rate.QuadPart, 10000);
+        NtDelayExecution(FALSE, &delay);
+        QueryPerformanceCounter(&now);
+    }
+
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_output_TakeOwnership(IDXGIOutput6 *iface, IUnknown *device, BOOL exclusive)
@@ -489,9 +513,9 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_GetDisplaySurfaceData(IDXGIOutput6 
 
 static HRESULT STDMETHODCALLTYPE dxgi_output_GetFrameStatistics(IDXGIOutput6 *iface, DXGI_FRAME_STATISTICS *stats)
 {
-    FIXME("iface %p, stats %p stub!\n", iface, stats);
+    TRACE("iface %p, stats %p.\n", iface, stats);
 
-    return E_NOTIMPL;
+    return DXGI_ERROR_INVALID_CALL;     /* MyOS (0244): only for the one who owns the screen (full screen), as on Windows */
 }
 
 /* IDXGIOutput1 methods */

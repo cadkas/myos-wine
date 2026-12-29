@@ -26,6 +26,77 @@ static inline struct dxgi_factory *impl_from_IWineDXGIFactory(IWineDXGIFactory *
     return CONTAINING_RECORD(iface, struct dxgi_factory, IWineDXGIFactory_iface);
 }
 
+/* MyOS (0244): whom to tell when something changes.  Here the adapters stay the same while the system runs, every window counts
+ * as visible and nobody has stereo glasses: who asks to be told is remembered, and nothing is ever sent. */
+enum dxgi_notice_kind
+{
+    DXGI_NOTICE_ADAPTERS,
+    DXGI_NOTICE_OCCLUSION,
+    DXGI_NOTICE_STEREO,
+};
+
+struct dxgi_notice
+{
+    struct dxgi_notice *next;
+    enum dxgi_notice_kind kind;
+    HANDLE event;
+    DWORD cookie;
+};
+
+static HRESULT dxgi_notice_add(IWineDXGIFactory *iface, enum dxgi_notice_kind kind, HANDLE event, DWORD *cookie)
+{
+    struct dxgi_factory *factory = impl_from_IWineDXGIFactory(iface);
+    struct dxgi_notice *notice, *other;
+    static LONG last_cookie;
+    DWORD flags;
+
+    if (!cookie)
+        return DXGI_ERROR_INVALID_CALL;
+    if (event && !GetHandleInformation(event, &flags))
+        return E_OUTOFMEMORY;
+    if (!(notice = calloc(1, sizeof(*notice))))
+        return E_OUTOFMEMORY;
+    notice->kind = kind;
+    notice->event = event;
+
+    wined3d_mutex_lock();
+    for (other = factory->notices; other; other = other->next)
+    {
+        if (kind == DXGI_NOTICE_ADAPTERS && other->kind == kind && other->event == event)
+        {
+            wined3d_mutex_unlock();
+            free(notice);
+            return DXGI_ERROR_INVALID_CALL;
+        }
+    }
+    *cookie = notice->cookie = InterlockedIncrement(&last_cookie);
+    notice->next = factory->notices;
+    factory->notices = notice;
+    wined3d_mutex_unlock();
+
+    return S_OK;
+}
+
+static HRESULT dxgi_notice_remove(IWineDXGIFactory *iface, enum dxgi_notice_kind kind, DWORD cookie)
+{
+    struct dxgi_factory *factory = impl_from_IWineDXGIFactory(iface);
+    struct dxgi_notice **place, *notice;
+
+    wined3d_mutex_lock();
+    for (place = &factory->notices; (notice = *place); place = &notice->next)
+    {
+        if (notice->cookie == cookie && notice->kind == kind)
+        {
+            *place = notice->next;
+            break;
+        }
+    }
+    wined3d_mutex_unlock();
+    free(notice);
+
+    return notice ? S_OK : DXGI_ERROR_NOT_FOUND;
+}
+
 static HRESULT STDMETHODCALLTYPE dxgi_factory_QueryInterface(IWineDXGIFactory *iface, REFIID iid, void **out)
 {
     struct dxgi_factory *factory = impl_from_IWineDXGIFactory(iface);
@@ -78,6 +149,14 @@ static ULONG STDMETHODCALLTYPE dxgi_factory_Release(IWineDXGIFactory *iface)
          * while the window's creating thread waits for that worker. */
         if (factory->device_window)
             SendNotifyMessageW(factory->device_window, WM_CLOSE, 0, 0);
+
+        while (factory->notices)
+        {
+            struct dxgi_notice *notice = factory->notices;
+
+            factory->notices = notice->next;
+            free(notice);
+        }
 
         wined3d_decref(factory->wined3d);
         wined3d_private_store_cleanup(&factory->private_store);
@@ -340,45 +419,47 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_GetSharedResourceAdapterLuid(IWine
 static HRESULT STDMETHODCALLTYPE dxgi_factory_RegisterOcclusionStatusWindow(IWineDXGIFactory *iface,
         HWND window, UINT message, DWORD *cookie)
 {
-    FIXME("iface %p, window %p, message %#x, cookie %p stub!\n",
-            iface, window, message, cookie);
+    TRACE("iface %p, window %p, message %#x, cookie %p.\n", iface, window, message, cookie);
 
-    return E_NOTIMPL;
+    return window ? dxgi_notice_add(iface, DXGI_NOTICE_OCCLUSION, NULL, cookie) : DXGI_ERROR_INVALID_CALL;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_factory_RegisterStereoStatusEvent(IWineDXGIFactory *iface,
         HANDLE event, DWORD *cookie)
 {
-    FIXME("iface %p, event %p, cookie %p stub!\n", iface, event, cookie);
+    TRACE("iface %p, event %p, cookie %p.\n", iface, event, cookie);
 
-    return E_NOTIMPL;
+    return event ? dxgi_notice_add(iface, DXGI_NOTICE_STEREO, event, cookie) : DXGI_ERROR_INVALID_CALL;
 }
 
 static void STDMETHODCALLTYPE dxgi_factory_UnregisterStereoStatus(IWineDXGIFactory *iface, DWORD cookie)
 {
-    FIXME("iface %p, cookie %#lx stub!\n", iface, cookie);
+    TRACE("iface %p, cookie %#lx.\n", iface, cookie);
+
+    dxgi_notice_remove(iface, DXGI_NOTICE_STEREO, cookie);
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_factory_RegisterStereoStatusWindow(IWineDXGIFactory *iface,
         HWND window, UINT message, DWORD *cookie)
 {
-    FIXME("iface %p, window %p, message %#x, cookie %p stub!\n",
-            iface, window, message, cookie);
+    TRACE("iface %p, window %p, message %#x, cookie %p.\n", iface, window, message, cookie);
 
-    return E_NOTIMPL;
+    return window ? dxgi_notice_add(iface, DXGI_NOTICE_STEREO, NULL, cookie) : DXGI_ERROR_INVALID_CALL;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_factory_RegisterOcclusionStatusEvent(IWineDXGIFactory *iface,
         HANDLE event, DWORD *cookie)
 {
-    FIXME("iface %p, event %p, cookie %p stub!\n", iface, event, cookie);
+    TRACE("iface %p, event %p, cookie %p.\n", iface, event, cookie);
 
-    return E_NOTIMPL;
+    return event ? dxgi_notice_add(iface, DXGI_NOTICE_OCCLUSION, event, cookie) : DXGI_ERROR_INVALID_CALL;
 }
 
 static void STDMETHODCALLTYPE dxgi_factory_UnregisterOcclusionStatus(IWineDXGIFactory *iface, DWORD cookie)
 {
-    FIXME("iface %p, cookie %#lx stub!\n", iface, cookie);
+    TRACE("iface %p, cookie %#lx.\n", iface, cookie);
+
+    dxgi_notice_remove(iface, DXGI_NOTICE_OCCLUSION, cookie);
 }
 
 /* MyOS: a swap chain for DirectComposition.  It has no window of its own on Windows; here it is an
@@ -600,17 +681,17 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumAdapterByGpuPreference(IWineDX
 static HRESULT STDMETHODCALLTYPE dxgi_factory_RegisterAdaptersChangedEvent(IWineDXGIFactory *iface,
         HANDLE event, DWORD *cookie)
 {
-    FIXME("iface %p, event %p, cookie %p stub!\n", iface, event, cookie);
+    TRACE("iface %p, event %p, cookie %p.\n", iface, event, cookie);
 
-    return E_NOTIMPL;
+    return event ? dxgi_notice_add(iface, DXGI_NOTICE_ADAPTERS, event, cookie) : DXGI_ERROR_INVALID_CALL;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_factory_UnregisterAdaptersChangedEvent(IWineDXGIFactory *iface,
         DWORD cookie)
 {
-    FIXME("iface %p, cookie %#lx stub!\n", iface, cookie);
+    TRACE("iface %p, cookie %#lx.\n", iface, cookie);
 
-    return E_NOTIMPL;
+    return dxgi_notice_remove(iface, DXGI_NOTICE_ADAPTERS, cookie);
 }
 
 static const struct IWineDXGIFactoryVtbl dxgi_factory_vtbl =
