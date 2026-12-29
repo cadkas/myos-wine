@@ -119,7 +119,7 @@ struct dxgi_factory
     HWND device_window;
 };
 
-HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended);
+HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended, BOOL from_driver);
 HWND dxgi_factory_get_device_window(struct dxgi_factory *factory);
 struct dxgi_factory *unsafe_impl_from_IDXGIFactory(IDXGIFactory *iface);
 

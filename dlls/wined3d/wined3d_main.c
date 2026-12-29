@@ -90,7 +90,8 @@ static CRITICAL_SECTION_DEBUG wined3d_cs_debug =
     0, 0, {(DWORD_PTR)(__FILE__ ": wined3d_cs")}
 };
 static CRITICAL_SECTION wined3d_cs = {&wined3d_cs_debug, -1, 0, 0, 0, 0};
-static volatile LONG wined3d_icd_depth;
+static volatile LONG wined3d_icd_depth;                             /* all threads together */
+static DWORD wined3d_icd_tls_idx = TLS_OUT_OF_INDEXES;              /* MyOS (0243): this thread */
 
 static CRITICAL_SECTION wined3d_wndproc_cs;
 static CRITICAL_SECTION_DEBUG wined3d_wndproc_cs_debug =
@@ -151,9 +152,13 @@ struct wined3d * CDECL wined3d_create(uint32_t flags)
         return NULL;
     }
 
-    /* MyOS (0087): re-entrant CreateDXGIFactory1 from an ICD during vk/wgl init uses NO3D */
-    if (wined3d_settings.renderer == WINED3D_RENDERER_NO3D || wined3d_icd_depth > 0)
+    /* MyOS (0087): re-entrant CreateDXGIFactory1 from an ICD during vk/wgl init uses NO3D
+     * (0243): on this thread, or for a driver's own threads.  Another thread of the program, which asks while somebody
+     * shows a picture, gets everything. */
+    if (wined3d_settings.renderer == WINED3D_RENDERER_NO3D || TlsGetValue(wined3d_icd_tls_idx)
+            || ((flags & WINED3D_CALLED_BY_DRIVER) && wined3d_icd_depth > 0))
         flags |= WINED3D_NO3D;
+    flags &= ~WINED3D_CALLED_BY_DRIVER;
 
     if (FAILED(hr = wined3d_init(object, flags)))
     {
@@ -291,6 +296,7 @@ static BOOL wined3d_dll_init(HINSTANCE hInstDLL)
         return FALSE;
     }
     context_set_tls_idx(wined3d_context_tls_idx);
+    wined3d_icd_tls_idx = TlsAlloc();
 
     /* We need our own window class for a fake window which we use to retrieve GL capabilities */
     /* We might need CS_OWNDC in the future if we notice strange things on Windows.
@@ -508,6 +514,7 @@ static BOOL wined3d_dll_destroy(HINSTANCE hInstDLL)
         unsigned int err = GetLastError();
         ERR("Failed to free context TLS index, err %#x.\n", err);
     }
+    TlsFree(wined3d_icd_tls_idx);
 
     for (i = 0; i < wndproc_table.count; ++i)
     {
@@ -555,6 +562,7 @@ LONG wined3d_icd_enter(void)
 {
     LONG depth = 0, i;
     InterlockedIncrement(&wined3d_icd_depth);
+    TlsSetValue(wined3d_icd_tls_idx, (void *)((ULONG_PTR)TlsGetValue(wined3d_icd_tls_idx) + 1));
     if (wined3d_cs.OwningThread == ULongToHandle(GetCurrentThreadId()))
     {
         depth = wined3d_cs.RecursionCount;
@@ -569,6 +577,7 @@ void wined3d_icd_leave(LONG depth)
     LONG i;
     for (i = 0; i < depth; ++i)
         EnterCriticalSection(&wined3d_cs);
+    TlsSetValue(wined3d_icd_tls_idx, (void *)((ULONG_PTR)TlsGetValue(wined3d_icd_tls_idx) - 1));
     InterlockedDecrement(&wined3d_icd_depth);
 }
 

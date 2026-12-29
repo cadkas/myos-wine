@@ -71,6 +71,34 @@ static BOOL dxgi_called_from_icd(void *ret_addr)
             (LPCWSTR)ret_addr, &caller) && caller == icd;
 }
 
+/* MyOS (0243): does a part of a graphics driver ask?  They enumerate the adapters while they start. */
+static BOOL dxgi_called_from_driver(void *ret_addr)
+{
+    static const WCHAR *const parts[] =
+    {
+        L"nvoglv", L"nvd3dum", L"nvwgf2um", L"igvk", L"igxelp", L"ig11icd", L"ig12", L"igdgmm", L"amdvlk", L"atig", L"atio",
+        L"vulkan-1", L"libgallium",
+    };
+    WCHAR path[MAX_PATH], *name;
+    HMODULE caller;
+    unsigned int i;
+
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            (const WCHAR *)ret_addr, &caller) || !GetModuleFileNameW(caller, path, ARRAY_SIZE(path)))
+        return FALSE;
+    path[ARRAY_SIZE(path) - 1] = 0;
+    wcslwr(path);
+    if (wcsstr(path, L"\\driverstore\\"))
+        return TRUE;
+    name = (name = wcsrchr(path, '\\')) ? name + 1 : path;
+    for (i = 0; i < ARRAY_SIZE(parts); ++i)
+    {
+        if (!wcsncmp(name, parts[i], wcslen(parts[i])))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)
 {
     if (dxgi_called_from_icd(__builtin_return_address(0)))
@@ -85,7 +113,7 @@ HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)
     if (flags)
         FIXME("Ignoring flags %#x.\n", flags);
 
-    return dxgi_factory_create(iid, factory, TRUE);
+    return dxgi_factory_create(iid, factory, TRUE, dxgi_called_from_driver(__builtin_return_address(0)));
 }
 
 HRESULT WINAPI CreateDXGIFactory1(REFIID iid, void **factory)
@@ -99,7 +127,7 @@ HRESULT WINAPI CreateDXGIFactory1(REFIID iid, void **factory)
 
     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
 
-    return dxgi_factory_create(iid, factory, TRUE);
+    return dxgi_factory_create(iid, factory, TRUE, dxgi_called_from_driver(__builtin_return_address(0)));
 }
 
 HRESULT WINAPI CreateDXGIFactory(REFIID iid, void **factory)
@@ -113,7 +141,7 @@ HRESULT WINAPI CreateDXGIFactory(REFIID iid, void **factory)
 
     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
 
-    return dxgi_factory_create(iid, factory, FALSE);
+    return dxgi_factory_create(iid, factory, FALSE, dxgi_called_from_driver(__builtin_return_address(0)));
 }
 
 static BOOL get_layer(enum dxgi_device_layer_id id, struct dxgi_device_layer *layer)

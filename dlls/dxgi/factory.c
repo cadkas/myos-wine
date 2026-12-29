@@ -675,22 +675,36 @@ struct dxgi_factory *unsafe_impl_from_IDXGIFactory(IDXGIFactory *iface)
     return factory;
 }
 
-static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended)
+static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended, BOOL from_driver)
 {
     factory->IWineDXGIFactory_iface.lpVtbl = &dxgi_factory_vtbl;
     factory->refcount = 1;
     wined3d_private_store_init(&factory->private_store);
 
     /* MyOS (0087): break recursion when a hardware Vulkan/Zink ICD calls CreateDXGIFactory1
-     * while wined3d_create(0) is initializing the 3D backend. */
+     * while wined3d_create(0) is initializing the 3D backend.
+     * (0243): that is a call of the same thread, or one of a driver's own threads.  Two threads of a program may make
+     * their devices at the same time (wined3d opens its lock while it is in the driver). */
     {
-        static LONG in_dxgi_init;
-        DWORD flags = 0;
+        DWORD flags = from_driver ? WINED3D_CALLED_BY_DRIVER : 0, tid = GetCurrentThreadId();
+        static DWORD inside[32];
+        unsigned int i, place = ARRAY_SIZE(inside);
+
         wined3d_mutex_lock();
-        if (in_dxgi_init++)
-            flags = WINED3D_NO3D;
+        for (i = 0; i < ARRAY_SIZE(inside); ++i)
+        {
+            if (!inside[i])
+                place = i;
+            else if (from_driver || inside[i] == tid)
+                flags |= WINED3D_NO3D;
+        }
+        if (flags & WINED3D_NO3D)
+            place = ARRAY_SIZE(inside);
+        if (place < ARRAY_SIZE(inside))
+            inside[place] = tid;
         factory->wined3d = wined3d_create(flags);
-        --in_dxgi_init;
+        if (place < ARRAY_SIZE(inside))
+            inside[place] = 0;
         wined3d_mutex_unlock();
     }
     if (!factory->wined3d)
@@ -704,7 +718,7 @@ static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended)
     return S_OK;
 }
 
-HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended)
+HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended, BOOL from_driver)
 {
     struct dxgi_factory *object;
     HRESULT hr;
@@ -712,7 +726,7 @@ HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended)
     if (!(object = calloc(1, sizeof(*object))))
         return E_OUTOFMEMORY;
 
-    if (FAILED(hr = dxgi_factory_init(object, extended)))
+    if (FAILED(hr = dxgi_factory_init(object, extended, from_driver)))
     {
         WARN("Failed to initialize factory, hr %#lx.\n", hr);
         free(object);
