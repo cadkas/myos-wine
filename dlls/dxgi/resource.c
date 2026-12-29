@@ -388,11 +388,17 @@ static HRESULT STDMETHODCALLTYPE dxgi_surface_Unmap(IDXGISurface2 *iface)
     return S_OK;
 }
 
+/* MyOS: the part of a texture that may be drawn (d3d11's private device interface, surfaces of DirectComposition) */
+static const GUID guard_rect = {0x4d594f53, 0x6a72, 0x4e1d, {0x9a, 0x11, 0x47, 0x75, 0x61, 0x72, 0x64, 0x01}};
+
 /* IDXGISurface1 methods */
 static HRESULT STDMETHODCALLTYPE dxgi_surface_GetDC(IDXGISurface2 *iface, BOOL discard, HDC *hdc)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface2(iface);
+    UINT size = sizeof(RECT);
     HRESULT hr;
+    HRGN part;
+    RECT rect;
 
     FIXME("iface %p, discard %d, hdc %p semi-stub!\n", iface, discard, hdc);
 
@@ -406,6 +412,13 @@ static HRESULT STDMETHODCALLTYPE dxgi_surface_GetDC(IDXGISurface2 *iface, BOOL d
 
     if (SUCCEEDED(hr))
        resource->dc = *hdc;
+
+    if (SUCCEEDED(hr) && SUCCEEDED(IDXGISurface2_GetPrivateData(iface, &guard_rect, &size, &rect)) && size == sizeof(rect)
+            && (part = CreateRectRgnIndirect(&rect)))
+    {
+        SelectClipRgn(*hdc, part);
+        DeleteObject(part);
+    }
 
     return hr;
 }
