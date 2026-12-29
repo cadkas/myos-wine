@@ -697,6 +697,10 @@ static HWND DIALOG_CreateIndirect( HINSTANCE hInst, LPCVOID dlgTemplate,
             }
         }
 
+        /* MyOS (0267): focus frames and underlined letters: hidden, unless the last thing the user did was to press a key; children go with their window */
+        if (!(template.style & WS_CHILD) && IsWindow( hwnd ))
+            SendMessageW( hwnd, WM_CHANGEUISTATE, MAKEWPARAM( UIS_INITIALIZE, 0 ), 0 );
+
         if (modal_owner && (capture = GetCapture()))
             SendMessageW( capture, WM_CANCELMODE, 0, 0 );
 
@@ -1173,6 +1177,11 @@ BOOL WINAPI IsDialogMessageW( HWND hwndDlg, LPMSG msg )
 
     switch(msg->message)
     {
+    case WM_SYSKEYDOWN:         /* MyOS (0267): Alt shows the letters and the frames, Tab and the arrows the frames */
+        if (HIWORD(msg->lParam) & KF_ALTDOWN)
+            SendMessageW( hwndDlg, WM_CHANGEUISTATE, MAKEWPARAM( UIS_CLEAR, UISF_HIDEACCEL | UISF_HIDEFOCUS ), 0 );
+        break;
+
     case WM_KEYDOWN:
         dlgCode = SendMessageW( msg->hwnd, WM_GETDLGCODE, msg->wParam, (LPARAM)msg );
         if (dlgCode & (DLGC_WANTMESSAGE)) break;
@@ -1185,6 +1194,7 @@ BOOL WINAPI IsDialogMessageW( HWND hwndDlg, LPMSG msg )
                 BOOL fIsDialog = !WIN_IsCurrentProcess( hwndDlg ) ||
                     NtUserGetDialogInfo( hwndDlg ) != NULL;
 
+                SendMessageW( hwndDlg, WM_CHANGEUISTATE, MAKEWPARAM( UIS_CLEAR, UISF_HIDEFOCUS ), 0 );
                 /* I am not sure under which circumstances the TAB is handled
                  * each way.  All I do know is that it does not always simply
                  * send WM_NEXTDLGCTL.  (Personally I have never yet seen it
@@ -1237,6 +1247,8 @@ BOOL WINAPI IsDialogMessageW( HWND hwndDlg, LPMSG msg )
             {
                 BOOL fPrevious = (msg->wParam == VK_LEFT || msg->wParam == VK_UP);
                 HWND hwndNext = GetNextDlgGroupItem( hwndDlg, msg->hwnd, fPrevious );
+
+                SendMessageW( hwndDlg, WM_CHANGEUISTATE, MAKEWPARAM( UIS_CLEAR, UISF_HIDEFOCUS ), 0 );
                 if (hwndNext && SendMessageW( hwndNext, WM_GETDLGCODE, msg->wParam, (LPARAM)msg ) == (DLGC_BUTTON | DLGC_RADIOBUTTON))
                 {
                     NtUserSetFocus( hwndNext );

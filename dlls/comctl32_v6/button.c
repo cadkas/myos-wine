@@ -862,6 +862,11 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
         InvalidateRect( hWnd, NULL, FALSE );
         break;
 
+    case WM_UPDATEUISTATE:
+        DefWindowProcW( hWnd, uMsg, wParam, lParam );
+        if ((HIWORD(wParam) & UISF_HIDEACCEL) || (infoPtr->state & BST_FOCUS)) RedrawWindow( hWnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
+        break;
+
     case WM_SYSCOLORCHANGE:
         InvalidateRect( hWnd, NULL, FALSE );
         break;
@@ -1789,7 +1794,7 @@ static void BUTTON_DrawLabel(const BUTTON_INFO *infoPtr, HDC hdc, UINT dtFlags, 
 
    /* DST_COMPLEX -- is 0 */
    if (!(text = get_button_text(infoPtr))) return;
-   DrawStateW(hdc, hbr, BUTTON_DrawTextCallback, (LPARAM)text, dtFlags, textRect->left, textRect->top,
+   DrawStateW(hdc, hbr, BUTTON_DrawTextCallback, (LPARAM)text, dtFlags | ui_letters(infoPtr->hwnd), textRect->left, textRect->top,
               textRect->right - textRect->left, textRect->bottom - textRect->top, flags);
    Free(text);
 }
@@ -1822,7 +1827,7 @@ static void BUTTON_DrawThemedLabel(const BUTTON_INFO *info, HDC hdc, UINT text_f
    if (!(text = get_button_text(info)))
        return;
 
-   DrawThemeText(theme, hdc, part, state, text, lstrlenW(text), text_flags, 0, text_rect);
+   DrawThemeText(theme, hdc, part, state, text, lstrlenW(text), text_flags | ui_letters(info->hwnd), 0, text_rect);
    Free(text);
 }
 
@@ -1936,7 +1941,7 @@ static void PB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
     if (action == ODA_FOCUS || (state & BST_FOCUS))
     {
         InflateRect( &rc, -2, -2 );
-        DrawFocusRect( hDC, &rc );
+        ui_focus_frame( infoPtr->hwnd, hDC, &rc );
     }
 
  cleanup:
@@ -2111,7 +2116,7 @@ static void CB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
         labelRect.left--;
         labelRect.right++;
         IntersectRect(&labelRect, &labelRect, &oldLabelRect);
-        DrawFocusRect(hDC, &labelRect);
+        ui_focus_frame(infoPtr->hwnd, hDC, &labelRect);
     }
 
 cleanup:
@@ -2248,7 +2253,7 @@ static void UB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
         }
 
         if (!(cdrf & CDRF_SKIPPOSTPAINT))
-            DrawFocusRect( hDC, &rc );
+            ui_focus_frame( infoPtr->hwnd, hDC, &rc );
     }
 
 notify:
@@ -2287,7 +2292,7 @@ static void OB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
     dis.itemAction = action;
     dis.itemState  = ((state & BST_FOCUS) ? ODS_FOCUS : 0) |
                      ((state & BST_PUSHED) ? ODS_SELECTED : 0) |
-                     (IsWindowEnabled(infoPtr->hwnd) ? 0: ODS_DISABLED);
+                     (IsWindowEnabled(infoPtr->hwnd) ? 0: ODS_DISABLED) | ui_item_state(infoPtr->hwnd);
     dis.hwndItem   = infoPtr->hwnd;
     dis.hDC        = hDC;
     dis.itemData   = 0;
@@ -2433,7 +2438,7 @@ static void SB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
     if ((cdrf & CDRF_SKIPPOSTPAINT) || dtFlags == (UINT)-1L) goto cleanup;
 
     if (action == ODA_FOCUS || (state & BST_FOCUS))
-        DrawFocusRect(hDC, &push_rect);
+        ui_focus_frame(infoPtr->hwnd, hDC, &push_rect);
 
 cleanup:
     SelectObject(hDC, old_pen);
@@ -2658,7 +2663,7 @@ static void CL_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
                 {
                     SelectObject(hDC, font);
                     txt_h = DrawTextW(hDC, text, -1, &r,
-                                      DT_TOP | DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                                      DT_TOP | DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | ui_letters(infoPtr->hwnd));
                     Free(text);
                 }
                 DeleteObject(font);
@@ -2708,7 +2713,7 @@ static void CL_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
     if (action == ODA_FOCUS || (state & BST_FOCUS))
     {
         InflateRect(&rc, -2, -2);
-        DrawFocusRect(hDC, &rc);
+        ui_focus_frame(infoPtr->hwnd, hDC, &rc);
     }
 
 cleanup:
@@ -2783,7 +2788,7 @@ static void PB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
     }
     if (cdrf & CDRF_SKIPPOSTPAINT) return;
 
-    if (focused) DrawFocusRect(hDC, &focusRect);
+    if (focused) ui_focus_frame(infoPtr->hwnd, hDC, &focusRect);
 }
 
 static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, int state, UINT dtFlags, BOOL focused)
@@ -2895,7 +2900,7 @@ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
         label_rect.left--;
         label_rect.right++;
         IntersectRect(&label_rect, &label_rect, &old_label_rect);
-        DrawFocusRect(hDC, &label_rect);
+        ui_focus_frame(infoPtr->hwnd, hDC, &label_rect);
     }
 
 cleanup:
@@ -3081,7 +3086,7 @@ static void SB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
     }
     if (cdrf & CDRF_SKIPPOSTPAINT) return;
 
-    if (focused) DrawFocusRect(hDC, &focus_rect);
+    if (focused) ui_focus_frame(infoPtr->hwnd, hDC, &focus_rect);
 }
 
 static void CL_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, int state, UINT dtFlags, BOOL focused)
@@ -3149,7 +3154,7 @@ static void CL_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
 
             GetThemeTextExtent(theme, hDC, part, state, text, len, dtFlags | DT_END_ELLIPSIS, &r,
                                &text_rect);
-            DrawThemeText(theme, hDC, part, state, text, len, dtFlags | DT_END_ELLIPSIS, 0, &r);
+            DrawThemeText(theme, hDC, part, state, text, len, dtFlags | DT_END_ELLIPSIS | ui_letters(infoPtr->hwnd), 0, &r);
 
             txt_h = text_rect.bottom - text_rect.top;
             Free(text);
@@ -3201,7 +3206,7 @@ static void CL_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
         rc.top += margins.cyTopHeight;
         rc.right -= margins.cxRightWidth;
         rc.bottom -= margins.cyBottomHeight;
-        DrawFocusRect(hDC, &rc);
+        ui_focus_frame(infoPtr->hwnd, hDC, &rc);
     }
 }
 

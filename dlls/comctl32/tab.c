@@ -1674,7 +1674,7 @@ TAB_DrawItemInterior(const TAB_INFO *infoPtr, HDC hdc, INT iItem, RECT *drawRect
 
     /* focus should stay on selected item for TCS_BUTTONS style */
     if (!((infoPtr->dwStyle & TCS_BUTTONS) && (infoPtr->iSelected != iItem)))
-      DrawFocusRect(hdc, &rFocus);
+      ui_focus_frame(infoPtr->hwnd, hdc, &rFocus);
   }
 
   /*
@@ -1719,8 +1719,7 @@ TAB_DrawItemInterior(const TAB_INFO *infoPtr, HDC hdc, INT iItem, RECT *drawRect
     dis.itemState = 0;
     if ( iItem == infoPtr->iSelected )
       dis.itemState |= ODS_SELECTED;
-    if (infoPtr->uFocus == iItem) 
-      dis.itemState |= ODS_FOCUS;
+    /* MyOS (0267): Windows says nothing of the focus here, it draws the frame itself */
     dis.hwndItem = infoPtr->hwnd;
     dis.hDC      = hdc;
     dis.rcItem = *drawRect;
@@ -1934,7 +1933,7 @@ TAB_DrawItemInterior(const TAB_INFO *infoPtr, HDC hdc, INT iItem, RECT *drawRect
           item->pszText,
           lstrlenW(item->pszText),
           drawRect,
-          DT_LEFT | DT_SINGLELINE
+          DT_LEFT | DT_SINGLELINE | ui_letters(infoPtr->hwnd)
         );
       }
     }
@@ -3433,6 +3432,11 @@ TAB_WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     case WM_THEMECHANGED:
       return COMCTL32_ThemeChanged (infoPtr->hwnd, L"Tab", TRUE, TRUE);
+
+    case WM_UPDATEUISTATE:
+      DefWindowProcW(hwnd, uMsg, wParam, lParam);
+      InvalidateRect(hwnd, NULL, TRUE);
+      return 0;
 
     case WM_KILLFOCUS:
       TAB_KillFocus(infoPtr);

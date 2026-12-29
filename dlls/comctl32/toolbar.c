@@ -626,7 +626,7 @@ TOOLBAR_DrawString (const TOOLBAR_INFO *infoPtr, RECT *rcText, LPCWSTR lpText,
 	else if (state & CDIS_DISABLED) {
 	    clrOld = SetTextColor (hdc, tbcd->clrBtnHighlight);
 	    OffsetRect (rcText, 1, 1);
-	    DrawTextW (hdc, lpText, -1, rcText, infoPtr->dwDTFlags);
+	    DrawTextW (hdc, lpText, -1, rcText, infoPtr->dwDTFlags | ui_letters(infoPtr->hwndSelf));
 	    SetTextColor (hdc, comctl32_color.clr3dShadow);
 	    OffsetRect (rcText, -1, -1);
 	}
@@ -642,7 +642,7 @@ TOOLBAR_DrawString (const TOOLBAR_INFO *infoPtr, RECT *rcText, LPCWSTR lpText,
 	    clrOld = SetTextColor (hdc, tbcd->clrText);
 	}
 
-	DrawTextW (hdc, lpText, -1, rcText, infoPtr->dwDTFlags);
+	DrawTextW (hdc, lpText, -1, rcText, infoPtr->dwDTFlags | ui_letters(infoPtr->hwndSelf));
 	SetTextColor (hdc, clrOld);
 	if ((state & CDIS_MARKED) && !(dwItemCDFlag & TBCDRF_NOMARK))
 	{
@@ -6985,6 +6985,11 @@ ToolbarWindowProc (HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	case WM_PRINTCLIENT:
 	case WM_PAINT:
 	    return TOOLBAR_Paint (infoPtr, wParam);
+
+	case WM_UPDATEUISTATE:
+	    DefWindowProcW (hwnd, uMsg, wParam, lParam);
+	    InvalidateRect (hwnd, NULL, TRUE);
+	    return 0;
 
 	case WM_SETFOCUS:
 	    return TOOLBAR_SetFocus (infoPtr);

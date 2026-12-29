@@ -675,6 +675,7 @@ static void CBPaintText(HEADCOMBO *lphc, HDC hdc_paint)
 	   itemState |= ODS_SELECTED | ODS_FOCUS;
 
        if (!IsWindowEnabled(lphc->self)) itemState |= ODS_DISABLED;
+       itemState |= ui_item_state( lphc->self );
 
        dis.CtlType	= ODT_COMBOBOX;
        dis.CtlID	= ctlid;
@@ -715,7 +716,7 @@ static void CBPaintText(HEADCOMBO *lphc, HDC hdc_paint)
 		    pText ? pText : L"" , size, NULL );
 
        if(lphc->wState & CBF_FOCUSED && !(lphc->wState & CBF_DROPPED))
-	 DrawFocusRect( hdc, &rectEdit );
+	 ui_focus_frame( lphc->self, hdc, &rectEdit );
      }
 
      if( hPrevFont )
@@ -1813,6 +1814,10 @@ static LRESULT CALLBACK COMBO_WindowProc( HWND hwnd, UINT message, WPARAM wParam
     case WM_MEASUREITEM:
         return COMBO_ItemOp(lphc, message, lParam);
 
+    case WM_UPDATEUISTATE:
+        DefWindowProcW( hwnd, message, wParam, lParam );
+        if ((HIWORD(wParam) & UISF_HIDEFOCUS) && (lphc->wState & CBF_FOCUSED)) RedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
+        return 0;
     case WM_ENABLE:
         if (lphc->wState & CBF_EDIT)
             EnableWindow( lphc->hWndEdit, (BOOL)wParam );

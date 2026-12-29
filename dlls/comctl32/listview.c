@@ -1735,7 +1735,7 @@ static inline BOOL LISTVIEW_GetItemW(const LISTVIEW_INFO *infoPtr, LPLVITEMW lpL
 static inline BOOL LISTVIEW_DrawFocusRect(const LISTVIEW_INFO *infoPtr, HDC hdc)
 {
     return (infoPtr->rcFocus.left < infoPtr->rcFocus.right) ?
-            DrawFocusRect(hdc, &infoPtr->rcFocus) : FALSE;
+            (ui_focus_frame(infoPtr->hwndSelf, hdc, &infoPtr->rcFocus), TRUE) : FALSE;
 }
 
 /* Listview invalidation functions: use _only_ these functions to invalidate */
@@ -11895,6 +11895,11 @@ LISTVIEW_WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
   case WM_SETCURSOR:
     return LISTVIEW_SetCursor(infoPtr, wParam, lParam);
+
+  case WM_UPDATEUISTATE:
+    DefWindowProcW(hwnd, uMsg, wParam, lParam);
+    if ((HIWORD(wParam) & UISF_HIDEFOCUS) && infoPtr->nFocusedItem != -1) LISTVIEW_InvalidateItem(infoPtr, infoPtr->nFocusedItem);
+    return 0;
 
   case WM_SETFOCUS:
     return LISTVIEW_SetFocus(infoPtr, (HWND)wParam);

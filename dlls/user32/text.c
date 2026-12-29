@@ -646,6 +646,12 @@ static const WCHAR *TEXT_NextLineW( HDC hdc, const WCHAR *str, int *count,
                (str[i] != TAB || !(format & DT_EXPANDTABS)) &&
                ((str[i] != CR && str[i] != LF) || (format & DT_SINGLELINE)))
         {
+            if (!(format & DT_NOPREFIX) && *count == 1 && str[i] == PREFIX)     /* MyOS (0267): one at the end is not seen */
+            {
+                (*count)--; i++;
+                continue;
+            }
+
             if ((format & DT_NOPREFIX) || *count <= 1)
             {
                 (*count)--; if (j < maxl) dest[j++] = str[i++]; else i++;
@@ -1013,12 +1019,13 @@ INT WINAPI DrawTextExW( HDC hdc, LPWSTR str, INT i_count,
                 else
                     len_seg = len;
 
-                if (!ExtTextOutW( hdc, xseg, y,
+                if (((flags & (DT_PREFIXONLY | DT_NOPREFIX | DT_HIDEPREFIX)) != DT_PREFIXONLY) &&
+                    !ExtTextOutW( hdc, xseg, y,
                                  ((flags & DT_NOCLIP) ? 0 : ETO_CLIPPED) |
                                  ((flags & DT_RTLREADING) ? ETO_RTLREADING : 0),
                                  rect, str, len_seg, NULL ))
                     goto done;
-                if (prefix_offset != -1 && prefix_offset < len_seg)
+                if (prefix_offset != -1 && prefix_offset < len_seg && !(flags & DT_HIDEPREFIX))    /* MyOS (0267): nobody looked at the flag */
                 {
                     TEXT_DrawUnderscore (hdc, xseg, y + tm.tmAscent + 1, str, prefix_offset, (flags & DT_NOCLIP) ? NULL : rect);
                 }

@@ -154,4 +154,17 @@ extern INT DIALOG_DoDialogBox( HWND hwnd, HWND owner );
 
 HRGN set_control_clipping( HDC hdc, const RECT *rect );
 
+/* MyOS (0267): Windows shows focus frames and underlined letters only when somebody uses the keyboard (WM_CHANGEUISTATE); the window knows its state */
+static inline UINT ui_state( HWND hwnd ) { return DefWindowProcW( hwnd, WM_QUERYUISTATE, 0, 0 ); }
+static inline UINT ui_letters( HWND hwnd ) { return ui_state( hwnd ) & UISF_HIDEACCEL ? DT_HIDEPREFIX : 0; }
+static inline UINT ui_item_state( HWND hwnd )
+{
+    UINT state = ui_state( hwnd );
+    return (state & UISF_HIDEFOCUS ? ODS_NOFOCUSRECT : 0) | (state & UISF_HIDEACCEL ? ODS_NOACCEL : 0);
+}
+static inline void ui_focus_frame( HWND hwnd, HDC hdc, const RECT *rect )
+{
+    if (!(ui_state( hwnd ) & UISF_HIDEFOCUS)) DrawFocusRect( hdc, rect );
+}
+
 #endif  /* __WINE_CONTROLS_H */

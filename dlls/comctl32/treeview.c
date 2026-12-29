@@ -2700,7 +2700,7 @@ TREEVIEW_DrawItem(const TREEVIEW_INFO *infoPtr, HDC hdc, TREEVIEW_ITEM *item)
 	    /* Draw focus box around the selected item */
 	    if ((item == infoPtr->selectedItem) && inFocus)
 	    {
-		DrawFocusRect(hdc,&rcText);
+		ui_focus_frame(infoPtr->hwnd, hdc, &rcText);
 	    }
 	}
     }
@@ -5923,6 +5923,11 @@ TREEVIEW_WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     case WM_SETFONT:
 	return TREEVIEW_SetFont(infoPtr, (HFONT)wParam, (BOOL)lParam);
+
+    case WM_UPDATEUISTATE:
+        DefWindowProcW(hwnd, uMsg, wParam, lParam);
+        if (HIWORD(wParam) & UISF_HIDEFOCUS) TREEVIEW_Invalidate(infoPtr, infoPtr->selectedItem);
+        return 0;
 
     case WM_SETREDRAW:
         return TREEVIEW_SetRedraw(infoPtr, wParam);

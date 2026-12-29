@@ -1015,7 +1015,11 @@ TRACKBAR_Refresh (TRACKBAR_INFO *infoPtr, HDC hdcDst)
 
     /* draw focus rectangle */
     if (infoPtr->flags & TB_IS_FOCUSED) {
+#if __WINE_COMCTL32_VERSION == 6
+	ui_focus_frame(infoPtr->hwndSelf, hdc, &rcClient);
+#else   /* the old one always shows it */
 	DrawFocusRect(hdc, &rcClient);
+#endif
     }
 
     /* finish up the painting */
@@ -2030,6 +2034,11 @@ TRACKBAR_WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     case WM_KEYUP:
         return TRACKBAR_KeyUp (infoPtr, (INT)wParam);
+
+    case WM_UPDATEUISTATE:
+        DefWindowProcW(hwnd, uMsg, wParam, lParam);
+        if (HIWORD(wParam) & UISF_HIDEFOCUS) TRACKBAR_InvalidateAll(infoPtr);
+        return 0;
 
     case WM_KILLFOCUS:
         return TRACKBAR_KillFocus (infoPtr);

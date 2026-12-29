@@ -393,6 +393,11 @@ LRESULT StaticWndProc_common( HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam
         }
         break;
 
+    case WM_UPDATEUISTATE:
+        DefWindowProcW( hwnd, uMsg, wParam, lParam );
+        if ((HIWORD(wParam) & UISF_HIDEACCEL) && !(full_style & SS_NOPREFIX)) NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
+        break;
+
     case WM_ENABLE:
         STATIC_TryPaintFcn( hwnd, full_style );
         if (full_style & SS_NOTIFY) {
@@ -588,7 +593,7 @@ static void STATIC_PaintOwnerDrawfn( HWND hwnd, HDC hdc, HBRUSH hbrush, DWORD st
   dis.CtlID      = id;
   dis.itemID     = 0;
   dis.itemAction = ODA_DRAWENTIRE;
-  dis.itemState  = IsWindowEnabled(hwnd) ? 0 : ODS_DISABLED;
+  dis.itemState  = (IsWindowEnabled(hwnd) ? 0 : ODS_DISABLED) | (ui_item_state( hwnd ) & ODS_NOACCEL);
   dis.hwndItem   = hwnd;
   dis.hDC        = hdc;
   dis.itemData   = 0;
@@ -641,6 +646,8 @@ static void STATIC_PaintTextfn( HWND hwnd, HDC hdc, HBRUSH hbrush, DWORD style )
 
     if (style & SS_NOPREFIX)
         format |= DT_NOPREFIX;
+    else
+        format |= ui_letters( hwnd );
 
     if ((style & SS_TYPEMASK) != SS_SIMPLE)
     {

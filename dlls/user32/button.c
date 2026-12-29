@@ -398,6 +398,11 @@ LRESULT ButtonWndProc_common(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
         NtUserInvalidateRect( hWnd, NULL, FALSE );
         break;
 
+    case WM_UPDATEUISTATE:
+        DefWindowProcW( hWnd, uMsg, wParam, lParam );
+        if ((HIWORD(wParam) & UISF_HIDEACCEL) || (get_button_state( hWnd ) & BST_FOCUS)) NtUserRedrawWindow( hWnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
+        break;
+
     case WM_SYSCOLORCHANGE:
         NtUserInvalidateRect( hWnd, NULL, FALSE );
         break;
@@ -686,7 +691,7 @@ static void BUTTON_DrawLabel(HWND hwnd, HDC hdc, UINT dtFlags, const RECT *rc)
          lpOutputProc = BUTTON_DrawTextCallback;
          if (!(text = get_button_text( hwnd ))) return;
          lp = (LPARAM)text;
-         wp = dtFlags;
+         wp = dtFlags | ui_letters( hwnd );
          break;
 
       case BS_ICON:
@@ -787,7 +792,7 @@ draw_focus:
     if (action == ODA_FOCUS || (state & BST_FOCUS))
     {
         InflateRect( &rc, -2, -2 );
-        DrawFocusRect( hDC, &rc );
+        ui_focus_frame( hwnd, hDC, &rc );
     }
 
  cleanup:
@@ -925,7 +930,7 @@ static void CB_Paint( HWND hwnd, HDC hDC, UINT action )
 	rtext.left--;
 	rtext.right++;
 	IntersectRect(&rtext, &rtext, &client);
-	DrawFocusRect( hDC, &rtext );
+	ui_focus_frame( hwnd, hDC, &rtext );
     }
     SelectClipRgn( hDC, hrgn );
     if (hrgn) DeleteObject( hrgn );
@@ -1032,7 +1037,7 @@ static void UB_Paint( HWND hwnd, HDC hDC, UINT action )
 
     FillRect( hDC, &rc, hBrush );
     if (action == ODA_FOCUS || (state & BST_FOCUS))
-        DrawFocusRect( hDC, &rc );
+        ui_focus_frame( hwnd, hDC, &rc );
 
     switch (action)
     {
@@ -1070,7 +1075,7 @@ static void OB_Paint( HWND hwnd, HDC hDC, UINT action )
     dis.itemAction = action;
     dis.itemState  = ((state & BST_FOCUS) ? ODS_FOCUS : 0) |
                      ((state & BST_PUSHED) ? ODS_SELECTED : 0) |
-                     (IsWindowEnabled(hwnd) ? 0: ODS_DISABLED);
+                     (IsWindowEnabled(hwnd) ? 0: ODS_DISABLED) | ui_item_state( hwnd );
     dis.hwndItem   = hwnd;
     dis.hDC        = hDC;
     dis.itemData   = 0;

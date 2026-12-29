@@ -1645,6 +1645,11 @@ static BOOL UITOOLS_DrawState(HDC hdc, HBRUSH hbr, DRAWSTATEPROC func, LPARAM lp
         dtflags |= DT_RIGHT;
     if(opcode == DST_TEXT)
         dtflags |= DT_NOPREFIX;
+    if(flags & DSS_HIDEPREFIX)          /* MyOS (0267): the line under a letter left out, or only it */
+        dtflags |= DT_HIDEPREFIX;
+    if(flags & DSS_PREFIXONLY)
+        dtflags |= DT_PREFIXONLY;
+    flags &= ~(DSS_HIDEPREFIX | DSS_PREFIXONLY);
 
     /* For DSS_NORMAL we just jam in the image and return */
     if((flags & 0x7ff0) == DSS_NORMAL)

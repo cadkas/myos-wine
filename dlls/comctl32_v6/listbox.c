@@ -635,7 +635,7 @@ static void LISTBOX_PaintItem( LB_DESCR *descr, HDC hdc, const RECT *rect,
 	if (index >= descr->nb_items)
 	{
 	    if (action == ODA_FOCUS)
-		DrawFocusRect( hdc, rect );
+		ui_focus_frame( descr->self, hdc, rect );
 	    else
 	        ERR("called with an out of bounds index %d(%d) in owner draw, Not good.\n",index,descr->nb_items);
 	    return;
@@ -660,6 +660,7 @@ static void LISTBOX_PaintItem( LB_DESCR *descr, HDC hdc, const RECT *rect,
         if (focused)
             dis.itemState |= ODS_FOCUS;
         if (!IsWindowEnabled(descr->self)) dis.itemState |= ODS_DISABLED;
+        dis.itemState |= ui_item_state( descr->self );
         dis.itemData     = get_item_data(descr, index);
         dis.rcItem       = *rect;
         TRACE("[%p]: drawitem %d (%s) action=%02x state=%02x rect=%s\n",
@@ -675,7 +676,7 @@ static void LISTBOX_PaintItem( LB_DESCR *descr, HDC hdc, const RECT *rect,
 
         if (action == ODA_FOCUS)
         {
-            DrawFocusRect( hdc, rect );
+            ui_focus_frame( descr->self, hdc, rect );
             return;
         }
         if (selected)
@@ -709,7 +710,7 @@ static void LISTBOX_PaintItem( LB_DESCR *descr, HDC hdc, const RECT *rect,
             SetTextColor( hdc, oldText );
         }
         if (focused)
-            DrawFocusRect( hdc, rect );
+            ui_focus_frame( descr->self, hdc, rect );
     }
 }
 
@@ -2939,6 +2940,10 @@ static LRESULT CALLBACK LISTBOX_WindowProc( HWND hwnd, UINT msg, WPARAM wParam, 
     case WM_DESTROY:
         return LISTBOX_Destroy( descr );
 
+    case WM_UPDATEUISTATE:
+        DefWindowProcW( hwnd, msg, wParam, lParam );
+        if ((HIWORD(wParam) & UISF_HIDEFOCUS) && descr->in_focus) RedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
+        return 0;
     case WM_ENABLE:
         InvalidateRect( descr->self, NULL, TRUE );
         return 0;
