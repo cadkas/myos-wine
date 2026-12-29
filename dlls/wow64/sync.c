@@ -1904,3 +1904,58 @@ NTSTATUS WINAPI wow64_NtConvertBetweenAuxiliaryCounterAndPerformanceCounter( UIN
 
     return NtConvertBetweenAuxiliaryCounterAndPerformanceCounter( flags, from, to, error );
 }
+
+
+/* MyOS (0269): packets that put a finished wait into a completion port (Go's timers, the message library of the Windows App SDK) */
+extern NTSTATUS WINAPI NtAssociateWaitCompletionPacket( HANDLE packet, HANDLE port, HANDLE object, void *key, void *context, NTSTATUS status, ULONG_PTR info, BOOLEAN *already );
+extern NTSTATUS WINAPI NtCancelWaitCompletionPacket( HANDLE packet, BOOLEAN remove );
+extern NTSTATUS WINAPI NtCreateWaitCompletionPacket( HANDLE *packet, ACCESS_MASK access, OBJECT_ATTRIBUTES *attr );
+
+/**********************************************************************
+ *           wow64_NtAssociateWaitCompletionPacket
+ */
+NTSTATUS WINAPI wow64_NtAssociateWaitCompletionPacket( UINT *args )
+{
+    HANDLE packet = get_handle( &args );
+    HANDLE port = get_handle( &args );
+    HANDLE object = get_handle( &args );
+    void *key = get_ptr( &args );
+    void *context = get_ptr( &args );
+    NTSTATUS status = get_ulong( &args );
+    ULONG_PTR info = get_ulong( &args );
+    BOOLEAN *already = get_ptr( &args );
+
+    return NtAssociateWaitCompletionPacket( packet, port, object, key, context, status, info, already );
+}
+
+
+/**********************************************************************
+ *           wow64_NtCancelWaitCompletionPacket
+ */
+NTSTATUS WINAPI wow64_NtCancelWaitCompletionPacket( UINT *args )
+{
+    HANDLE packet = get_handle( &args );
+    BOOLEAN remove = get_ulong( &args );
+
+    return NtCancelWaitCompletionPacket( packet, remove );
+}
+
+
+/**********************************************************************
+ *           wow64_NtCreateWaitCompletionPacket
+ */
+NTSTATUS WINAPI wow64_NtCreateWaitCompletionPacket( UINT *args )
+{
+    ULONG *handle_ptr = get_ptr( &args );
+    ACCESS_MASK access = get_ulong( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+
+    struct object_attr64 attr;
+    HANDLE handle = 0;
+    NTSTATUS status;
+
+    *handle_ptr = 0;
+    status = NtCreateWaitCompletionPacket( &handle, access, objattr_32to64( &attr, attr32 ));
+    put_handle( handle_ptr, handle );
+    return status;
+}
