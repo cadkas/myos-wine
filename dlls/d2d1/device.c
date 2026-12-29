@@ -2758,6 +2758,7 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_GetImageLocalBounds(ID2D1Dev
 {
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
     ID2D1CommandList *command_list;
+    struct d2d_effect *effect;
     D2D_SIZE_U pixel_size;
     ID2D1Bitmap *bitmap;
     D2D_SIZE_F size;
@@ -2789,6 +2790,11 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_GetImageLocalBounds(ID2D1Dev
         ID2D1Bitmap_Release(bitmap);
 
         return S_OK;
+    }
+    else if ((effect = d2d_effect_from_image(image)))
+    {
+        return d2d_effect_get_extent(effect, context, context->drawing_state.unitMode == D2D1_UNIT_MODE_DIPS
+                ? context->desc.dpiX / 96.0f : 1.0f, 0, local_bounds);
     }
     else if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1CommandList, (void **)&command_list)))
     {
@@ -3211,12 +3217,83 @@ static void d2d_device_context_draw_command_list(struct d2d_device_context *cont
         d2d_device_context_set_error(context, hr);
 }
 
+/* MyOS (0264): what is seen of the effect becomes a bitmap, and that is drawn */
+static void d2d_device_context_draw_effect(struct d2d_device_context *context, struct d2d_effect *effect,
+        const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect, D2D1_INTERPOLATION_MODE interpolation_mode)
+{
+    float scale = context->drawing_state.unitMode == D2D1_UNIT_MODE_DIPS ? context->desc.dpiX / 96.0f : 1.0f;
+    float dpi = context->desc.dpiX / 96.0f, left = FLT_MAX, top = FLT_MAX, right = -FLT_MAX, bottom = -FLT_MAX;
+    D2D1_POINT_2F p, at = {0.0f, 0.0f};
+    struct d2d_bitmap *bitmap;
+    D2D1_MATRIX_3X2_F back;
+    D3D11_RECT scissor;
+    unsigned int i;
+    HRESULT hr;
+    int x, y;
+    RECT need;
+
+    if (offset)
+        at = *offset;
+    if (rect)
+    {
+        at.x -= rect->left;
+        at.y -= rect->top;
+    }
+    /* Which part of it is seen: the target, seen from the effect */
+    if (!d2d_matrix_invert(&back, &context->drawing_state.transform))
+        return;
+    d2d_device_context_get_scissor(context, &scissor);
+    for (i = 0; i < 4; ++i)
+    {
+        d2d_point_transform(&p, &back, (i & 1 ? scissor.right : scissor.left) / dpi,
+                (i & 2 ? scissor.bottom : scissor.top) / dpi);
+        left = min(left, p.x - at.x);
+        top = min(top, p.y - at.y);
+        right = max(right, p.x - at.x);
+        bottom = max(bottom, p.y - at.y);
+    }
+    if (rect)
+    {
+        left = max(left, rect->left);
+        top = max(top, rect->top);
+        right = min(right, rect->right);
+        bottom = min(bottom, rect->bottom);
+    }
+    if (!(left < right) || !(top < bottom))
+        return;
+    need.left = floorf(left * scale) - 1;
+    need.top = floorf(top * scale) - 1;
+    need.right = ceilf(right * scale) + 1;
+    need.bottom = ceilf(bottom * scale) + 1;
+    if (rect)
+    {
+        need.left = max(need.left, floorf(rect->left * scale));
+        need.top = max(need.top, floorf(rect->top * scale));
+        need.right = min(need.right, ceilf(rect->right * scale));
+        need.bottom = min(need.bottom, ceilf(rect->bottom * scale));
+    }
+
+    if (FAILED(hr = d2d_effect_render(effect, context, scale, &need, &bitmap, &x, &y)))
+    {
+        d2d_device_context_set_error(context, hr);
+        return;
+    }
+    if (!bitmap)
+        return;
+    p.x = at.x + x / scale;
+    p.y = at.y + y / scale;
+    d2d_device_context_draw_bitmap(context, (ID2D1Bitmap *)&bitmap->ID2D1Bitmap1_iface, NULL, 1.0f, interpolation_mode,
+            NULL, &p, NULL);
+    ID2D1Bitmap1_Release(&bitmap->ID2D1Bitmap1_iface);
+}
+
 static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *iface, ID2D1Image *image,
         const D2D1_POINT_2F *target_offset, const D2D1_RECT_F *image_rect, D2D1_INTERPOLATION_MODE interpolation_mode,
         D2D1_COMPOSITE_MODE composite_mode)
 {
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
     ID2D1CommandList *command_list;
+    struct d2d_effect *effect;
     ID2D1Bitmap *bitmap;
 
     TRACE("iface %p, image %p, target_offset %s, image_rect %s, interpolation_mode %#x, composite_mode %#x.\n",
@@ -3247,6 +3324,12 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *
         d2d_device_context_draw_bitmap(context, bitmap, NULL, 1.0f, interpolation_mode, image_rect, target_offset, NULL);
 
         ID2D1Bitmap_Release(bitmap);
+        return;
+    }
+
+    if ((effect = d2d_effect_from_image(image)))
+    {
+        d2d_device_context_draw_effect(context, effect, target_offset, image_rect, interpolation_mode);
         return;
     }
 

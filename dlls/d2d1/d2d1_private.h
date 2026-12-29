@@ -900,6 +900,12 @@ struct d2d_effect
     size_t input_count;
 };
 
+/* MyOS (0264): effect_draw.c */
+struct d2d_effect *d2d_effect_from_image(ID2D1Image *image);
+HRESULT d2d_effect_render(struct d2d_effect *effect, struct d2d_device_context *context, float scale, const RECT *need,
+        struct d2d_bitmap **bitmap, int *left, int *top);
+HRESULT d2d_effect_get_extent(struct d2d_effect *effect, struct d2d_device_context *context, float scale, unsigned int depth,
+        D2D1_RECT_F *r);
 HRESULT d2d_effect_create(struct d2d_device_context *context, const CLSID *effect_id,
         ID2D1Effect **effect);
 void d2d_effect_init_properties(struct d2d_effect *effect, struct d2d_effect_properties *properties);
