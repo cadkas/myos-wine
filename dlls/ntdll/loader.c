@@ -2652,6 +2652,96 @@ static inline WCHAR *append_path( WCHAR *p, const WCHAR *str, int len )
 }
 
 
+/* MyOS: a program from a package (C:\Program Files\WindowsApps\<full name>\...) finds libraries in its package and in
+ * the frameworks the package needs, before it looks anywhere else, as on Windows.  WINGET.EXE has written the folders
+ * down with the package: "C:\...;C:\..."  (userland/winget/wg_msix.c). */
+static WCHAR *package_path;         /* ends with a ';' */
+static int package_path_len;        /* 0: not in a package */
+
+static void init_package_path(void)
+{
+    static const WCHAR apps[] = L"C:\\Program Files\\WindowsApps\\";
+    static const WCHAR repo[] = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\";
+    const WCHAR *image = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer, *end;
+    UNICODE_STRING name = RTL_CONSTANT_STRING( L"LibraryPath" ), str;
+    KEY_VALUE_PARTIAL_INFORMATION *info;
+    WCHAR key[ARRAY_SIZE(repo) + 130];
+    HANDLE root, hkey;
+    OBJECT_ATTRIBUTES attr;
+    ULONG size = 0x3000, len;
+
+    if (!image || wcsnicmp( image, apps, ARRAY_SIZE(apps) - 1 )) return;
+    image += ARRAY_SIZE(apps) - 1;
+    if (!(end = wcschr( image, '\\' )) || end - image > 127) return;
+    wcscpy( key, repo );
+    memcpy( key + ARRAY_SIZE(repo) - 1, image, (end - image) * sizeof(WCHAR) );
+    key[ARRAY_SIZE(repo) - 1 + (end - image)] = 0;
+    if (RtlOpenCurrentUser( KEY_READ, &root )) return;
+    RtlInitUnicodeString( &str, key );
+    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, root, NULL );
+    if (!NtOpenKey( &hkey, KEY_READ, &attr ))
+    {
+        if ((info = RtlAllocateHeap( GetProcessHeap(), 0, size + 2 * sizeof(WCHAR) )))
+        {
+            if (!NtQueryValueKey( hkey, &name, KeyValuePartialInformation, info, size, &size ) && info->Type == REG_SZ)
+            {
+                len = info->DataLength / sizeof(WCHAR);
+                package_path = (WCHAR *)info;
+                memmove( package_path, info->Data, len * sizeof(WCHAR) );
+                while (len && (!package_path[len - 1] || package_path[len - 1] == ';')) len--;
+                if (len) package_path[len++] = ';';
+                package_path[len] = 0;
+                package_path_len = len;
+            }
+            else RtlFreeHeap( GetProcessHeap(), 0, info );
+        }
+        NtClose( hkey );
+    }
+    NtClose( root );
+}
+
+
+/* MyOS: frameworks that the program has joined while it runs (kernelbase AddPackageDependency, patch 0256): their folders come before all others in every
+ * kind of search, as on Windows 11 (measured: build/apptest/apps/dyndep.c); those with a rank below 0 come before the program's own package, too */
+static WCHAR *joined_before, *joined_after;     /* "C:\\...;C:\\...;" or NULL; dlldir_section */
+
+void WINAPI myos_set_package_path( const WCHAR *before, const WCHAR *after )
+{
+    static WCHAR *first;        /* the search path the program started with */
+    SIZE_T bl = before ? wcslen( before ) : 0, al = after ? wcslen( after ) : 0, own = package_path_len, len;
+    WCHAR *b = NULL, *a = NULL, *all, *p;
+
+    if (bl && (b = RtlAllocateHeap( GetProcessHeap(), 0, (bl + 1) * sizeof(WCHAR) ))) wcscpy( b, before );
+    if (al && (a = RtlAllocateHeap( GetProcessHeap(), 0, (al + 1) * sizeof(WCHAR) ))) wcscpy( a, after );
+    if (!b) bl = 0;
+    if (!a) al = 0;
+    RtlEnterCriticalSection( &loader_section );
+    RtlEnterCriticalSection( &dlldir_section );
+    RtlFreeHeap( GetProcessHeap(), 0, joined_before );
+    RtlFreeHeap( GetProcessHeap(), 0, joined_after );
+    joined_before = b;
+    joined_after = a;
+    if (!first) first = default_load_path;
+    len = first ? wcslen( first ) : 0;
+    if (own > len) own = 0;
+    if ((p = all = RtlAllocateHeap( GetProcessHeap(), 0, (bl + al + len + 1) * sizeof(WCHAR) )))
+    {
+        if (bl) memcpy( p, b, bl * sizeof(WCHAR) );
+        p += bl;
+        if (own) memcpy( p, first, own * sizeof(WCHAR) );
+        p += own;
+        if (al) memcpy( p, a, al * sizeof(WCHAR) );
+        p += al;
+        if (len > own) memcpy( p, first + own, (len - own) * sizeof(WCHAR) );
+        p[len - own] = 0;
+        if (default_load_path != first) RtlFreeHeap( GetProcessHeap(), 0, default_load_path );
+        default_load_path = all;
+    }
+    RtlLeaveCriticalSection( &dlldir_section );
+    RtlLeaveCriticalSection( &loader_section );
+}
+
+
 /******************************************************************
  *           get_dll_load_path
  */
@@ -2660,7 +2750,7 @@ static NTSTATUS get_dll_load_path( LPCWSTR module, LPCWSTR dll_dir, ULONG safe_m
     const WCHAR *mod_end = module;
     UNICODE_STRING name = RTL_CONSTANT_STRING( L"PATH" ), value;
     WCHAR *p, *ret;
-    int len = ARRAY_SIZE(system_path) + 1, path_len = 0;
+    int len = ARRAY_SIZE(system_path) + 1 + package_path_len, path_len = 0;
 
     if (module)
     {
@@ -2679,6 +2769,7 @@ static NTSTATUS get_dll_load_path( LPCWSTR module, LPCWSTR dll_dir, ULONG safe_m
     if (!(p = ret = RtlAllocateHeap( GetProcessHeap(), 0, path_len + len * sizeof(WCHAR) )))
         return STATUS_NO_MEMORY;
 
+    if (package_path_len) p = append_path( p, package_path, package_path_len - 1 );
     p = append_path( p, module, mod_end - module );
     if (dll_dir) p = append_path( p, dll_dir, -1 );
     else if (!safe_mode) p = append_path( p, L".", -1 );
@@ -2717,7 +2808,7 @@ static NTSTATUS get_dll_load_path_search_flags( LPCWSTR module, DWORD flags, WCH
     const WCHAR *image = NULL, *mod_end, *image_end;
     struct dll_dir_entry *dir;
     WCHAR *p, *ret;
-    int len = 1;
+    int len = 1 + package_path_len + (joined_before ? wcslen( joined_before ) : 0) + (joined_after ? wcslen( joined_after ) : 0);
 
     if (flags & LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
         flags |= (LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
@@ -2752,7 +2843,11 @@ static NTSTATUS get_dll_load_path_search_flags( LPCWSTR module, DWORD flags, WCH
 
     if ((p = ret = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) )))
     {
+        if (joined_before) p = append_path( p, joined_before, wcslen( joined_before ) - 1 );
+        if (joined_after && !package_path_len) p = append_path( p, joined_after, wcslen( joined_after ) - 1 );
         if (module) p = append_path( p, module, mod_end - module );
+        if (image && package_path_len) p = append_path( p, package_path, package_path_len - 1 );
+        if (joined_after && package_path_len) p = append_path( p, joined_after, wcslen( joined_after ) - 1 );
         if (image) p = append_path( p, image, image_end - image );
         if (flags & LOAD_LIBRARY_SEARCH_USER_DIRS)
         {
@@ -4587,8 +4682,9 @@ void loader_init( CONTEXT *context, void **entry )
         version_init();
         open_known_dll_ntdir();
 
+        init_package_path();        /* MyOS */
         default_load_path = peb->ProcessParameters->DllPath.Buffer;
-        if (!default_load_path)
+        if (!default_load_path || package_path_len)
             get_dll_load_path( peb->ProcessParameters->ImagePathName.Buffer, NULL, dll_safe_mode, &default_load_path );
 
         if (NtCurrentTeb()->WowTebOffset) init_wow64( context );
@@ -4940,6 +5036,22 @@ NTSTATUS WINAPI LdrGetDllPath( PCWSTR module, ULONG flags, PWSTR *path, PWSTR *u
         if (!(flags & LOAD_WITH_ALTERED_SEARCH_PATH) || !wcschr( module, L'\\' ))
             module = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
         status = get_dll_load_path( module, dlldir, dll_safe_mode, path );
+        if (!status && (joined_before || joined_after))     /* not in get_dll_load_path: SearchPath does not look there */
+        {
+            SIZE_T bl = joined_before ? wcslen( joined_before ) : 0, al = joined_after ? wcslen( joined_after ) : 0, own = package_path_len;
+            SIZE_T len = wcslen( *path ) + 1;
+            WCHAR *more = RtlAllocateHeap( GetProcessHeap(), 0, (bl + al + len) * sizeof(WCHAR) );
+
+            if (more)
+            {
+                if (bl) memcpy( more, joined_before, bl * sizeof(WCHAR) );
+                memcpy( more + bl, *path, own * sizeof(WCHAR) );
+                if (al) memcpy( more + bl + own, joined_after, al * sizeof(WCHAR) );
+                memcpy( more + bl + own + al, *path + own, (len - own) * sizeof(WCHAR) );
+                RtlFreeHeap( GetProcessHeap(), 0, *path );
+                *path = more;
+            }
+        }
     }
 
     RtlLeaveCriticalSection( &dlldir_section );

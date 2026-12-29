@@ -47,45 +47,62 @@ struct package_info { UINT32 reserved, flags; const WCHAR *path, *full, *family;
 LONG WINAPI GetCurrentPackageInfo(const UINT32 flags, UINT32 *size, BYTE *buffer, UINT32 *count);
 static WCHAR **package_names;       /* the program's package first, then what it needs */
 static UINT32 package_count;
-static INIT_ONCE package_once = INIT_ONCE_STATIC_INIT;
+static SRWLOCK package_lock = SRWLOCK_INIT;
 
-static BOOL CALLBACK read_package_names(INIT_ONCE *once, void *param, void **context)
+/* the program may join and leave frameworks while it runs (0256): their number changes then */
+static void read_package_names(void)
 {
-    UINT32 size = 0, count = 0, i;
-    struct package_info *info;
+    static UINT32 (WINAPI *graph_revision)(void);
+    static UINT32 known;
+    static BOOL done;
+    UINT32 size = 0, count = 0, i, revision;
+    struct package_info *info = NULL;
     WCHAR **names;
 
-    if (GetCurrentPackageInfo(0x30 /* HEAD | DIRECT */, &size, NULL, &count) != ERROR_INSUFFICIENT_BUFFER) return TRUE;
-    if (!(info = malloc(size))) return TRUE;
-    if (!GetCurrentPackageInfo(0x30 /* HEAD | DIRECT */, &size, (BYTE *)info, &count) && count &&
-        (names = calloc(count, sizeof(*names))))
+    if (!graph_revision) graph_revision = (void *)GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "GetPackageGraphRevisionId");
+    revision = graph_revision ? graph_revision() : 0;
+    if (done && revision == known) return;
+    AcquireSRWLockExclusive(&package_lock);
+    if (!done || revision != known)
     {
-        for (i = 0; i < count; i++) names[i] = wcsdup(info[i].full);
-        package_names = names;
-        package_count = count;
+        for (i = 0; i < package_count; i++) free(package_names[i]);
+        free(package_names);
+        package_names = NULL;
+        package_count = 0;
+        if (GetCurrentPackageInfo(0x180030 /* STATIC | DYNAMIC, HEAD | DIRECT */, &size, NULL, &count) == ERROR_INSUFFICIENT_BUFFER &&
+            (info = malloc(size)) && !GetCurrentPackageInfo(0x180030, &size, (BYTE *)info, &count) && count && (names = calloc(count, sizeof(*names))))
+        {
+            for (i = 0; i < count; i++) names[i] = wcsdup(info[i].full);
+            package_names = names;
+            package_count = count;
+        }
+        free(info);
+        known = revision;
+        done = TRUE;
     }
-    free(info);
-    return TRUE;
+    ReleaseSRWLockExclusive(&package_lock);
 }
 
 static WCHAR *library_of_package_class(const WCHAR *classid)
 {
-    WCHAR key[700], path[1024];
+    WCHAR key[700], path[1024], *ret = NULL;
     DWORD size;
     UINT32 i;
 
-    InitOnceExecuteOnce(&package_once, read_package_names, NULL, NULL);
+    read_package_names();
     if (!package_count || wcslen(classid) > 400 || wcschr(classid, '\\')) return NULL;
-    for (i = 0; i < package_count; i++)
+    AcquireSRWLockShared(&package_lock);
+    for (i = 0; i < package_count && !ret; i++)
     {
         if (!package_names[i]) continue;
         swprintf(key, ARRAY_SIZE(key), L"Software\\Classes\\ActivatableClasses\\Package\\%s\\ActivatableClassId\\%s", package_names[i], classid);
         size = sizeof(path);
-        if (!RegGetValueW(HKEY_CURRENT_USER, key, L"DllPath", RRF_RT_REG_SZ, NULL, path, &size) && path[0]) return wcsdup(path);
+        if (!RegGetValueW(HKEY_CURRENT_USER, key, L"DllPath", RRF_RT_REG_SZ, NULL, path, &size) && path[0]) ret = wcsdup(path);
         size = sizeof(path);
-        if (!RegGetValueW(HKEY_LOCAL_MACHINE, key, L"DllPath", RRF_RT_REG_SZ, NULL, path, &size) && path[0]) return wcsdup(path);
+        if (!ret && !RegGetValueW(HKEY_LOCAL_MACHINE, key, L"DllPath", RRF_RT_REG_SZ, NULL, path, &size) && path[0]) ret = wcsdup(path);
     }
-    return NULL;
+    ReleaseSRWLockShared(&package_lock);
+    return ret;
 }
 
 static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)

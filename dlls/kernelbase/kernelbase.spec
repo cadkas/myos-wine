@@ -23,6 +23,8 @@
 @ stdcall AddConsoleAliasW(wstr wstr wstr)
 @ stdcall AddDllDirectory(wstr)
 @ stdcall AddMandatoryAce(ptr long long long ptr)
+@ stdcall AddPackageDependency(wstr long long ptr ptr)
+@ stdcall AddPackageDependency2(wstr long long ptr ptr)
 @ stdcall AddRefActCtx(ptr)
 # @ stub AddResourceAttributeAce
 # @ stub AddSIDToBoundaryDescriptor
@@ -245,6 +247,7 @@
 @ stdcall CtrlRoutine(ptr)
 # @ stub CveEventWrite
 @ stdcall DeactivateActCtx(long long)
+@ stdcall DeletePackageDependency(wstr)
 @ stdcall DeriveCapabilitySidsFromName(ptr ptr ptr ptr ptr)
 @ stdcall DebugActiveProcess(long)
 @ stdcall DebugActiveProcessStop(long)
@@ -496,6 +499,7 @@
 @ stdcall GetCurrentPackageId(ptr ptr)
 @ stdcall GetCurrentPackageInfo(long ptr ptr ptr)
 @ stdcall GetCurrentPackageInfo2(long long ptr ptr ptr)
+@ stdcall GetCurrentPackageInfo3(long long ptr ptr ptr)
 @ stdcall GetCurrentPackagePath(ptr ptr)
 @ stdcall GetCurrentPackagePath2(long ptr ptr)
 # @ stub GetCurrentPackageResourcesContext
@@ -572,6 +576,7 @@
 @ stdcall GetGeoInfoEx(ptr long ptr long)
 @ stdcall GetHandleInformation(long ptr)
 # @ stub GetHivePath
+@ stdcall GetIdForPackageDependencyContext(ptr ptr)
 # @ stub GetIntegratedDisplaySize
 # @ stub GetIsEdpEnabled
 @ stdcall GetKernelObjectSecurity(long long ptr long ptr)
@@ -590,6 +595,7 @@
 @ stdcall GetLogicalProcessorInformationEx(long ptr ptr)
 @ stdcall GetLongPathNameA(str ptr long)
 @ stdcall GetLongPathNameW(wstr ptr long)
+@ stdcall GetMachineTypeAttributes(long ptr)
 @ stdcall GetMappedFileNameA(long ptr ptr long)
 @ stdcall GetMappedFileNameW(long ptr ptr long)
 # @ stub GetMemoryErrorHandlingCapabilities
@@ -635,9 +641,11 @@
 @ stdcall GetPackageFamilyNameFromToken(long ptr ptr)
 @ stdcall GetPackageFullName(long ptr ptr)
 @ stdcall GetPackageFullNameFromToken(long ptr ptr)
+@ stdcall GetPackageGraphRevisionId()
 @ stdcall GetPackageId(long ptr ptr)
 @ stdcall GetPackageInfo(ptr long ptr ptr ptr)
 @ stdcall GetPackageInfo2(ptr long long ptr ptr ptr)
+@ stdcall GetPackageInfo3(ptr long long ptr ptr ptr)
 # @ stub GetPackageInstallTime
 # @ stub GetPackageOSMaxVersionTested
 @ stdcall GetPackagePath(ptr long ptr ptr)
@@ -689,6 +697,8 @@
 @ stdcall GetQueuedCompletionStatus(long ptr ptr ptr long)
 @ stdcall GetQueuedCompletionStatusEx(ptr ptr long ptr long long)
 # @ stub GetRegistryExtensionFlags
+@ stdcall GetResolvedPackageFullNameForPackageDependency(wstr ptr)
+@ stdcall GetResolvedPackageFullNameForPackageDependency2(wstr ptr)
 # @ stub GetRoamingLastObservedChangeTime
 @ stdcall GetSecurityDescriptorControl(ptr ptr ptr)
 @ stdcall GetSecurityDescriptorDacl(ptr ptr ptr ptr)
@@ -1284,6 +1294,7 @@
 # @ stub QuirkIsEnabledForProcess
 @ stdcall RaiseException(long long long ptr)
 @ stdcall RaiseFailFastException(ptr ptr long)
+@ stdcall RemovePackageDependency(ptr)
 @ stdcall ReOpenFile(ptr long long long)
 @ stdcall ReadConsoleA(long ptr long ptr ptr)
 @ stdcall ReadConsoleInputA(long ptr long ptr)
@@ -1664,6 +1675,8 @@
 @ stdcall TransmitCommChar(long long)
 @ stdcall TryAcquireSRWLockExclusive(ptr) ntdll.RtlTryAcquireSRWLockExclusive
 @ stdcall TryAcquireSRWLockShared(ptr) ntdll.RtlTryAcquireSRWLockShared
+@ stdcall TryCreatePackageDependency(ptr wstr int64 long long wstr long ptr)
+@ stdcall TryCreatePackageDependency2(ptr wstr int64 long long wstr long ptr ptr)
 @ stdcall TryEnterCriticalSection(ptr) ntdll.RtlTryEnterCriticalSection
 @ stdcall TrySubmitThreadpoolCallback(ptr ptr ptr)
 @ stdcall TzSpecificLocalTimeToSystemTime(ptr ptr ptr)

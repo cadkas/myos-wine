@@ -41,6 +41,7 @@
 
 #include "kernelbase.h"
 #include "wine/debug.h"
+#include "wine/list.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(ver);
 
@@ -1854,25 +1855,483 @@ static LONG give_id( const WCHAR *full, BOOL basic, UINT32 *len, BYTE *buffer )
     return p.used > p.room ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS;
 }
 
-/* the package itself (0x10) and the frameworks it uses (0x20), in the manifest's order */
-static LONG give_infos( const WCHAR *full, UINT32 flags, UINT32 *len, BYTE *buffer, UINT32 *count )
+/***********************************************************************
+ * MyOS: frameworks that a program joins while it runs ("dynamic dependencies" of Windows 11).  WinUI 3 programs without a package find the
+ * Windows App Runtime that way.  The answers are those of Windows 11 (26200), measured with build/apptest/apps/dyndep.c.
+ */
+
+struct dependency
 {
-    WCHAR *frameworks, *p, *next, family[PACKAGE_FAM_MAX + 1], *root, *publisher;
+    struct list entry;
+    WCHAR id[40], family[PACKAGE_FAM_MAX + 1];
+    WCHAR full[PACKAGE_FULL_MAX + 1];       /* what it stands for, as long as somebody uses it */
+    PACKAGE_VERSION version;                /* at least this one */
+    UINT32 archs, used;
+    BOOL deleted;
+};
+struct joined                               /* PACKAGEDEPENDENCY_CONTEXT; in the order in which libraries and classes are looked for */
+{
+    struct list entry;
+    struct dependency *dep;
+    INT32 rank;
+    BOOL first;                             /* goes before the program's own package when it has the same rank */
+};
+static struct list dependencies = LIST_INIT( dependencies );
+static struct list joined_list = LIST_INIT( joined_list );
+static UINT32 joined_revision;
+static CRITICAL_SECTION joined_section;
+static CRITICAL_SECTION_DEBUG joined_section_debug =
+{
+    0, 0, &joined_section,
+    { &joined_section_debug.ProcessLocksList, &joined_section_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": joined_section") }
+};
+static CRITICAL_SECTION joined_section = { &joined_section_debug, -1, 0, 0, 0, 0 };
+
+static const WCHAR kept_dependencies[] = L"Software\\MyOS\\PackageDependencies";       /* those that live longer than the program */
+
+static WCHAR *copy_string( const WCHAR *str )
+{
+    WCHAR *ret = HeapAlloc( GetProcessHeap(), 0, (lstrlenW( str ) + 1) * sizeof(WCHAR) );
+    if (ret) lstrcpyW( ret, str );
+    return ret;
+}
+static UINT32 arch_bit( UINT32 arch )
+{
+    switch (arch)
+    {
+    case PROCESSOR_ARCHITECTURE_NEUTRAL: return 0x01;
+    case PROCESSOR_ARCHITECTURE_INTEL:   return 0x02;
+    case PROCESSOR_ARCHITECTURE_AMD64:   return 0x04;
+    case PROCESSOR_ARCHITECTURE_ARM:     return 0x08;
+    case PROCESSOR_ARCHITECTURE_ARM64:   return 0x10;
+    }
+    return 0;
+}
+static UINT64 version_number( PACKAGE_VERSION v )
+{
+    return (UINT64)v.Major << 48 | (UINT64)v.Minor << 32 | (UINT32)v.Build << 16 | v.Revision;
+}
+/* the newest installed package of a family */
+static BOOL resolve_dependency( const WCHAR *family, PACKAGE_VERSION version, UINT32 archs, WCHAR best[PACKAGE_FULL_MAX + 1] )
+{
+#if defined(__i386__)
+    const UINT32 own = 0x02;
+#elif defined(__aarch64__) && !defined(__arm64ec__)
+    const UINT32 own = 0x10;
+#else
+    const UINT32 own = 0x04;
+#endif
+    WCHAR full[PACKAGE_FULL_MAX + 1], fam[PACKAGE_FAM_MAX + 1];
+    struct package_name name;
+    UINT64 best_version = 0;
+    BOOL found = FALSE;
+    LONG err;
+    DWORD i, len;
+    HKEY key;
+
+    if (!archs) archs = own | 0x01;
+    if (RegOpenKeyExW( HKEY_CURRENT_USER, repository, 0, KEY_READ, &key )) return FALSE;
+    for (i = 0; ; i++)
+    {
+        len = ARRAY_SIZE(full);
+        if ((err = RegEnumKeyExW( key, i, full, &len, NULL, NULL, NULL, NULL )) == ERROR_MORE_DATA) continue;
+        if (err) break;
+        if (!parse_full_name( full, &name ) || !(arch_bit( name.arch ) & archs) || version_number( name.version ) < version_number( version )) continue;
+        family_of( full, fam );
+        if (wcsicmp( fam, family ) || (found && version_number( name.version ) <= best_version) || !package_installed( full )) continue;
+        best_version = version_number( name.version );
+        lstrcpyW( best, full );
+        found = TRUE;
+    }
+    RegCloseKey( key );
+    return found;
+}
+
+/* ntdll looks into their folders before all others; call with the lock held */
+static void joined_changed(void)
+{
+    void (WINAPI *set_path)( const WCHAR *before, const WCHAR *after );
+    WCHAR *text[2] = { NULL, NULL }, *root;
+    struct joined *j;
+    UINT32 len[2] = { 0, 0 }, i;
+
+    joined_revision++;
+    if (!(set_path = (void *)GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "myos_set_package_path" ))) return;
+    LIST_FOR_EACH_ENTRY( j, &joined_list, struct joined, entry )
+    {
+        if (!(root = package_value( j->dep->full, NULL, L"PackageRootFolder" ))) continue;
+        i = !(j->rank < 0 || (!j->rank && j->first));
+        if (!text[i]) text[i] = HeapAlloc( GetProcessHeap(), 0, (lstrlenW( root ) + 2) * sizeof(WCHAR) );
+        else
+        {
+            WCHAR *more = HeapReAlloc( GetProcessHeap(), 0, text[i], (len[i] + lstrlenW( root ) + 2) * sizeof(WCHAR) );
+            if (!more) { HeapFree( GetProcessHeap(), 0, root ); continue; }
+            text[i] = more;
+        }
+        if (text[i])
+        {
+            lstrcpyW( text[i] + len[i], root );
+            len[i] += lstrlenW( root );
+            text[i][len[i]++] = ';';
+            text[i][len[i]] = 0;
+        }
+        HeapFree( GetProcessHeap(), 0, root );
+    }
+    set_path( text[0], text[1] );
+    HeapFree( GetProcessHeap(), 0, text[0] );
+    HeapFree( GetProcessHeap(), 0, text[1] );
+}
+static struct dependency *find_dependency( const WCHAR *id )
+{
+    struct dependency *d;
+    WCHAR key[ARRAY_SIZE(kept_dependencies) + 50];
+    DWORD size, version[4], archs;
+
+    LIST_FOR_EACH_ENTRY( d, &dependencies, struct dependency, entry )
+        if (!wcsicmp( d->id, id ) && !(d->deleted && !d->used)) return d;
+    if (id[0] != 'P' || lstrlenW( id ) != 38 || wcschr( id, '\\' )) return NULL;
+    swprintf( key, ARRAY_SIZE(key), L"%s\\%s", kept_dependencies, id );
+    if (!(d = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*d) ))) return NULL;
+    lstrcpyW( d->id, id );
+    size = sizeof(d->family);
+    if (!RegGetValueW( HKEY_CURRENT_USER, key, L"Family", RRF_RT_REG_SZ, NULL, d->family, &size ))
+    {
+        size = sizeof(version);
+        if (!RegGetValueW( HKEY_CURRENT_USER, key, L"Version", RRF_RT_REG_BINARY, NULL, version, &size ) && size == sizeof(version))
+        {
+            d->version.Major = version[0];
+            d->version.Minor = version[1];
+            d->version.Build = version[2];
+            d->version.Revision = version[3];
+            size = sizeof(archs);
+            if (!RegGetValueW( HKEY_CURRENT_USER, key, L"Processors", RRF_RT_REG_DWORD, NULL, &archs, &size )) d->archs = archs;
+            list_add_tail( &dependencies, &d->entry );
+            return d;
+        }
+    }
+    HeapFree( GetProcessHeap(), 0, d );
+    return NULL;
+}
+/* dependencies on a file or a registry key are for later runs, too */
+static BOOL keep_dependency( const struct dependency *d, UINT32 kind, const WCHAR *artifact )
+{
+    WCHAR key[ARRAY_SIZE(kept_dependencies) + 50];
+    DWORD version[4] = { d->version.Major, d->version.Minor, d->version.Build, d->version.Revision }, archs = d->archs;
+    HKEY hkey;
+
+    swprintf( key, ARRAY_SIZE(key), L"%s\\%s", kept_dependencies, d->id );
+    if (RegCreateKeyExW( HKEY_CURRENT_USER, key, 0, NULL, 0, KEY_WRITE, NULL, &hkey, NULL )) return FALSE;
+    RegSetValueExW( hkey, L"Family", 0, REG_SZ, (const BYTE *)d->family, (lstrlenW( d->family ) + 1) * sizeof(WCHAR) );
+    RegSetValueExW( hkey, L"Version", 0, REG_BINARY, (const BYTE *)version, sizeof(version) );
+    RegSetValueExW( hkey, L"Processors", 0, REG_DWORD, (const BYTE *)&archs, sizeof(archs) );
+    RegSetValueExW( hkey, kind == 1 ? L"File" : L"Key", 0, REG_SZ, (const BYTE *)artifact, (lstrlenW( artifact ) + 1) * sizeof(WCHAR) );
+    RegCloseKey( hkey );
+    return TRUE;
+}
+static BOOL registry_key_there( const WCHAR *path )
+{
+    static const struct { const WCHAR *name; HKEY key; } roots[] =
+    {
+        { L"HKLM\\", HKEY_LOCAL_MACHINE }, { L"HKCU\\", HKEY_CURRENT_USER }, { L"HKCR\\", HKEY_CLASSES_ROOT }, { L"HKU\\", HKEY_USERS },
+    };
+    UINT32 i;
+    HKEY key;
+
+    for (i = 0; i < ARRAY_SIZE(roots); i++)
+    {
+        if (wcsnicmp( path, roots[i].name, lstrlenW( roots[i].name ) )) continue;
+        if (RegOpenKeyExW( roots[i].key, path + lstrlenW( roots[i].name ), 0, KEY_READ, &key )) return FALSE;
+        RegCloseKey( key );
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/***********************************************************************
+ *         TryCreatePackageDependency   (kernelbase.@)
+ */
+HRESULT WINAPI TryCreatePackageDependency( PSID user, const WCHAR *family, PACKAGE_VERSION version, UINT32 archs, UINT32 kind,
+                                           const WCHAR *artifact, UINT32 options, WCHAR **id )
+{
+    WCHAR full[PACKAGE_FULL_MAX + 1];
+    struct dependency *d;
+    LARGE_INTEGER counter;
+    ULONG seed;
+    UINT32 n;
+    GUID guid;
+
+    TRACE( "(%p %s %u.%u.%u.%u %#x %u %s %#x %p)\n", user, debugstr_w(family), version.Major, version.Minor, version.Build, version.Revision,
+           archs, kind, debugstr_w(artifact), options, id );
+    if (!id) return E_INVALIDARG;
+    *id = NULL;
+    if (!family || kind > 2 || (kind && !artifact)) return E_INVALIDARG;
+    if (kind == 1 && (!artifact[0] || (artifact[1] != ':' && artifact[1] != '\\') || GetFileAttributesW( artifact ) == INVALID_FILE_ATTRIBUTES))
+        return 0x8007078b;
+    if (kind == 2 && !registry_key_there( artifact )) return HRESULT_FROM_WIN32( ERROR_FILE_NOT_FOUND );
+    if (!(options & 1 /* DoNotVerifyDependencyResolution */) &&
+        (!parse_family( family, lstrlenW( family ), &n ) || !resolve_dependency( family, version, 0x3f /* the processor counts only when a program joins it */, full )))
+        return 0x80670016;  /* STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED */
+    if (lstrlenW( family ) > PACKAGE_FAM_MAX) return E_INVALIDARG;
+    if (!(d = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*d) ))) return E_OUTOFMEMORY;
+    NtQueryPerformanceCounter( &counter, NULL );            /* a name that nobody else has; no secret */
+    seed = counter.LowPart ^ GetCurrentProcessId() << 12 ^ GetCurrentThreadId() << 20 ^ (UINT32)(UINT_PTR)d;
+    for (n = 0; n < 4; n++) ((UINT32 *)&guid)[n] = RtlRandom( &seed ) << 9 ^ RtlRandom( &seed );
+    guid.Data3 = (guid.Data3 & 0x0fff) | 0x4000;
+    guid.Data4[0] = (guid.Data4[0] & 0x3f) | 0x80;
+    swprintf( d->id, ARRAY_SIZE(d->id), L"%c:%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x", kind ? 'P' : 'T', (UINT32)guid.Data1, guid.Data2, guid.Data3,
+              guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3], guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7] );
+    lstrcpyW( d->family, family );
+    d->version = version;
+    d->archs = archs;
+    if (!(*id = copy_string( d->id )) || (kind && !keep_dependency( d, kind, artifact )))
+    {
+        HeapFree( GetProcessHeap(), 0, *id );
+        HeapFree( GetProcessHeap(), 0, d );
+        *id = NULL;
+        return E_OUTOFMEMORY;
+    }
+    RtlEnterCriticalSection( &joined_section );
+    list_add_tail( &dependencies, &d->entry );
+    RtlLeaveCriticalSection( &joined_section );
+    return S_OK;
+}
+
+/***********************************************************************
+ *         DeletePackageDependency   (kernelbase.@)
+ */
+HRESULT WINAPI DeletePackageDependency( const WCHAR *id )
+{
+    WCHAR key[ARRAY_SIZE(kept_dependencies) + 50];
+    struct dependency *d;
+
+    TRACE( "(%s)\n", debugstr_w(id) );
+    if (!id) return E_INVALIDARG;
+    RtlEnterCriticalSection( &joined_section );
+    if ((d = find_dependency( id )))
+    {
+        if (d->id[0] == 'P')
+        {
+            swprintf( key, ARRAY_SIZE(key), L"%s\\%s", kept_dependencies, d->id );
+            RegDeleteTreeW( HKEY_CURRENT_USER, key );
+        }
+        d->deleted = TRUE;          /* who uses it keeps it */
+        if (!d->used)
+        {
+            list_remove( &d->entry );
+            HeapFree( GetProcessHeap(), 0, d );
+        }
+    }
+    RtlLeaveCriticalSection( &joined_section );
+    return S_OK;
+}
+
+/***********************************************************************
+ *         AddPackageDependency   (kernelbase.@)
+ */
+HRESULT WINAPI AddPackageDependency( const WCHAR *id, INT32 rank, UINT32 options, void **context, WCHAR **full )
+{
+    struct joined *new, *j;
+    struct dependency *d;
+    HRESULT hr = S_OK;
+
+    TRACE( "(%s %d %#x %p %p)\n", debugstr_w(id), rank, options, context, full );
+    if (!id || !id[0] || !context) return E_INVALIDARG;
+    *context = NULL;
+    if (full) *full = NULL;
+    if (!(new = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*new) ))) return E_OUTOFMEMORY;
+    RtlEnterCriticalSection( &joined_section );
+    if (!(d = find_dependency( id ))) hr = HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
+    else if (!d->used && !resolve_dependency( d->family, d->version, d->archs, d->full )) hr = 0x80670016;
+    else if (full && !(*full = copy_string( d->full ))) hr = E_OUTOFMEMORY;
+    if (!hr)
+    {
+        new->dep = d;
+        new->rank = rank;
+        new->first = options & 1;   /* PrependIfRankCollision */
+        d->used++;
+        LIST_FOR_EACH_ENTRY( j, &joined_list, struct joined, entry )
+            if (new->first ? j->rank >= rank : j->rank > rank) break;
+        list_add_before( &j->entry, &new->entry );
+        joined_changed();
+        *context = new;
+    }
+    RtlLeaveCriticalSection( &joined_section );
+    if (hr) HeapFree( GetProcessHeap(), 0, new );
+    return hr;
+}
+
+static struct joined *find_joined( void *context )
+{
+    struct joined *j;
+
+    LIST_FOR_EACH_ENTRY( j, &joined_list, struct joined, entry ) if (j == context) return j;
+    return NULL;
+}
+
+/***********************************************************************
+ *         RemovePackageDependency   (kernelbase.@)
+ */
+HRESULT WINAPI RemovePackageDependency( void *context )
+{
+    struct joined *j;
+
+    TRACE( "(%p)\n", context );
+    if (!context) return E_INVALIDARG;
+    RtlEnterCriticalSection( &joined_section );
+    if ((j = find_joined( context )))
+    {
+        struct dependency *d = j->dep;
+
+        list_remove( &j->entry );
+        joined_changed();
+        if (!--d->used) d->full[0] = 0;
+        if (!d->used && d->deleted)
+        {
+            list_remove( &d->entry );
+            HeapFree( GetProcessHeap(), 0, d );
+        }
+        HeapFree( GetProcessHeap(), 0, j );
+    }
+    RtlLeaveCriticalSection( &joined_section );
+    return j ? S_OK : HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
+}
+
+/***********************************************************************
+ *         GetResolvedPackageFullNameForPackageDependency   (kernelbase.@)
+ */
+HRESULT WINAPI GetResolvedPackageFullNameForPackageDependency( const WCHAR *id, WCHAR **full )
+{
+    struct dependency *d;
+    HRESULT hr = S_OK;
+
+    TRACE( "(%s %p)\n", debugstr_w(id), full );
+    if (!id || !full) return E_INVALIDARG;
+    *full = NULL;
+    RtlEnterCriticalSection( &joined_section );
+    if ((d = find_dependency( id )) && d->used && !(*full = copy_string( d->full ))) hr = E_OUTOFMEMORY;
+    RtlLeaveCriticalSection( &joined_section );
+    return hr;
+}
+
+/***********************************************************************
+ *         GetIdForPackageDependencyContext   (kernelbase.@)
+ */
+HRESULT WINAPI GetIdForPackageDependencyContext( void *context, WCHAR **id )
+{
+    struct joined *j;
+    HRESULT hr = E_INVALIDARG;
+
+    TRACE( "(%p %p)\n", context, id );
+    if (!context || !id) return E_INVALIDARG;
+    *id = NULL;
+    RtlEnterCriticalSection( &joined_section );
+    if ((j = find_joined( context ))) hr = (*id = copy_string( j->dep->id )) ? S_OK : E_OUTOFMEMORY;
+    RtlLeaveCriticalSection( &joined_section );
+    return hr;
+}
+
+/***********************************************************************
+ *         GetPackageGraphRevisionId   (kernelbase.@)
+ */
+UINT32 WINAPI GetPackageGraphRevisionId(void)
+{
+    return joined_revision;
+}
+
+/***********************************************************************
+ *         TryCreatePackageDependency2   (kernelbase.@)
+ *
+ * The Windows App SDK takes this function for the sign of Windows 11 24H1 and uses the functions of Windows only then.
+ */
+HRESULT WINAPI TryCreatePackageDependency2( PSID user, const WCHAR *family, PACKAGE_VERSION version, UINT32 archs, UINT32 kind,
+                                            const WCHAR *artifact, UINT32 options, const FILETIME *expiration, WCHAR **id )
+{
+    return TryCreatePackageDependency( user, family, version, archs, kind, artifact, options, id );
+}
+
+/***********************************************************************
+ *         AddPackageDependency2   (kernelbase.@)
+ */
+HRESULT WINAPI AddPackageDependency2( const WCHAR *id, INT32 rank, UINT32 options, void **context, WCHAR **full )
+{
+    return AddPackageDependency( id, rank, options, context, full );     /* 2 = SpecifiedPackageFamilyOnly: frameworks need no others */
+}
+
+/***********************************************************************
+ *         GetResolvedPackageFullNameForPackageDependency2   (kernelbase.@)
+ */
+HRESULT WINAPI GetResolvedPackageFullNameForPackageDependency2( const WCHAR *id, WCHAR **full )
+{
+    HRESULT hr = GetResolvedPackageFullNameForPackageDependency( id, full );
+    return !hr && !*full ? HRESULT_FROM_WIN32( ERROR_NOT_FOUND ) : hr;
+}
+
+/***********************************************************************
+ *         GetMachineTypeAttributes   (kernelbase.@)
+ */
+HRESULT WINAPI GetMachineTypeAttributes( USHORT machine, UINT32 *attributes )
+{
+    USHORT process, native;
+
+    if (!attributes) return E_INVALIDARG;
+    if (!IsWow64Process2( GetCurrentProcess(), &process, &native )) return HRESULT_FROM_WIN32( GetLastError() );
+    if (machine == native) *attributes = 3;                                     /* programs and drivers */
+    else if (machine == IMAGE_FILE_MACHINE_I386) *attributes = 1 | 4;           /* programs, under WoW64 */
+    else if (machine == IMAGE_FILE_MACHINE_AMD64 && native == IMAGE_FILE_MACHINE_ARM64) *attributes = 1;
+    else *attributes = 0;
+    return S_OK;
+}
+
+/* the names of the joined packages, in their order; before: how many come before the program's own package */
+static WCHAR (*joined_names( UINT32 *count, UINT32 *before ))[PACKAGE_FULL_MAX + 1]
+{
+    WCHAR (*ret)[PACKAGE_FULL_MAX + 1] = NULL;
+    struct joined *j;
+    UINT32 n = 0;
+
+    *before = 0;
+    RtlEnterCriticalSection( &joined_section );
+    *count = list_count( &joined_list );
+    if (*count && (ret = HeapAlloc( GetProcessHeap(), 0, *count * sizeof(*ret) )))
+        LIST_FOR_EACH_ENTRY( j, &joined_list, struct joined, entry )
+        {
+            if (j->rank < 0 || (!j->rank && j->first)) ++*before;
+            lstrcpyW( ret[n++], j->dep->full );
+        }
+    RtlLeaveCriticalSection( &joined_section );
+    return ret;
+}
+
+/* the package itself (0x10) and the frameworks it uses (0x20), in the manifest's order; own: and those that this program has joined since (0x100000) */
+static LONG give_infos( const WCHAR *full, BOOL own, UINT32 flags, UINT32 *len, BYTE *buffer, UINT32 *count )
+{
+    WCHAR *frameworks, *p, *next, family[PACKAGE_FAM_MAX + 1], *root, *publisher, (*joined)[PACKAGE_FULL_MAX + 1] = NULL;
     struct packer pack = { buffer, *len, 0 };
-    UINT32 want = flags & 0x200f0, n = 0, i;
-    const WCHAR *names[32];
+    UINT32 want = flags & 0x200f0, n = 0, i, joined_count = 0, joined_before = 0, first, last;
+    const WCHAR **names;
     struct package_name name;
 
     if (!want) want = 0x30;
-    if ((flags & 0x180000) == 0x100000) want = 0;   /* only packages that were added while the program runs */
-    if (want & 0x10) names[n++] = full;
-    frameworks = want & 0x20 ? package_value( full, NULL, L"Frameworks" ) : NULL;
-    for (p = frameworks; p && *p && n < ARRAY_SIZE(names); p = next)
+    if (own && (flags & 0x100000) && (want & 0x20) && !(joined = joined_names( &joined_count, &joined_before )) && joined_count) return ERROR_OUTOFMEMORY;
+    if (!(names = HeapAlloc( GetProcessHeap(), 0, (joined_count + 32) * sizeof(*names) )))
+    {
+        HeapFree( GetProcessHeap(), 0, joined );
+        return ERROR_OUTOFMEMORY;
+    }
+    if ((flags & 0x180000) == 0x100000) full = NULL;        /* only packages that were added while the program runs */
+    for (i = 0; i < joined_before; i++) names[n++] = joined[i];
+    first = n;
+    if (full && (want & 0x10)) names[n++] = full;
+    frameworks = full && (want & 0x20) ? package_value( full, NULL, L"Frameworks" ) : NULL;
+    for (p = frameworks; p && *p && n < first + 32; p = next)
     {
         for (next = p; *next && *next != ';'; next++) ;
         if (*next) *next++ = 0;
         names[n++] = p;
     }
+    last = n;
+    for (i = joined_before; i < joined_count; i++) names[n++] = joined[i];
     pack.used = n * sizeof(MYOS_PACKAGE_INFO);
     for (i = 0; i < n; i++)
     {
@@ -1884,7 +2343,7 @@ static LONG give_infos( const WCHAR *full, UINT32 flags, UINT32 *len, BYTE *buff
         family_of( names[i], family );
         root = package_value( names[i], NULL, L"PackageRootFolder" );
         publisher = package_value( names[i], NULL, L"Publisher" );
-        info.flags = names[i] == full ? 0x10 : 0x21;
+        info.flags = i < first || i >= last ? 0x11 : names[i] == full ? 0x10 : 0x21;
         info.path = put_string( &pack, root ? root : L"" );
         info.full = put_string( &pack, names[i] );
         info.family = put_string( &pack, family );
@@ -1894,6 +2353,8 @@ static LONG give_infos( const WCHAR *full, UINT32 flags, UINT32 *len, BYTE *buff
         if (buffer && pack.used <= pack.room) ((MYOS_PACKAGE_INFO *)buffer)[i] = info;
     }
     HeapFree( GetProcessHeap(), 0, frameworks );
+    HeapFree( GetProcessHeap(), 0, joined );
+    HeapFree( GetProcessHeap(), 0, names );
     *len = pack.used;
     if (count) *count = n;
     return pack.used > pack.room ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS;
@@ -2020,8 +2481,12 @@ LONG WINAPI GetCurrentPackageInfo( const UINT32 flags, UINT32 *buffer_size, BYTE
 
     TRACE( "(%#x %p %p %p)\n", flags, buffer_size, buffer, count );
     if (!buffer_size || (!buffer && *buffer_size)) return ERROR_INVALID_PARAMETER;
-    if (!package_of_process( GetCurrentProcess(), full, NULL, 0 )) return APPMODEL_ERROR_NO_PACKAGE;
-    return give_infos( full, flags, buffer_size, buffer, count );
+    if (!package_of_process( GetCurrentProcess(), full, NULL, 0 ))
+    {
+        if (!(flags & 0x100000) || list_empty( &joined_list )) return APPMODEL_ERROR_NO_PACKAGE;
+        return give_infos( NULL, TRUE, flags, buffer_size, buffer, count );
+    }
+    return give_infos( full, TRUE, flags, buffer_size, buffer, count );
 }
 
 /***********************************************************************
@@ -2030,6 +2495,30 @@ LONG WINAPI GetCurrentPackageInfo( const UINT32 flags, UINT32 *buffer_size, BYTE
 LONG WINAPI GetCurrentPackageInfo2( const UINT32 flags, UINT32 path_type, UINT32 *buffer_size, BYTE *buffer, UINT32 *count )
 {
     return GetCurrentPackageInfo( flags, buffer_size, buffer, count );
+}
+
+/***********************************************************************
+ *         GetCurrentPackageInfo3   (kernelbase.@)
+ */
+HRESULT WINAPI GetCurrentPackageInfo3( UINT32 flags, UINT32 type, UINT32 *buffer_size, void *buffer, UINT32 *count )
+{
+    if (!buffer_size || (!buffer && *buffer_size)) return E_INVALIDARG;
+    if (type <= 2) return HRESULT_FROM_WIN32( GetCurrentPackageInfo2( flags, type, buffer_size, buffer, count ));
+    if (count) *count = 0;
+    if (type < 16) return E_INVALIDARG;     /* folders outside of the package */
+    if (type > 16)
+    {
+        *buffer_size = 0;
+        return S_OK;
+    }
+    if (*buffer_size < sizeof(UINT32))
+    {
+        *buffer_size = sizeof(UINT32);
+        return HRESULT_FROM_WIN32( ERROR_INSUFFICIENT_BUFFER );
+    }
+    *(UINT32 *)buffer = joined_revision;    /* PackageInfoType_PackageInfoGeneration */
+    *buffer_size = sizeof(UINT32);
+    return S_OK;
 }
 
 /***********************************************************************
@@ -2358,7 +2847,7 @@ LONG WINAPI ClosePackageInfo( void *ref )
 LONG WINAPI GetPackageInfo( void *ref, const UINT32 flags, UINT32 *buffer_size, BYTE *buffer, UINT32 *count )
 {
     if (!ref || !buffer_size || (!buffer && *buffer_size)) return ERROR_INVALID_PARAMETER;
-    return give_infos( ref, flags, buffer_size, buffer, count );
+    return give_infos( ref, FALSE, flags, buffer_size, buffer, count );
 }
 
 /***********************************************************************
@@ -2367,6 +2856,16 @@ LONG WINAPI GetPackageInfo( void *ref, const UINT32 flags, UINT32 *buffer_size, 
 LONG WINAPI GetPackageInfo2( void *ref, const UINT32 flags, UINT32 path_type, UINT32 *buffer_size, BYTE *buffer, UINT32 *count )
 {
     return GetPackageInfo( ref, flags, buffer_size, buffer, count );
+}
+
+/***********************************************************************
+ *         GetPackageInfo3   (kernelbase.@)
+ */
+HRESULT WINAPI GetPackageInfo3( void *ref, const UINT32 flags, UINT32 type, UINT32 *buffer_size, BYTE *buffer, UINT32 *count )
+{
+    if (type > 5) return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
+    if (type == 1) return 0x80073d5b;       /* APPMODEL_ERROR_NO_MUTABLE_DIRECTORY */
+    return HRESULT_FROM_WIN32( GetPackageInfo( ref, flags, buffer_size, buffer, count ));
 }
 
 /***********************************************************************

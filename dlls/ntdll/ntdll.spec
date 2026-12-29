@@ -1741,6 +1741,9 @@
 @ cdecl wcstoul(wstr ptr long)
 
 ##################
+# MyOS: folders of the packages that a program has joined (kernelbase AddPackageDependency)
+@ stdcall myos_set_package_path(wstr wstr)
+
 # Wine extensions
 #
 # All functions must be prefixed with '__wine_' (for internal functions)
