@@ -326,7 +326,8 @@ OIC_BANG ICON resources/oic_bang.ico
 OIC_NOTE ICON resources/oic_note.ico
 
 /* @makedep: resources/oic_winlogo.ico */
-OIC_WINLOGO ICON resources/oic_winlogo.ico
+/* MyOS (0260): windows without an icon show this one; on Windows it is the picture of any program */
+OIC_WINLOGO ICON resources/oic_sample.ico
 
 /* @makedep: resources/oic_shield.ico */
 OIC_SHIELD ICON resources/oic_shield.ico
