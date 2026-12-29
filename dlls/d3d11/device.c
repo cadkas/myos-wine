@@ -767,6 +767,45 @@ static void STDMETHODCALLTYPE d3d11_device_context_VSSetShader(ID3D11DeviceConte
             vs ? vs->wined3d_shader : NULL);
 }
 
+/* MyOS (0262): shared textures without a keyed mutex.  What others have drawn into textures that this device has opened is fetched before it is used ... */
+static inline void shared_read(struct d3d11_device_context *context)
+{
+    if (context->device->opened_textures && context->type == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+        WineDXGISharedRead(context->device->wined3d_device);
+}
+/* ... and what this device changes in its own ones is noted ... */
+static inline void shared_write(struct d3d11_device_context *context, ID3D11Resource *resource)
+{
+    if (context->device->shared_textures && resource)
+        WineDXGISharedWrite((IUnknown *)resource);
+}
+static inline void shared_write_view(struct d3d11_device_context *context, ID3D11View *view)
+{
+    ID3D11Resource *resource;
+
+    if (!context->device->shared_textures || !view)
+        return;
+    ID3D11View_GetResource(view, &resource);
+    WineDXGISharedWrite((IUnknown *)resource);
+    ID3D11Resource_Release(resource);
+}
+/* ... at Flush, too: what is a target may have been drawn into since. */
+static void shared_flush(struct d3d11_device_context *context)
+{
+    unsigned int i;
+
+    if (!context->device->shared_textures || context->type != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+        return;
+    for (i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i)
+    {
+        struct wined3d_rendertarget_view *view = wined3d_device_context_get_rendertarget_view(context->wined3d_context, i);
+        struct d3d_rendertarget_view *rtv = view ? wined3d_rendertarget_view_get_parent(view) : NULL;
+
+        if (rtv)
+            WineDXGISharedWrite((IUnknown *)rtv->resource);
+    }
+}
+
 static void STDMETHODCALLTYPE d3d11_device_context_DrawIndexed(ID3D11DeviceContext4 *iface,
         UINT index_count, UINT start_index_location, INT base_vertex_location)
 {
@@ -775,6 +814,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_DrawIndexed(ID3D11DeviceConte
     TRACE("iface %p, index_count %u, start_index_location %u, base_vertex_location %d.\n",
             iface, index_count, start_index_location, base_vertex_location);
 
+    shared_read(context);
     wined3d_device_context_draw_indexed(context->wined3d_context,
             base_vertex_location, start_index_location, index_count, 0, 0);
 }
@@ -787,6 +827,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_Draw(ID3D11DeviceContext4 *if
     TRACE("iface %p, vertex_count %u, start_vertex_location %u.\n",
             iface, vertex_count, start_vertex_location);
 
+    shared_read(context);
     wined3d_device_context_draw(context->wined3d_context, start_vertex_location, vertex_count, 0, 0);
 }
 
@@ -912,6 +953,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_DrawIndexedInstanced(ID3D11De
             iface, instance_index_count, instance_count, start_index_location,
             base_vertex_location, start_instance_location);
 
+    shared_read(context);
     wined3d_device_context_draw_indexed(context->wined3d_context, base_vertex_location,
             start_index_location, instance_index_count, start_instance_location, instance_count);
 }
@@ -926,6 +968,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_DrawInstanced(ID3D11DeviceCon
             iface, instance_vertex_count, instance_count, start_vertex_location,
             start_instance_location);
 
+    shared_read(context);
     wined3d_device_context_draw(context->wined3d_context, start_vertex_location,
             instance_vertex_count, start_instance_location, instance_count);
 }
@@ -1085,6 +1128,9 @@ static void STDMETHODCALLTYPE d3d11_device_context_OMSetRenderTargets(ID3D11Devi
 
     TRACE("iface %p, rtv_count %u, rtvs %p, depth_stencil_view %p.\n", iface, rtv_count, rtvs, depth_stencil_view);
 
+    if (context->device->shared_textures)
+        for (i = 0; i < rtv_count; ++i) shared_write_view(context, (ID3D11View *)rtvs[i]);
+
     if (rtv_count > ARRAY_SIZE(wined3d_rtvs))
     {
         WARN("View count %u exceeds limit.\n", rtv_count);
@@ -1120,6 +1166,9 @@ static void STDMETHODCALLTYPE d3d11_device_context_OMSetRenderTargetsAndUnordere
             "uav_start_idx %u, uav_count %u, uavs %p, initial_counts %p.\n",
             iface, render_target_view_count, render_target_views, depth_stencil_view,
             uav_start_idx, uav_count, uavs, initial_counts);
+
+    if (context->device->shared_textures && render_target_view_count != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL)
+        for (i = 0; i < render_target_view_count; ++i) shared_write_view(context, (ID3D11View *)render_target_views[i]);
 
     if (render_target_view_count == D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL)
         render_target_view_count = ~0u;
@@ -1242,6 +1291,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_DrawIndexedInstancedIndirect(
 
     d3d_buffer = unsafe_impl_from_ID3D11Buffer(buffer);
 
+    shared_read(context);
     wined3d_device_context_draw_indirect(context->wined3d_context, d3d_buffer->wined3d_buffer, offset, true);
 }
 
@@ -1255,6 +1305,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_DrawInstancedIndirect(ID3D11D
 
     d3d_buffer = unsafe_impl_from_ID3D11Buffer(buffer);
 
+    shared_read(context);
     wined3d_device_context_draw_indirect(context->wined3d_context, d3d_buffer->wined3d_buffer, offset, false);
 }
 
@@ -1266,6 +1317,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_Dispatch(ID3D11DeviceContext4
     TRACE("iface %p, thread_group_count_x %u, thread_group_count_y %u, thread_group_count_z %u.\n",
             iface, thread_group_count_x, thread_group_count_y, thread_group_count_z);
 
+    shared_read(context);
     wined3d_device_context_dispatch(context->wined3d_context,
             thread_group_count_x, thread_group_count_y, thread_group_count_z);
 }
@@ -1280,6 +1332,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_DispatchIndirect(ID3D11Device
 
     buffer_impl = unsafe_impl_from_ID3D11Buffer(buffer);
 
+    shared_read(context);
     wined3d_device_context_dispatch_indirect(context->wined3d_context, buffer_impl->wined3d_buffer, offset);
 }
 
@@ -1356,6 +1409,8 @@ static void STDMETHODCALLTYPE d3d11_device_context_CopySubresourceRegion(ID3D11D
 
     wined3d_dst_resource = wined3d_resource_from_d3d11_resource(dst_resource);
     wined3d_src_resource = wined3d_resource_from_d3d11_resource(src_resource);
+    shared_read(context);
+    shared_write(context, dst_resource);
     wined3d_device_context_copy_sub_resource_region(context->wined3d_context, wined3d_dst_resource, dst_subresource_idx,
             dst_x, dst_y, dst_z, wined3d_src_resource, src_subresource_idx, src_box ? &wined3d_src_box : NULL, 0);
 }
@@ -1370,6 +1425,8 @@ static void STDMETHODCALLTYPE d3d11_device_context_CopyResource(ID3D11DeviceCont
 
     wined3d_dst_resource = wined3d_resource_from_d3d11_resource(dst_resource);
     wined3d_src_resource = wined3d_resource_from_d3d11_resource(src_resource);
+    shared_read(context);
+    shared_write(context, dst_resource);
     wined3d_device_context_copy_resource(context->wined3d_context, wined3d_dst_resource, wined3d_src_resource);
 }
 
@@ -1388,6 +1445,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_UpdateSubresource(ID3D11Devic
         wined3d_box_set(&wined3d_box, box->left, box->top, box->right, box->bottom, box->front, box->back);
 
     wined3d_resource = wined3d_resource_from_d3d11_resource(resource);
+    shared_write(context, resource);
     wined3d_device_context_update_sub_resource(context->wined3d_context, wined3d_resource,
             subresource_idx, box ? &wined3d_box : NULL, data, row_pitch, depth_pitch, 0);
 }
@@ -1437,6 +1495,8 @@ static void STDMETHODCALLTYPE d3d11_device_context_ClearRenderTargetView(ID3D11D
 
     TRACE("iface %p, render_target_view %p, color_rgba %s.\n",
             iface, render_target_view, debug_float4(color_rgba));
+
+    shared_write_view(context, (ID3D11View *)render_target_view);
 
     if (!view)
         return;
@@ -1540,6 +1600,8 @@ static void STDMETHODCALLTYPE d3d11_device_context_ResolveSubresource(ID3D11Devi
     wined3d_dst_resource = wined3d_resource_from_d3d11_resource(dst_resource);
     wined3d_src_resource = wined3d_resource_from_d3d11_resource(src_resource);
     wined3d_format = wined3dformat_from_dxgi_format(format);
+    shared_read(context);
+    shared_write(context, dst_resource);
     wined3d_device_context_resolve_sub_resource(context->wined3d_context,
             wined3d_dst_resource, dst_subresource_idx,
             wined3d_src_resource, src_subresource_idx, WINED3D_BLT_RAW, wined3d_format);
@@ -1553,6 +1615,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_ExecuteCommandList(ID3D11Devi
 
     TRACE("iface %p, command_list %p, restore_state %#x.\n", iface, command_list, restore_state);
 
+    shared_read(context);
     wined3d_device_context_execute_command_list(context->wined3d_context, list_impl->wined3d_list, !!restore_state);
 }
 
@@ -2696,6 +2759,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_Flush(ID3D11DeviceContext4 *i
 
     TRACE("iface %p.\n", iface);
 
+    shared_flush(context);
     wined3d_device_context_flush(context->wined3d_context);
 }
 
@@ -2776,6 +2840,8 @@ static void STDMETHODCALLTYPE d3d11_device_context_CopySubresourceRegion1(ID3D11
 
     wined3d_dst_resource = wined3d_resource_from_d3d11_resource(dst_resource);
     wined3d_src_resource = wined3d_resource_from_d3d11_resource(src_resource);
+    shared_read(context);
+    shared_write(context, dst_resource);
     wined3d_device_context_copy_sub_resource_region(context->wined3d_context, wined3d_dst_resource, dst_subresource_idx,
             dst_x, dst_y, dst_z, wined3d_src_resource, src_subresource_idx, src_box ? &wined3d_src_box : NULL, flags);
 }
@@ -2796,6 +2862,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_UpdateSubresource1(ID3D11Devi
                 box->front, box->back);
 
     wined3d_resource = wined3d_resource_from_d3d11_resource(resource);
+    shared_write(context, resource);
     wined3d_device_context_update_sub_resource(context->wined3d_context, wined3d_resource, subresource_idx,
             box ? &wined3d_box : NULL, data, row_pitch, depth_pitch, flags);
 }
@@ -3043,6 +3110,8 @@ static void STDMETHODCALLTYPE d3d11_device_context_ClearView(ID3D11DeviceContext
 
     TRACE("iface %p, view %p, color %s, rect %p, num_rects %u.\n", iface, view, debug_float4(color), rect, num_rects);
 
+    shared_write_view(context, view);
+
     if (!view)
         return;
 
@@ -3217,6 +3286,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_Flush1(ID3D11DeviceContext4 *
 
     /* MyOS (0093): Chrome/Dawn's D3D11 SystemEventQueue calls Flush1(ALL, hEvent) and
      * waits indefinitely on hEvent; an empty stub deadlocks the GPU process permanently. */
+    shared_flush(context);
     if (context->type == D3D11_DEVICE_CONTEXT_IMMEDIATE)
         wined3d_device_context_flush(context->wined3d_context);
     if (event)
@@ -4777,6 +4847,7 @@ static HRESULT myos_open_shared_resource(ID3D11Device5 *iface, HANDLE handle, RE
         if (SUCCEEDED(hr = ID3D11Device5_CreateTexture2D(iface, &desc, NULL, &copy)))
         {
             WineDXGILinkSharedCopy((IUnknown *)copy, (IUnknown *)src);
+            impl_from_ID3D11Device5(iface)->opened_textures = TRUE;
             hr = ID3D11Texture2D_QueryInterface(copy, iid, out);
             ID3D11Texture2D_Release(copy);
         }
@@ -5764,6 +5835,7 @@ static void STDMETHODCALLTYPE partner_SetGuardRect(void *iface, ID3D11Texture2D 
 {
     TRACE("iface %p, texture %p, rect %s.\n", iface, texture, wine_dbgstr_rect(rect));
     ID3D11Texture2D_SetPrivateData(texture, &d3d11_guard_rect, sizeof(*rect), rect);
+    WineDXGISharedGuard((IUnknown *)texture, rect, TRUE);
 }
 
 static void STDMETHODCALLTYPE partner_SetEmptyGuardRect(void *iface, ID3D11Texture2D *texture)
@@ -5772,12 +5844,14 @@ static void STDMETHODCALLTYPE partner_SetEmptyGuardRect(void *iface, ID3D11Textu
 
     TRACE("iface %p, texture %p.\n", iface, texture);
     ID3D11Texture2D_SetPrivateData(texture, &d3d11_guard_rect, sizeof(nothing), &nothing);
+    WineDXGISharedGuard((IUnknown *)texture, NULL, FALSE);
 }
 
 static void STDMETHODCALLTYPE partner_RemoveGuardRect(void *iface, ID3D11Texture2D *texture)
 {
     TRACE("iface %p, texture %p.\n", iface, texture);
     ID3D11Texture2D_SetPrivateData(texture, &d3d11_guard_rect, 0, NULL);
+    WineDXGISharedGuard((IUnknown *)texture, NULL, FALSE);
 }
 
 static const void * const partner_device_vtbl[] =

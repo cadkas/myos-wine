@@ -73,6 +73,10 @@ HRESULT d3d_device_create_dxgi_resource_shared(IUnknown *device, struct wined3d_
 #define DXGI_USAGE_MYOS_SHARED_KEYEDMUTEX 0x40000000u
 HRESULT WINAPI WineDXGIOpenSharedResource(HANDLE handle, REFIID iid, void **out);
 HRESULT WINAPI WineDXGILinkSharedCopy(IUnknown *copy, IUnknown *origin);   /* wine/patches/0029 */
+/* MyOS (wine/patches/0262): shared textures without a keyed mutex; dxgi/resource.c */
+void WINAPI WineDXGISharedGuard(IUnknown *texture, const RECT *rect, BOOL on);
+void WINAPI WineDXGISharedWrite(IUnknown *texture);
+void WINAPI WineDXGISharedRead(struct wined3d_device *device);
 
 enum D3D11_USAGE d3d11_usage_from_d3d10_usage(enum D3D10_USAGE usage);
 enum D3D10_USAGE d3d10_usage_from_d3d11_usage(enum D3D11_USAGE usage);
@@ -607,6 +611,10 @@ struct d3d_device
     struct d3d_device_context_state **context_states;
     SIZE_T context_states_size;
     SIZE_T context_state_count;
+
+    /* MyOS (0262): this device has made shared textures / has opened some of other devices */
+    BOOL shared_textures;
+    BOOL opened_textures;
 };
 
 struct d3d11_command_list

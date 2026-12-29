@@ -38,6 +38,7 @@
 #endif
 #include "wine/wined3d.h"
 #include "wine/winedxgi.h"
+#include "wine/list.h"
 
 enum dxgi_frame_latency
 {
@@ -226,6 +227,13 @@ struct dxgi_resource
     struct dxgi_resource *holder;   /* origin only: whose texture has the current content */
     LONG version;                   /* origin only: counts hand-overs of the keyed mutex */
     LONG seen;                      /* the version this resource's own texture has */
+    /* MyOS (wine/patches/0262): the same without a keyed mutex; dxgi_shared_cs protects it */
+    struct list shared_entry;       /* an opened one: in dxgi_shared_copies */
+    BOOL linked;
+    RECT dirty;                     /* an opened one: what it has to fetch */
+    unsigned int shared_layers;     /* the original one */
+    BOOL guarded;                   /* and the part that is being drawn now */
+    RECT guard;
 };
 
 /* MyOS: d3d11 passes D3D11_RESOURCE_MISC_SHARED* in these private bits of the usage argument of

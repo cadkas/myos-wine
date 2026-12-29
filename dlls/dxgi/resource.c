@@ -28,8 +28,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
  * with a second device).  wined3d devices do not share their OpenGL objects, so the opening device
  * gets a texture of its own with the same description - a copy - and the content travels when the
  * keyed mutex changes hands between resources: the acquirer's texture is filled from the texture of
- * whoever released last.  A shared texture without a keyed mutex has no such hand-over point and is
- * copied once, when it is opened. */
+ * whoever released last.  A shared texture without a keyed mutex has no such hand-over point: there the
+ * reader fetches what has changed (0262, below). */
 static const GUID myos_IID_ID3D11Texture2D = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
 
 static struct dxgi_resource *dxgi_key_resource(struct dxgi_resource *resource)
@@ -191,6 +191,193 @@ HRESULT WINAPI WineDXGIOpenSharedResource(HANDLE handle, REFIID iid, void **out)
 
 
 
+/* MyOS (0262): a shared texture without a keyed mutex, opened on another device of the program: on Windows both devices see the same memory.  Ours share
+ * no pictures, so it is noted which part of the texture somebody has touched, and a device that has opened it fetches these parts before it draws the
+ * next time.  Microsoft's composition engine (WinUI 3) keeps the texts and icons of a window in such textures; its private interface tells us which part
+ * is being drawn (SetGuardRect).  Others say with Flush that they are done, as Direct3D asks for. */
+WINE_DECLARE_DEBUG_CHANNEL(dxgi_shared);
+
+static struct list dxgi_shared_copies = LIST_INIT(dxgi_shared_copies);      /* the opened ones; dxgi_shared_cs protects them and what they have to fetch */
+static LONG dxgi_shared_links;
+
+static struct wined3d_device *dxgi_resource_wined3d_device(const struct dxgi_resource *resource)
+{
+    return CONTAINING_RECORD((IWineDXGIDevice *)resource->device, struct dxgi_device, IWineDXGIDevice_iface)->wined3d_device;
+}
+
+static void STDMETHODCALLTYPE dxgi_shared_picture_destroyed(void *parent) {}
+static const struct wined3d_parent_ops dxgi_shared_no_parent = {dxgi_shared_picture_destroyed};
+
+static struct wined3d_texture *dxgi_shared_create(struct dxgi_resource *resource, unsigned int width, unsigned int height,
+        unsigned int layers, unsigned int levels, unsigned int bind_flags, unsigned int access)
+{
+    struct wined3d_resource_desc desc;
+    struct wined3d_texture *texture;
+    HRESULT hr;
+
+    wined3d_resource_get_desc(resource->wined3d_resource, &desc);
+    desc.usage = 0;
+    desc.width = width;
+    desc.height = height;
+    desc.bind_flags = bind_flags;
+    desc.access = access;
+    wined3d_mutex_lock();
+    hr = wined3d_texture_create(dxgi_resource_wined3d_device(resource), &desc, layers, levels, 0, NULL, NULL, &dxgi_shared_no_parent, &texture);
+    wined3d_mutex_unlock();
+    if (SUCCEEDED(hr))
+        return texture;
+    WARN("No texture of %ux%u for shared content, hr %#lx.\n", width, height, hr);
+    return NULL;
+}
+
+/* carries a part (the whole texture with all its levels when rect covers it) from the original to an opened one */
+static void dxgi_shared_fetch(struct dxgi_resource *origin, struct dxgi_resource *copy, const RECT *rect)
+{
+    struct wined3d_device_context *from = wined3d_device_get_immediate_context(dxgi_resource_wined3d_device(origin));
+    struct wined3d_device_context *to = wined3d_device_get_immediate_context(dxgi_resource_wined3d_device(copy));
+    struct wined3d_texture *part = NULL, *picture;
+    struct wined3d_resource *source = origin->wined3d_resource;
+    unsigned int i, levels = 1, layers = 1, width, height;
+    struct wined3d_resource_desc desc;
+    struct wined3d_map_desc map;
+    struct wined3d_box box;
+    BOOL whole;
+    RECT r;
+
+    wined3d_resource_get_desc(origin->wined3d_resource, &desc);
+    SetRect(&r, max(rect->left, 0), max(rect->top, 0), min(rect->right, (LONG)desc.width), min(rect->bottom, (LONG)desc.height));
+    if (r.left >= r.right || r.top >= r.bottom)
+        return;
+    TRACE_(dxgi_shared)("%p -> %p: %s of %ux%u.\n", origin, copy, wine_dbgstr_rect(&r), desc.width, desc.height);
+    whole = !r.left && !r.top && r.right == desc.width && r.bottom == desc.height;
+    width = r.right - r.left;
+    height = r.bottom - r.top;
+    if (whole)
+    {
+        levels = wined3d_texture_get_level_count(wined3d_texture_from_resource(source));
+        layers = origin->shared_layers;
+    }
+    else
+    {
+        /* a small texture on the graphics side first: reading a part of a big one would fetch all of it */
+        if (!(part = dxgi_shared_create(origin, width, height, 1, 1, WINED3D_BIND_SHADER_RESOURCE, WINED3D_RESOURCE_ACCESS_GPU)))
+            return;
+        wined3d_box_set(&box, r.left, r.top, r.right, r.bottom, 0, 1);
+        wined3d_device_context_copy_sub_resource_region(from, wined3d_texture_get_resource(part), 0, 0, 0, 0, source, 0, &box, 0);
+        source = wined3d_texture_get_resource(part);
+    }
+    if ((picture = dxgi_shared_create(origin, width, height, layers, levels, 0,
+            WINED3D_RESOURCE_ACCESS_CPU | WINED3D_RESOURCE_ACCESS_MAP_R | WINED3D_RESOURCE_ACCESS_MAP_W)))
+    {
+        wined3d_device_context_copy_resource(from, wined3d_texture_get_resource(picture), source);
+        for (i = 0; i < layers * levels; ++i)
+        {
+            if (FAILED(wined3d_device_context_map(from, wined3d_texture_get_resource(picture), i, &map, NULL, WINED3D_MAP_READ)))
+                continue;
+            wined3d_device_context_update_sub_resource(to, copy->wined3d_resource, i, whole ? NULL : &box, map.data, map.row_pitch, map.slice_pitch, 0);
+            wined3d_device_context_unmap(from, wined3d_texture_get_resource(picture), i);
+        }
+        wined3d_texture_decref(picture);
+    }
+    if (part)
+        wined3d_texture_decref(part);
+}
+
+/* a part of a texture has changed (NULL: all of it): everybody who has opened it has to fetch that */
+static void dxgi_shared_touch(struct dxgi_resource *resource, const RECT *rect)
+{
+    struct dxgi_resource *copy;
+
+    if (!dxgi_shared_links)
+        return;
+    EnterCriticalSection(&dxgi_shared_cs);
+    LIST_FOR_EACH_ENTRY(copy, &dxgi_shared_copies, struct dxgi_resource, shared_entry)
+    {
+        if (copy->origin != resource)
+            continue;
+        TRACE_(dxgi_shared)("%p -> %p: %s.\n", resource, copy, wine_dbgstr_rect(rect));
+        if (rect)
+            UnionRect(&copy->dirty, &copy->dirty, rect);
+        else
+            SetRect(&copy->dirty, 0, 0, 0x7fffffff, 0x7fffffff);
+    }
+    LeaveCriticalSection(&dxgi_shared_cs);
+}
+
+/* the private interface: drawing is allowed in this part only (on), and then nowhere or everywhere (off).  Called for textures that nobody has opened, too. */
+void WINAPI WineDXGISharedGuard(IUnknown *texture, const RECT *rect, BOOL on)
+{
+    struct dxgi_resource *resource;
+    IDXGIResource1 *iface;
+
+    if (FAILED(IUnknown_QueryInterface(texture, &IID_IDXGIResource1, (void **)&iface)))
+        return;
+    resource = CONTAINING_RECORD(iface, struct dxgi_resource, IDXGIResource1_iface);
+    if (resource->guarded)
+        dxgi_shared_touch(resource, &resource->guard);      /* it is finished */
+    EnterCriticalSection(&dxgi_shared_cs);
+    if ((resource->guarded = on))
+        resource->guard = *rect;
+    LeaveCriticalSection(&dxgi_shared_cs);
+    IDXGIResource1_Release(iface);
+}
+
+/* somebody draws, copies or clears into a texture */
+void WINAPI WineDXGISharedWrite(IUnknown *texture)
+{
+    struct dxgi_resource *resource;
+    IDXGIResource1 *iface;
+
+    if (!dxgi_shared_links || !texture || FAILED(IUnknown_QueryInterface(texture, &IID_IDXGIResource1, (void **)&iface)))
+        return;
+    resource = CONTAINING_RECORD(iface, struct dxgi_resource, IDXGIResource1_iface);
+    if (resource->shared_flags & DXGI_USAGE_MYOS_SHARED)
+        dxgi_shared_touch(resource, resource->guarded ? &resource->guard : NULL);
+    IDXGIResource1_Release(iface);
+}
+
+/* a device that has opened textures of others is going to draw */
+void WINAPI WineDXGISharedRead(struct wined3d_device *device)
+{
+    struct dxgi_resource *found[64], *copy;
+    unsigned int count = 0, i;
+    RECT rect[64];
+
+    if (!dxgi_shared_links)
+        return;
+    EnterCriticalSection(&dxgi_shared_cs);
+    LIST_FOR_EACH_ENTRY(copy, &dxgi_shared_copies, struct dxgi_resource, shared_entry)
+    {
+        if (count == ARRAY_SIZE(found) || IsRectEmpty(&copy->dirty) || dxgi_resource_wined3d_device(copy) != device)
+            continue;
+        IUnknown_AddRef(copy->outer_unknown);
+        found[count] = copy;
+        rect[count++] = copy->dirty;
+        if (copy->origin->guarded)
+            copy->dirty = copy->origin->guard;      /* somebody is still at it */
+        else
+            SetRectEmpty(&copy->dirty);
+    }
+    LeaveCriticalSection(&dxgi_shared_cs);
+    /* without the lock: resources may go while wined3d is busy, and that takes both locks the other way round */
+    for (i = 0; i < count; ++i)
+    {
+        dxgi_shared_fetch(found[i]->origin, found[i], &rect[i]);
+        IUnknown_Release(found[i]->outer_unknown);
+    }
+}
+
+/* a resource goes for good */
+static void dxgi_shared_unlink(struct dxgi_resource *resource)
+{
+    if (!resource->linked)
+        return;
+    EnterCriticalSection(&dxgi_shared_cs);
+    list_remove(&resource->shared_entry);
+    --dxgi_shared_links;
+    LeaveCriticalSection(&dxgi_shared_cs);
+}
+
 /* Inner IUnknown methods */
 
 static inline struct dxgi_resource *impl_from_IUnknown(IUnknown *iface)
@@ -260,6 +447,7 @@ static ULONG STDMETHODCALLTYPE dxgi_resource_inner_Release(IUnknown *iface)
             IDXGIResource1_Release(resource->parent_resource);
         if (resource->shared_flags)
             dxgi_shared_forget(resource);
+        dxgi_shared_unlink(resource);
         if (resource->origin)
         {
             struct dxgi_resource *origin = resource->origin;
@@ -911,6 +1099,10 @@ HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
     resource->IDXGIKeyedMutex_iface.lpVtbl = &dxgi_keyed_mutex_vtbl;
     resource->shared_flags = 0;
     resource->shared_handle = NULL;
+    resource->linked = resource->guarded = FALSE;
+    resource->shared_layers = 1;
+    SetRectEmpty(&resource->dirty);
+    SetRectEmpty(&resource->guard);
     InitializeSRWLock(&resource->keyed_lock);
     InitializeConditionVariable(&resource->keyed_cv);
     resource->keyed_key = 0;
@@ -961,8 +1153,22 @@ HRESULT WINAPI WineDXGILinkSharedCopy(IUnknown *copy_iface, IUnknown *origin_ifa
     copy->seen = 0;
     if (!(origin->shared_flags & DXGI_USAGE_MYOS_SHARED_KEYEDMUTEX))
     {
-        FIXME("Shared resource %p without a keyed mutex opened on another device: copied once.\n", origin);
-        dxgi_shared_sync(origin, copy);
+        ID3D11Texture2D *texture;
+        D3D11_TEXTURE2D_DESC desc;
+
+        if (SUCCEEDED(IUnknown_QueryInterface(origin->outer_unknown, &myos_IID_ID3D11Texture2D, (void **)&texture)))
+        {
+            ID3D11Texture2D_GetDesc(texture, &desc);
+            origin->shared_layers = desc.ArraySize;
+            ID3D11Texture2D_Release(texture);
+        }
+        EnterCriticalSection(&dxgi_shared_cs);
+        SetRect(&copy->dirty, 0, 0, 0x7fffffff, 0x7fffffff);
+        copy->linked = TRUE;
+        list_add_tail(&dxgi_shared_copies, &copy->shared_entry);
+        ++dxgi_shared_links;
+        LeaveCriticalSection(&dxgi_shared_cs);
+        TRACE_(dxgi_shared)("resource %p is opened as %p.\n", origin, copy);
     }
     hr = S_OK;
 

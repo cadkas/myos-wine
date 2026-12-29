@@ -1047,6 +1047,8 @@ HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DE
         texture->desc.MipLevels = levels;
     }
 
+    if ((desc->MiscFlags & (D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE)) && !(desc->MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX))
+        device->shared_textures = TRUE;     /* MyOS (0262) */
     needs_surface = desc->MipLevels == 1 && desc->ArraySize == 1;
     hr = d3d_device_create_dxgi_resource_shared((IUnknown *)&device->ID3D10Device1_iface,
             wined3d_texture_get_resource(texture->wined3d_texture), (IUnknown *)&texture->ID3D10Texture2D_iface,

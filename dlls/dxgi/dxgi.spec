@@ -6,3 +6,6 @@
 @ stdcall DXGIGetDebugInterface1(long ptr ptr)
 @ stdcall WineDXGIOpenSharedResource(ptr ptr ptr)
 @ stdcall WineDXGILinkSharedCopy(ptr ptr)
+@ stdcall WineDXGISharedGuard(ptr ptr long)
+@ stdcall WineDXGISharedRead(ptr)
+@ stdcall WineDXGISharedWrite(ptr)
