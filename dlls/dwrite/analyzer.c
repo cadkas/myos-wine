@@ -2871,10 +2871,29 @@ static HRESULT WINAPI fontfallback1_MapCharacters(IDWriteFontFallback1 *iface, I
     DWRITE_FONT_AXIS_VALUE const *axis_values, UINT32 values_count, UINT32 *mapped_length, FLOAT *scale,
     IDWriteFontFace5 **ret_fontface)
 {
-    FIXME("%p, %p, %u, %u, %p, %s, %p, %u, %p, %p, %p.\n", iface, source, position, length, basecollection,
+    DWRITE_FONT_STRETCH stretch = DWRITE_FONT_STRETCH_NORMAL;
+    DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
+    DWRITE_FONT_STYLE style = DWRITE_FONT_STYLE_NORMAL;
+    IDWriteFontFace *fontface;
+    IDWriteFont *font;
+    HRESULT hr;
+
+    TRACE("%p, %p, %u, %u, %p, %s, %p, %u, %p, %p, %p.\n", iface, source, position, length, basecollection,
             debugstr_w(basefamily), axis_values, values_count, mapped_length, scale, ret_fontface);
 
-    return E_NOTIMPL;
+    /* MyOS (0250) */
+    *ret_fontface = NULL;
+    font_props_from_axis_values(axis_values, values_count, &weight, &stretch, &style);
+    if (FAILED(hr = IDWriteFontFallback_MapCharacters((IDWriteFontFallback *)iface, source, position, length, basecollection, basefamily,
+            weight, style, stretch, mapped_length, &font, scale)) || !font)
+        return hr;
+    if (SUCCEEDED(hr = IDWriteFont_CreateFontFace(font, &fontface)))
+    {
+        hr = IDWriteFontFace_QueryInterface(fontface, &IID_IDWriteFontFace5, (void **)ret_fontface);
+        IDWriteFontFace_Release(fontface);
+    }
+    IDWriteFont_Release(font);
+    return hr;
 }
 
 static const IDWriteFontFallback1Vtbl fontfallbackvtbl =

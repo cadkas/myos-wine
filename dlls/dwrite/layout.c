@@ -46,7 +46,8 @@ enum layout_range_attr_kind {
     LAYOUT_RANGE_ATTR_LOCALE,
     LAYOUT_RANGE_ATTR_FONTFAMILY,
     LAYOUT_RANGE_ATTR_SPACING,
-    LAYOUT_RANGE_ATTR_TYPOGRAPHY
+    LAYOUT_RANGE_ATTR_TYPOGRAPHY,
+    LAYOUT_RANGE_ATTR_AXES
 };
 
 struct layout_range_attr_value {
@@ -70,6 +71,10 @@ struct layout_range_attr_value {
             FLOAT min_advance;
         } spacing;
         IDWriteTypography *typography;
+        struct {
+            const DWRITE_FONT_AXIS_VALUE *values;
+            UINT32 count;
+        } axes;
     } u;
 };
 
@@ -99,6 +104,8 @@ struct layout_range {
     IDWriteFontCollection *collection;
     WCHAR locale[LOCALE_NAME_MAX_LENGTH];
     WCHAR *fontfamily;
+    DWRITE_FONT_AXIS_VALUE *axis_values;    /* MyOS (0250): beside weight, style and stretch, and before them */
+    UINT32 axis_values_count;
 };
 
 struct layout_range_bool {
@@ -826,9 +833,21 @@ static HRESULT layout_itemize(struct dwrite_textlayout *layout)
     return hr;
 }
 
+static void layout_range_get_font_props(const struct layout_range *range, DWRITE_FONT_WEIGHT *weight,
+        DWRITE_FONT_STYLE *style, DWRITE_FONT_STRETCH *stretch)
+{
+    *weight = range->weight;
+    *style = range->style;
+    *stretch = range->stretch;
+    font_props_from_axis_values(range->axis_values, range->axis_values_count, weight, stretch, style);
+}
+
 static HRESULT layout_map_run_characters(struct dwrite_textlayout *layout, struct layout_run *r,
         IDWriteFontFallback *fallback, struct layout_run **remaining)
 {
+    DWRITE_FONT_STRETCH stretch;
+    DWRITE_FONT_WEIGHT weight;
+    DWRITE_FONT_STYLE style;
     struct regular_layout_run *run = &r->u.regular;
     IDWriteFontCollection *collection;
     struct layout_range *range;
@@ -839,6 +858,7 @@ static HRESULT layout_map_run_characters(struct dwrite_textlayout *layout, struc
 
     range = get_layout_range_by_pos(layout, run->descr.textPosition);
     collection = range->collection ? range->collection : layout->system_collection;
+    layout_range_get_font_props(range, &weight, &style, &stretch);
 
     length = run->descr.stringLength;
 
@@ -852,7 +872,7 @@ static HRESULT layout_map_run_characters(struct dwrite_textlayout *layout, struc
 
         layout_initialize_text_source(layout, run->descr.textPosition, run->descr.stringLength);
         hr = IDWriteFontFallback_MapCharacters(fallback, (IDWriteTextAnalysisSource *)&layout->IDWriteTextAnalysisSource1_iface,
-                0, run->descr.stringLength, collection, range->fontfamily, range->weight, range->style, range->stretch,
+                0, run->descr.stringLength, collection, range->fontfamily, weight, style, stretch,
                 &mapped_length, &font, &scale);
         if (FAILED(hr))
         {
@@ -907,14 +927,18 @@ static HRESULT layout_map_run_characters(struct dwrite_textlayout *layout, struc
 static HRESULT layout_run_get_last_resort_font(const struct dwrite_textlayout *layout, const struct layout_range *range,
         IDWriteFontFace **fontface, float *size)
 {
+    DWRITE_FONT_STRETCH stretch;
+    DWRITE_FONT_WEIGHT weight;
+    DWRITE_FONT_STYLE style;
     IDWriteFont *font;
     HRESULT hr;
 
-    if (FAILED(create_matching_font(range->collection, range->fontfamily, range->weight, range->style,
-            range->stretch, &IID_IDWriteFont3, (void **)&font)))
+    layout_range_get_font_props(range, &weight, &style, &stretch);
+    if (FAILED(create_matching_font(range->collection, range->fontfamily, weight, style,
+            stretch, &IID_IDWriteFont3, (void **)&font)))
     {
-        if (FAILED(hr = create_matching_font(layout->system_collection, L"Tahoma", range->weight, range->style,
-                range->stretch, &IID_IDWriteFont3, (void **)&font)))
+        if (FAILED(hr = create_matching_font(layout->system_collection, L"Tahoma", weight, style,
+                stretch, &IID_IDWriteFont3, (void **)&font)))
         {
             WARN("Failed to create last resort font, hr %#lx.\n", hr);
             return hr;
@@ -2647,6 +2671,26 @@ static HRESULT layout_compute_effective_runs(struct dwrite_textlayout *layout)
     return hr;
 }
 
+static BOOL is_same_axes(const struct layout_range *range, const DWRITE_FONT_AXIS_VALUE *values, UINT32 count)
+{
+    return range->axis_values_count == count && (!count || !memcmp(range->axis_values, values, count * sizeof(*values)));
+}
+
+static BOOL layout_range_set_axes(struct layout_range *range, const DWRITE_FONT_AXIS_VALUE *values, UINT32 count)
+{
+    DWRITE_FONT_AXIS_VALUE *copy = NULL;
+
+    if (count)
+    {
+        if (!(copy = malloc(count * sizeof(*copy))))
+            return FALSE;
+        memcpy(copy, values, count * sizeof(*copy));
+    }
+    range->axis_values = copy;
+    range->axis_values_count = count;
+    return TRUE;
+}
+
 static BOOL is_same_layout_attrvalue(struct layout_range_header const *h, enum layout_range_attr_kind attr,
         struct layout_range_attr_value *value)
 {
@@ -2686,6 +2730,8 @@ static BOOL is_same_layout_attrvalue(struct layout_range_header const *h, enum l
                range_spacing->min_advance == value->u.spacing.min_advance;
     case LAYOUT_RANGE_ATTR_TYPOGRAPHY:
         return range_iface->iface == (IUnknown*)value->u.typography;
+    case LAYOUT_RANGE_ATTR_AXES:
+        return is_same_axes(range, value->u.axes.values, value->u.axes.count);
     default:
         ;
     }
@@ -2708,6 +2754,7 @@ static inline BOOL is_same_layout_attributes(struct layout_range_header const *h
                left->object == right->object &&
                left->pair_kerning == right->pair_kerning &&
                left->collection == right->collection &&
+               is_same_axes(left, right->axis_values, right->axis_values_count) &&
               !wcsicmp(left->locale, right->locale) &&
               !wcscmp(left->fontfamily, right->fontfamily);
     }
@@ -2765,8 +2812,9 @@ static struct layout_range_header *alloc_layout_range(struct dwrite_textlayout *
         range->fontsize = layout->format.fontsize;
 
         range->fontfamily = wcsdup(layout->format.family_name);
-        if (!range->fontfamily)
+        if (!range->fontfamily || !layout_range_set_axes(range, layout->format.axis_values, layout->format.axis_values_count))
         {
+            free(range->fontfamily);
             free(range);
             return NULL;
         }
@@ -2836,8 +2884,9 @@ static struct layout_range_header *alloc_layout_range_from(struct layout_range_h
 
         *range = *from;
         range->fontfamily = wcsdup(from->fontfamily);
-        if (!range->fontfamily)
+        if (!range->fontfamily || !layout_range_set_axes(range, from->axis_values, from->axis_values_count))
         {
+            free(range->fontfamily);
             free(range);
             return NULL;
         }
@@ -2906,6 +2955,7 @@ static void free_layout_range(struct layout_range_header *h)
         if (range->collection)
             IDWriteFontCollection_Release(range->collection);
         free(range->fontfamily);
+        free(range->axis_values);
         break;
     }
     case LAYOUT_RANGE_EFFECT:
@@ -3064,6 +3114,15 @@ static BOOL set_layout_range_attrval(struct layout_range_header *h, enum layout_
     case LAYOUT_RANGE_ATTR_TYPOGRAPHY:
         changed = set_layout_range_iface_attr(&dest_iface->iface, (IUnknown*)value->u.typography);
         break;
+    case LAYOUT_RANGE_ATTR_AXES:
+        if ((changed = !is_same_axes(dest, value->u.axes.values, value->u.axes.count)))
+        {
+            DWRITE_FONT_AXIS_VALUE *old = dest->axis_values;
+
+            if ((changed = layout_range_set_axes(dest, value->u.axes.values, value->u.axes.count)))
+                free(old);
+        }
+        break;
     default:
         ;
     }
@@ -3110,6 +3169,7 @@ static HRESULT set_layout_range_attr(struct dwrite_textlayout *layout, enum layo
     case LAYOUT_RANGE_ATTR_FONTCOLL:
     case LAYOUT_RANGE_ATTR_LOCALE:
     case LAYOUT_RANGE_ATTR_FONTFAMILY:
+    case LAYOUT_RANGE_ATTR_AXES:
         ranges = &layout->ranges;
         break;
     case LAYOUT_RANGE_ATTR_UNDERLINE:
@@ -4747,24 +4807,43 @@ static HRESULT WINAPI dwritetextlayout3_GetLineMetrics(IDWriteTextLayout4 *iface
 static HRESULT WINAPI dwritetextlayout4_SetFontAxisValues(IDWriteTextLayout4 *iface,
         DWRITE_FONT_AXIS_VALUE const *axis_values, UINT32 num_values, DWRITE_TEXT_RANGE range)
 {
-    FIXME("%p, %p, %u, %s.\n", iface, axis_values, num_values, debugstr_range(&range));
+    struct dwrite_textlayout *layout = impl_from_IDWriteTextLayout4(iface);
+    struct layout_range_attr_value value;
 
-    return E_NOTIMPL;
+    TRACE("%p, %p, %u, %s.\n", iface, axis_values, num_values, debugstr_range(&range));
+
+    if (num_values && !axis_values)
+        return E_INVALIDARG;
+
+    value.range = range;
+    value.u.axes.values = axis_values;
+    value.u.axes.count = num_values;
+    return set_layout_range_attr(layout, LAYOUT_RANGE_ATTR_AXES, &value);
 }
 
 static UINT32 WINAPI dwritetextlayout4_GetFontAxisValueCount(IDWriteTextLayout4 *iface, UINT32 pos)
 {
-    FIXME("%p, %u.\n", iface, pos);
+    struct layout_range *range = get_layout_range_by_pos(impl_from_IDWriteTextLayout4(iface), pos);
 
-    return 0;
+    TRACE("%p, %u.\n", iface, pos);
+
+    return range ? range->axis_values_count : 0;
 }
 
 static HRESULT WINAPI dwritetextlayout4_GetFontAxisValues(IDWriteTextLayout4 *iface, UINT32 pos,
-        DWRITE_FONT_AXIS_VALUE *values, UINT32 num_values, DWRITE_TEXT_RANGE *range)
+        DWRITE_FONT_AXIS_VALUE *values, UINT32 num_values, DWRITE_TEXT_RANGE *r)
 {
-    FIXME("%p, %u, %p, %u, %p.\n", iface, pos, values, num_values, range);
+    struct layout_range *range = get_layout_range_by_pos(impl_from_IDWriteTextLayout4(iface), pos);
 
-    return E_NOTIMPL;
+    TRACE("%p, %u, %p, %u, %p.\n", iface, pos, values, num_values, r);
+
+    if (!range)
+        return E_INVALIDARG;
+    if (num_values < range->axis_values_count)
+        return E_NOT_SUFFICIENT_BUFFER;
+    if (range->axis_values_count)
+        memcpy(values, range->axis_values, range->axis_values_count * sizeof(*values));
+    return return_range(&range->h, r);
 }
 
 static DWRITE_AUTOMATIC_FONT_AXES WINAPI dwritetextlayout4_GetAutomaticFontAxes(IDWriteTextLayout4 *iface)
@@ -5745,7 +5824,12 @@ static HRESULT layout_format_from_textformat(struct dwrite_textlayout *layout, I
     hr = IDWriteTextFormat_QueryInterface(format, &IID_IDWriteTextFormat3, (void **)&format3);
     if (hr == S_OK)
     {
+        UINT32 count = IDWriteTextFormat3_GetFontAxisValueCount(format3);
+
         layout->format.automatic_axes = IDWriteTextFormat3_GetAutomaticFontAxes(format3);
+        if (count && (layout->format.axis_values = calloc(count, sizeof(*layout->format.axis_values)))
+                && SUCCEEDED(IDWriteTextFormat3_GetFontAxisValues(format3, layout->format.axis_values, count)))
+            layout->format.axis_values_count = count;
         IDWriteTextFormat3_Release(format3);
     }
 

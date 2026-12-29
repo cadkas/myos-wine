@@ -441,6 +441,41 @@ struct dwrite_textformat
 };
 
 struct dwrite_textformat *unsafe_impl_from_IDWriteTextFormat(IDWriteTextFormat *iface);
+
+/* MyOS (0250): weight, stretch and style of what axis values ask for; what they do not name stays as it was */
+static inline void font_props_from_axis_values(const DWRITE_FONT_AXIS_VALUE *values, UINT32 count, DWRITE_FONT_WEIGHT *weight,
+        DWRITE_FONT_STRETCH *stretch, DWRITE_FONT_STYLE *style)
+{
+    static const float widths[] = { 50.0f, 62.5f, 75.0f, 87.5f, 100.0f, 112.5f, 125.0f, 150.0f, 200.0f };
+    float italic = *style == DWRITE_FONT_STYLE_ITALIC ? 1.0f : 0.0f, slant = *style == DWRITE_FONT_STYLE_OBLIQUE ? -20.0f : 0.0f;
+    UINT32 i, j, best;
+
+    for (i = 0; i < count; ++i)
+    {
+        float value = values[i].value;
+
+        switch (values[i].axisTag)
+        {
+            case DWRITE_FONT_AXIS_TAG_WEIGHT:
+                *weight = value < 1.0f ? 1 : value > 999.0f ? 999 : (DWRITE_FONT_WEIGHT)(value + 0.5f);
+                break;
+            case DWRITE_FONT_AXIS_TAG_WIDTH:
+                for (best = 0, j = 1; j < ARRAY_SIZE(widths); ++j)
+                    if ((widths[j] - value) * (widths[j] - value) < (widths[best] - value) * (widths[best] - value)) best = j;
+                *stretch = DWRITE_FONT_STRETCH_ULTRA_CONDENSED + best;
+                break;
+            case DWRITE_FONT_AXIS_TAG_ITALIC:
+                italic = value;
+                break;
+            case DWRITE_FONT_AXIS_TAG_SLANT:
+                slant = value;
+                break;
+            default:
+                ;
+        }
+    }
+    *style = italic >= 0.5f ? DWRITE_FONT_STYLE_ITALIC : slant < 0.0f ? DWRITE_FONT_STYLE_OBLIQUE : DWRITE_FONT_STYLE_NORMAL;
+}
 void release_format_data(struct dwrite_textformat_data *data);
 
 HRESULT format_set_vertical_orientation(struct dwrite_textformat_data *format,
