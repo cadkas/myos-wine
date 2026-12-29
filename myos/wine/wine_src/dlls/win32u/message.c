@@ -2760,6 +2760,7 @@ static BOOL process_keyboard_message( MSG *msg, UINT hw_id, HWND hwnd_filter,
     if (remove && (msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN))
     {
         static int key_log;
+        WriteNoFence( &myos_last_input_by_key, 1 );                     /* focus frames, underlined letters: uistate.h */
         if (key_log < 6)
         {
             extern int myos_print( const char *s );
@@ -2905,6 +2906,8 @@ static WORD pointer_buttons_from_mouse_buttons( WORD mouse_flags )
     return pointer_flags;
 }
 
+#include "../../../win32u_myos/inputsink.h"
+
 /***********************************************************************
  *          process_mouse_message
  *
@@ -2926,11 +2929,14 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
     WPARAM wparam;
     LPARAM setcursor_lparam;
     BOOL setcursor_drop;
+    HWND sink = 0, sink_target = 0;
 
     /* find the window to dispatch this mouse message to */
 
     info.cbSize = sizeof(info);
     NtUserGetGUIThreadInfo( GetCurrentThreadId(), &info );
+    if (remove && (msg->message == WM_LBUTTONDOWN || msg->message == WM_RBUTTONDOWN || msg->message == WM_MBUTTONDOWN))
+        WriteNoFence( &myos_last_input_by_key, 0 );                     /* uistate.h */
     if (msg->message == WM_LBUTTONDOWN)
     {
         static int down_log;
@@ -3076,7 +3082,19 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
             break;
         }
 
-        if (message) send_message( msg->hwnd, message, MAKELONG( 1, flags ), MAKELONG( msg->pt.x, msg->pt.y ) );
+        if (message)
+        {
+            struct pointer_state *pointer = pointer_state_of( TRUE ), state;
+            WORD all_flags;
+
+            if (pointer && pointer_from_mouse( msg, msg->hwnd, &state, &all_flags ))    /* MyOS: for GetPointerInfo */
+            {
+                state.captured = pointer->captured;
+                state.inside = pointer->inside;
+                *pointer = state;
+            }
+            send_message( msg->hwnd, message, MAKELONG( 1, flags ), MAKELONG( msg->pt.x, msg->pt.y ) );
+        }
     }
 
     /* FIXME: is this really the right place for this hook? */
@@ -3244,7 +3262,10 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
 
     if (remove) accept_hardware_message( hw_id );
 
-    if (!remove || info.hwndCapture)
+    /* MyOS: what the mouse does here may be for another window (inputsink.h) */
+    if (remove && hittest == HTCLIENT) sink = input_sink_of( msg->hwnd, &sink_target );
+
+    if (!remove || (info.hwndCapture && !sink))
     {
         msg->message = message;
         return TRUE;
@@ -3252,10 +3273,11 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
 
     eat_msg = FALSE;
 
-    if (msg->message == WM_LBUTTONDOWN ||
-        msg->message == WM_RBUTTONDOWN ||
-        msg->message == WM_MBUTTONDOWN ||
-        msg->message == WM_XBUTTONDOWN)
+    if (!info.hwndCapture &&
+        (msg->message == WM_LBUTTONDOWN ||
+         msg->message == WM_RBUTTONDOWN ||
+         msg->message == WM_MBUTTONDOWN ||
+         msg->message == WM_XBUTTONDOWN))
     {
         /* Send the WM_PARENTNOTIFY,
          * note that even for double/nonclient clicks
@@ -3311,6 +3333,12 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
                 return FALSE;
             }
         }
+    }
+
+    if (sink)
+    {
+        if (!eat_msg) mouse_to_sink( msg, sink_target, sink, info.hwndCapture );
+        return FALSE;
     }
 
     /* send the WM_SETCURSOR message */
@@ -3733,6 +3761,8 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
             }
             continue;
         case MSG_POSTED:
+            if (info.msg.message == WM_WINE_MYOS_POINTER) take_pointer_note( &info.msg, !!(flags & PM_REMOVE) );
+            else if (info.msg.message == WM_MOUSELEAVE && sinks_in_use && (flags & PM_REMOVE)) pointer_leaves( info.msg.hwnd );
             if (info.msg.message & 0x80000000)  /* internal message */
             {
                 if (flags & PM_REMOVE)

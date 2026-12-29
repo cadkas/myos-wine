@@ -222,6 +222,7 @@ enum parameter_key
     KEYBOARDPREF_KEY,
     SCREENREADER_KEY,
     AUDIODESC_KEY,
+    ACCESS_KEY,
     NB_PARAM_KEYS
 };
 
@@ -238,6 +239,7 @@ static const char *parameter_key_names[NB_PARAM_KEYS] =
     "Control Panel\\Accessibility\\Keyboard Preference",
     "Control Panel\\Accessibility\\Blind Access",
     "Control Panel\\Accessibility\\AudioDescription",
+    "Control Panel\\Accessibility",
 };
 
 /* System parameters storage */
@@ -5965,6 +5967,17 @@ static UINT_ENTRY( MOUSESPEED, 10, MOUSE_KEY, "MouseSensitivity" );
 static UINT_ENTRY( MOUSETRAILS, 0, MOUSE_KEY, "MouseTrails" );
 static UINT_ENTRY( SCREENSAVETIMEOUT, 300, DESKTOP_KEY, "ScreenSaveTimeOut" );
 static UINT_ENTRY( WHEELSCROLLCHARS, 3, DESKTOP_KEY, "WheelScrollChars" );
+/* MyOS: Wine does not know these two; WinUI 3 asks through UISettings, browsers directly.  Defaults of Windows 11 (probe uiset) */
+#ifndef SPI_GETMESSAGEDURATION
+#define SPI_GETMESSAGEDURATION 0x2016
+#define SPI_SETMESSAGEDURATION 0x2017
+#endif
+#ifndef SPI_GETCARETBROWSING
+#define SPI_GETCARETBROWSING 0x104c
+#define SPI_SETCARETBROWSING 0x104d
+#endif
+static UINT_ENTRY( MESSAGEDURATION, 5, ACCESS_KEY, "MessageDuration" );
+static BOOL_ENTRY( CARETBROWSING, FALSE, ACCESS_KEY, "CaretBrowsing" );
 static UINT_ENTRY( WHEELSCROLLLINES, 3, DESKTOP_KEY, "WheelScrollLines" );
 static UINT_ENTRY_MIRROR( DOUBLECLKHEIGHT, 4, MOUSE_KEY, "DoubleClickHeight", DESKTOP_KEY );
 static UINT_ENTRY_MIRROR( DOUBLECLKWIDTH, 4, MOUSE_KEY, "DoubleClickWidth", DESKTOP_KEY );
@@ -6158,6 +6171,8 @@ static union sysparam_all_entry * const default_entries[] =
     (union sysparam_all_entry *)&entry_SNAPTODEFBUTTON,
     (union sysparam_all_entry *)&entry_USERPREFERENCESMASK,
     (union sysparam_all_entry *)&entry_WHEELSCROLLCHARS,
+    (union sysparam_all_entry *)&entry_MESSAGEDURATION,
+    (union sysparam_all_entry *)&entry_CARETBROWSING,
     (union sysparam_all_entry *)&entry_WHEELSCROLLLINES,
     (union sysparam_all_entry *)&entry_AUDIODESC_LOCALE,
     (union sysparam_all_entry *)&entry_AUDIODESC_ON,
@@ -6469,6 +6484,7 @@ static BOOL system_parameter_query(UINT action, const void *ptr)
         SPI_GETDEFAULTINPUTLANG, SPI_GETWINDOWSEXTENSION, SPI_GETMOUSETRAILS, SPI_GETSNAPTODEFBUTTON,
         SPI_GETMOUSEHOVERWIDTH, SPI_GETMOUSEHOVERHEIGHT, SPI_GETMOUSEHOVERTIME, SPI_GETWHEELSCROLLLINES,
         SPI_GETMENUSHOWDELAY, SPI_GETWHEELSCROLLCHARS, SPI_GETSHOWIMEUI, SPI_GETMOUSESPEED,
+        SPI_GETMESSAGEDURATION, SPI_GETCARETBROWSING,
         SPI_GETSCREENSAVERRUNNING, SPI_GETDESKWALLPAPER, SPI_GETACTIVEWINDOWTRACKING,
         SPI_GETMENUANIMATION, SPI_GETCOMBOBOXANIMATION, SPI_GETLISTBOXSMOOTHSCROLLING,
         SPI_GETGRADIENTCAPTIONS, SPI_GETKEYBOARDCUES, SPI_GETACTIVEWNDTRKZORDER, SPI_GETHOTTRACKING,
@@ -7063,6 +7079,18 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         break;
     case SPI_GETWHEELSCROLLLINES:
         ret = get_entry( &entry_WHEELSCROLLLINES, val, ptr );
+        break;
+    case SPI_GETMESSAGEDURATION:
+        ret = get_entry( &entry_MESSAGEDURATION, val, ptr );
+        break;
+    case SPI_SETMESSAGEDURATION:
+        ret = set_entry( &entry_MESSAGEDURATION, PtrToUlong(ptr), ptr, winini );
+        break;
+    case SPI_GETCARETBROWSING:
+        ret = get_entry( &entry_CARETBROWSING, val, ptr );
+        break;
+    case SPI_SETCARETBROWSING:
+        ret = set_entry( &entry_CARETBROWSING, PtrToUlong(ptr), ptr, winini );
         break;
     case SPI_SETWHEELSCROLLLINES:
         ret = set_entry( &entry_WHEELSCROLLLINES, val, ptr, winini );
@@ -7910,6 +7938,7 @@ static void thread_detach(void)
     thread_info->rawinput = NULL;
 
     core_port_thread_gone();
+    pointer_thread_gone();
     cleanup_imm_thread();
     if (thread_info->server_queue)
     {

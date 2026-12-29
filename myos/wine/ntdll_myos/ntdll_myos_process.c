@@ -64,6 +64,8 @@ extern void ntdll_cleanup_tracked_handles_keep(void);
 /* NtTerminateProcess(NULL) ended every other thread (the leader's call; a worker's too since the kernel
  * parks the leader, 2026-11-25): the final NtTerminateProcess(self) may tear the handle tables down */
 static volatile int ntdll_exit_others_gone;
+/* The process is ending and the calling thread is the only one left: helper threads that finish somebody's I/O are gone, too */
+int ntdll_is_last_thread(void) { return ntdll_exit_others_gone; }
 extern void ntdll_myos_register_thread_info(int tid, int owner_pid, void *start_address,
                                             uintptr_t teb_address, int hide_from_debugger);
 extern uint32_t ntdll_snapshot_file_handles(uint32_t *out, uint32_t capacity);
@@ -1774,7 +1776,12 @@ NTSTATUS __stdcall NtTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus)
          * 10 s).  Called by a worker thread the kernel parks the leader (its slot is the process) and
          * ends the other workers (2026-11-25); an older kernel (and ARM, for now) refuses, and the exit
          * below runs at once with the other threads alive. */
-        if (myos_terminate_other_threads(30000) >= 0) { ntdll_exit_others_gone = 1; return STATUS_SUCCESS; }
+        if (myos_terminate_other_threads(30000) >= 0) {
+            extern void ntdll_npipe_others_gone(void);
+            ntdll_exit_others_gone = 1;
+            ntdll_npipe_others_gone();
+            return STATUS_SUCCESS;
+        }
     }
     if (!ntdll_myos_resolve_process_handle(ProcessHandle, &pid))
         return STATUS_INVALID_HANDLE;
@@ -1947,6 +1954,49 @@ NTSTATUS __stdcall NtQueryInformationProcess(
             path = kpath;
         }
         return fill_process_path_info(ProcessInformation, ProcessInformationLength, ReturnLength, path);
+    }
+
+    case 60: {  /* ProcessCommandLineInformation */
+        /* { UNICODE_STRING, the text, 0 }: the command line as the process got it, out of its own PEB (measured: probe cmdline2).  Task managers and
+         * installers ask for it with a handle that may only query. */
+        struct { USHORT len, max; ULONG pad; uint64_t text; } cl;
+        const int self = pid == ntdll_myos_current_process_id();
+        const uint64_t peb = self ? (uint64_t)(uintptr_t)((MYOS_TEB_MIN *)NtCurrentTeb())->Peb : (uint64_t)PROCESS_CREATE_REMOTE_PEB_ADDRESS;
+        uint64_t params = 0;
+        UNICODE_STRING *info = (UNICODE_STRING *)ProcessInformation;
+        WCHAR *text = (WCHAR *)(info + 1);
+        char kpath[260] = "";
+        ULONG need, n = 0;
+
+        memset(&cl, 0, sizeof(cl));
+        if (self) {
+            params = *(uint64_t *)(uintptr_t)(peb + 0x20);
+            if (params) memcpy(&cl, (void *)(uintptr_t)(params + 0x70), sizeof(cl));
+        } else {
+            if (!myos_task_alive((uint32_t)pid)) return (NTSTATUS)0xC000010AL;          /* STATUS_PROCESS_IS_TERMINATING */
+            if (myos_dbg_read_mem(pid, peb + 0x20, &params, 8) != 8 || !params ||
+                myos_dbg_read_mem(pid, params + 0x70, &cl, sizeof(cl)) != (int)sizeof(cl)) memset(&cl, 0, sizeof(cl));
+        }
+        if (!cl.text) {                                 /* a program of MyOS itself has no PEB: its file */
+            if (myos_task_exe_path((uint32_t)pid, kpath, sizeof(kpath)) != 0) kpath[0] = 0;
+            for (n = 0; kpath[n]; n++) if (kpath[n] == '/') kpath[n] = 92;
+            cl.len = (USHORT)(n * sizeof(WCHAR));
+        }
+        need = (ULONG)sizeof(*info) + cl.len + (ULONG)sizeof(WCHAR);
+        if (ReturnLength) *ReturnLength = need;
+        if (ProcessInformationLength < need) return STATUS_INFO_LENGTH_MISMATCH;
+        if (!cl.text) for (n = 0; n < cl.len / sizeof(WCHAR); n++) text[n] = (unsigned char)kpath[n];
+        else if (self) memcpy(text, (void *)(uintptr_t)cl.text, cl.len);
+        else for (n = 0; n < cl.len; ) {
+            int chunk = cl.len - n > 4096 ? 4096 : (int)(cl.len - n), got = myos_dbg_read_mem(pid, cl.text + n, (char *)text + n, chunk);
+            if (got <= 0) return (NTSTATUS)0x8000000DL;     /* STATUS_PARTIAL_COPY */
+            n += (ULONG)got;
+        }
+        text[cl.len / sizeof(WCHAR)] = 0;
+        info->Length = cl.len;
+        info->MaximumLength = (USHORT)(cl.len + sizeof(WCHAR));
+        info->Buffer = text;
+        return STATUS_SUCCESS;
     }
 
     case ProcessImageInformation: {

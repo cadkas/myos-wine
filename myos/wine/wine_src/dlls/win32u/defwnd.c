@@ -951,10 +951,25 @@ static BOOL wait_for_drag( HWND hwnd, POINT pt )
  *
  * Perform SC_MOVE and SC_SIZE commands.
  */
+/* A maximized window that is pulled by its title bar becomes an ordinary one under the pointer: the same part of the title bar stays there.  One that lies on
+ * a half of the screen gets its old size back */
+static void restore_under_pointer( HWND hwnd, POINT at )
+{
+    extern BOOL myos_window_restore_to( HWND hwnd, const RECT *rect );
+    WINDOWPLACEMENT place = { .length = sizeof(place) };
+    RECT now, rect;
+
+    if (!NtUserGetWindowPlacement( hwnd, &place ) || !get_window_rect( hwnd, &now, get_thread_dpi() ) || now.right <= now.left) return;
+    rect = place.rcNormalPosition;
+    OffsetRect( &rect, at.x - (int)((long long)(at.x - now.left) * (rect.right - rect.left) / (now.right - now.left)) - rect.left, now.top - rect.top );
+    myos_window_restore_to( hwnd, &rect );
+}
+
 static void sys_command_size_move( HWND hwnd, WPARAM wparam )
 {
+    extern BOOL myos_driver_on_part( HWND hwnd, RECT *before );
     DWORD msg_pos = NtUserGetThreadInfo()->message_pos;
-    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE;
+    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, zoomed = is_zoomed( hwnd );
     RECT sizing_rect, mouse_rect, orig_rect;
     UINT hittest = wparam & 0x0f;
     UINT syscommand = wparam & 0xfff0;
@@ -967,7 +982,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
     MSG msg;
 
     DbgPrint("[SYSCMD] sm-start hwnd=%p wparam=0x%lx\n", hwnd, (long)wparam);
-    if (is_zoomed( hwnd ) || !is_window_visible( hwnd ))
+    if ((zoomed && (syscommand != SC_MOVE || hittest != HTCAPTION)) || !is_window_visible( hwnd ))
     {
         DbgPrint("[SYSCMD] sm-early-return hwnd=%p zoomed=%d visible=%d\n",
                  hwnd, is_zoomed( hwnd ), is_window_visible( hwnd ));
@@ -994,6 +1009,12 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
     pt.x = (short)LOWORD(msg_pos);
     pt.y = (short)HIWORD(msg_pos);
     capture_point = pt;
+    if (zoomed || (syscommand == SC_MOVE && hittest == HTCAPTION && myos_driver_on_part( hwnd, NULL )))
+    {
+        restore_under_pointer( hwnd, pt );
+        if (is_zoomed( hwnd )) return;
+        style = get_window_long( hwnd, GWL_STYLE );
+    }
     NtUserClipCursor( NULL );
     DbgPrint("[SYSCMD] sm-pos hwnd=%p msgpos=(%d,%d)\n", hwnd, pt.x, pt.y);
 
@@ -3147,6 +3168,8 @@ static LRESULT handle_nc_mouse_leave( HWND hwnd )
 }
 
 
+#include "../../../win32u_myos/uistate.h"
+
 LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL ansi )
 {
     LRESULT result = 0;
@@ -3198,6 +3221,7 @@ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, 
         return handle_nc_paint( hwnd, (HRGN)wparam );
 
     case WM_NCACTIVATE:
+        if (!wparam) show_menu_letters( hwnd, FALSE );                  /* MyOS: uistate.h */
         return handle_nc_activate( hwnd, wparam, lparam );
 
     case WM_NCLBUTTONDOWN:
@@ -3548,6 +3572,8 @@ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, 
                 menu_sys_key = 1;
             else
                 menu_sys_key = 0;
+            /* MyOS: the letters of the menu bar appear (uistate.h) */
+            if (wparam == VK_MENU || wparam == VK_LMENU || wparam == VK_RMENU) show_menu_letters( NtUserGetAncestor( hwnd, GA_ROOT ), TRUE );
 
             f10_key = 0;
 
@@ -3573,8 +3599,12 @@ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, 
         /* Press and release F10 or ALT */
         if (((wparam == VK_MENU || wparam == VK_LMENU || wparam == VK_RMENU) && menu_sys_key) ||
             (wparam == VK_F10 && f10_key))
+        {
+            show_menu_letters( NtUserGetAncestor( hwnd, GA_ROOT ), TRUE );              /* MyOS: uistate.h */
             send_message( NtUserGetAncestor( hwnd, GA_ROOT ), WM_SYSCOMMAND, SC_KEYMENU, 0 );
+        }
         menu_sys_key = f10_key = 0;
+        if (wparam == VK_MENU || wparam == VK_LMENU || wparam == VK_RMENU || wparam == VK_F10) show_menu_letters( NtUserGetAncestor( hwnd, GA_ROOT ), FALSE );
         break;
 
     case WM_SYSCHAR:
@@ -3725,6 +3755,12 @@ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, 
     case WM_NOTIFYFORMAT:
         result = is_window_unicode(hwnd) ? NFR_UNICODE : NFR_ANSI;
         break;
+
+    /* MyOS: focus frames and underlined letters */
+    case WM_CHANGEUISTATE:
+    case WM_UPDATEUISTATE:
+    case WM_QUERYUISTATE:
+        return handle_ui_state( hwnd, msg, wparam, lparam );
 
     case WM_QUERYOPEN:
     case WM_QUERYENDSESSION:

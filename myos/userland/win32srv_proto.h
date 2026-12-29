@@ -358,6 +358,7 @@ enum {
 #define WSR_WINDOW_META_PARENT        0x00000001u
 #define WSR_WINDOW_META_OWNER         0x00000002u
 #define WSR_WINDOW_META_OWNER_TID     0x00000004u
+#define WSR_WINDOW_META_LEAVES        0x00000008u   /* it handles WM_NCDESTROY: parent and brothers find it no more, it still knows its parent */
 #define WSR_WINDOW_META_ALL \
     (WSR_WINDOW_META_PARENT | WSR_WINDOW_META_OWNER | \
      WSR_WINDOW_META_OWNER_TID)
@@ -615,6 +616,7 @@ enum {
  *   PROPS  a property of the window was set, changed or removed (by anybody), or the window is gone
  *   PAINT  what there is to paint in it: marked by the server itself, or set / taken away for somebody else than the window's thread
  *   PLACE  where it is, whose child it is, its style: changed for somebody else than the window's thread
+ *   SHAPE  another thread has given it a shape or taken it away
  * Windows whose handles lie 8192 apart share their numbers; somebody else's news only cost a question.  The first object holds the numbers that
  * every reply carries, too - for programs that have no reason to ask. */
 #define WSR_SESSION_WINDOW_NEWS_OBJ_INDEX (WSR_SESSION_NEWS_OBJ_INDEX + WSR_SESSION_NEWS_OBJS)
@@ -622,6 +624,7 @@ enum {
 #define WSR_WINDOW_NEWS_PROPS             0u
 #define WSR_WINDOW_NEWS_PAINT             1u
 #define WSR_WINDOW_NEWS_PLACE             2u
+#define WSR_WINDOW_NEWS_SHAPE             3u
 #define WSR_WINDOW_NEWS_SLOT(hwnd, kind)  (WSR_SESSION_SHARED_OBJECT_SIZE / 4u + ((((uint32_t)(hwnd) & 0xffffu) >> 1) & 4095u) * 4u + (kind))
 typedef struct {
     uint32_t magic;             /* WSR_SESSION_COUNTS_MAGIC: this server counts */
@@ -1724,6 +1727,9 @@ typedef struct {
     uint32_t count;
     uint32_t copied;
 } wsr_window_children_info_t;
+/* WSR_OP_WINDOW_CHILDREN_FROM_POINT, in window_children.capacity: at the desktop the windows of all programs count (WindowFromPoint), else only the
+ * caller's own (where a message of the mouse goes that the window manager has given to this program) */
+#define WSR_POINT_OF_EVERYBODY 0x80000000u
 
 typedef struct {
     uint32_t window;

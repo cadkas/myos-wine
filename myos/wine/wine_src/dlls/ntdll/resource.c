@@ -33,11 +33,13 @@
 #include "windef.h"
 #include "winbase.h"
 #include "winnt.h"
+#include "winnls.h"
 #include "winternl.h"
 #include "ntdll_misc.h"
 #include "wine/asm.h"
 #include "wine/exception.h"
 #include "wine/debug.h"
+#include "wine/list.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(resource);
 
@@ -648,6 +650,387 @@ done:
 }
 
 
+#define MUI_FIND_NAME( dir, name, root, size, want_dir ) find_entry_by_name( dir, name, root, size, want_dir )
+#define MUI_FIND_ID( dir, id, root, size, want_dir ) find_entry_by_id( dir, id, root, size, want_dir )
+#define MUI_FIND_FIRST( dir, root, size, want_dir ) find_first_entry( dir, root, size, want_dir )
+
+/**********************************************************************
+ *  MyOS (0261): resources in language files.
+ *
+ * A file whose resource "MUI" number 1 says so keeps its texts in files of their own: FOLDER\de-DE\NAME.dll.mui.  Whoever asks the file for a
+ * resource gets it from there.  Windows App SDK, PowerShell and many other programs of Microsoft are built like that.  The rules (which file is
+ * asked first, which language, which error) are those of Windows 11 (26200), measured with build/apptest/apps/muifile.c of MyOS.
+ */
+struct mui_config
+{
+    DWORD signature;                /* 0xfecdfecd */
+    DWORD size;
+    DWORD version;                  /* 0x10000 */
+    DWORD path_type;
+    DWORD file_type;                /* bit 0: the file for all languages, bit 1: a language file */
+    DWORD system_attributes;
+    DWORD fallback_location;
+    BYTE  service_checksum[16];
+    BYTE  checksum[16];             /* the same one in all files that belong together */
+    DWORD unknown1[2];
+    DWORD path_off, path_size;
+    DWORD unknown2[2];
+    DWORD type_name_off, type_name_size, type_id_off, type_id_size;             /* types that lie in this file */
+    DWORD mui_type_name_off, mui_type_name_size, mui_type_id_off, mui_type_id_size; /* and those in the language files */
+    DWORD lang_off, lang_size;
+    DWORD fallback_lang_off, fallback_lang_size;
+};
+
+struct mui_file
+{
+    struct list entry;
+    const void *main;               /* where the file for all languages lies */
+    BYTE        checksum[16];
+    HMODULE     module;             /* the language file, a view with bit 0 set; NULL: there is none */
+    SIZE_T      size;
+    WCHAR       lang[LOCALE_NAME_MAX_LENGTH];
+};
+static struct list mui_files = LIST_INIT( mui_files );
+static RTL_CRITICAL_SECTION mui_section;
+static RTL_CRITICAL_SECTION_DEBUG mui_critsect_debug =
+{
+    0, 0, &mui_section,
+    { &mui_critsect_debug.ProcessLocksList, &mui_critsect_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": mui_section") }
+};
+static RTL_CRITICAL_SECTION mui_section = { &mui_critsect_debug, -1, 0, 0, 0, 0 };
+
+static const void *module_base( HMODULE hmod )
+{
+    return (const void *)((ULONG_PTR)hmod & ~(ULONG_PTR)3);
+}
+static BOOL mui_range_ok( const struct mui_config *cfg, DWORD off, DWORD size )
+{
+    return !size || (off >= sizeof(*cfg) && off <= cfg->size && size <= cfg->size - off && !(off & 1));
+}
+
+/* the description of a file for all languages (main) or of a language file; NULL: it is none.  Most modules have no named types at all. */
+static const struct mui_config *get_mui_config( HMODULE hmod, BOOL main )
+{
+    const IMAGE_RESOURCE_DIRECTORY *root, *dir;
+    const IMAGE_RESOURCE_DATA_ENTRY *entry;
+    const struct mui_config *cfg;
+    ULONG size;
+
+    if (!(root = RtlImageDirectoryEntryToData( hmod, TRUE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &size ))) return NULL;
+    if (size < sizeof(*root) || !root->NumberOfNamedEntries) return NULL;
+    if (!(dir = MUI_FIND_NAME( root, L"MUI", root, size, TRUE ))) return NULL;
+    if (!(dir = MUI_FIND_ID( dir, 1, root, size, TRUE ))) return NULL;
+    if (!(entry = (const IMAGE_RESOURCE_DATA_ENTRY *)MUI_FIND_FIRST( dir, root, size, FALSE ))) return NULL;
+    if ((ULONG_PTR)hmod & 1) cfg = RtlImageRvaToVa( RtlImageNtHeader( (HMODULE)module_base( hmod ) ), (HMODULE)module_base( hmod ), entry->OffsetToData, NULL );
+    else cfg = (const struct mui_config *)((const char *)module_base( hmod ) + entry->OffsetToData);
+    if (!cfg || entry->Size < sizeof(*cfg) || cfg->signature != 0xfecdfecd || cfg->version != 0x10000 || cfg->size < sizeof(*cfg) || cfg->size > entry->Size) return NULL;
+    if (!(cfg->file_type & (main ? 1 : 2))) return NULL;
+    if (!mui_range_ok( cfg, cfg->type_name_off, cfg->type_name_size ) || !mui_range_ok( cfg, cfg->type_id_off, cfg->type_id_size ) ||
+        !mui_range_ok( cfg, cfg->mui_type_name_off, cfg->mui_type_name_size ) || !mui_range_ok( cfg, cfg->mui_type_id_off, cfg->mui_type_id_size ) ||
+        !mui_range_ok( cfg, cfg->fallback_lang_off, cfg->fallback_lang_size )) return NULL;
+    return cfg;
+}
+
+/* is a type in one of the lists of the description */
+static BOOL mui_type_listed( const struct mui_config *cfg, const WCHAR *type, BOOL mui )
+{
+    DWORD name_off = mui ? cfg->mui_type_name_off : cfg->type_name_off, name_size = mui ? cfg->mui_type_name_size : cfg->type_name_size;
+    DWORD id_off = mui ? cfg->mui_type_id_off : cfg->type_id_off, id_size = mui ? cfg->mui_type_id_size : cfg->type_id_size, i, len, max;
+    const WCHAR *str;
+
+    if (IS_INTRESOURCE( type ))
+    {
+        for (i = 0; i < id_size / sizeof(DWORD); i++)
+            if (((const DWORD UNALIGNED *)((const char *)cfg + id_off))[i] == LOWORD( type )) return TRUE;
+        return FALSE;
+    }
+    str = (const WCHAR *)((const char *)cfg + name_off);
+    max = name_size / sizeof(WCHAR);
+    len = wcslen( type );
+    for (i = 0; i < max && str[i]; )
+    {
+        DWORD n = 0;
+        while (i + n < max && str[i + n]) n++;
+        if (n == len && !wcsnicmp( str + i, type, n )) return TRUE;
+        i += n + 1;
+    }
+    return FALSE;
+}
+
+/* the NT name of a module's file; the caller frees it */
+static BOOL mui_main_path( HMODULE hmod, UNICODE_STRING *path )
+{
+    LDR_DATA_TABLE_ENTRY *mod;
+    MEMORY_SECTION_NAME *name;
+    SIZE_T size = sizeof(*name) + 1024 * sizeof(WCHAR), len;
+    BOOL ret = FALSE;
+
+    if (!((ULONG_PTR)hmod & 3) && !LdrFindEntryForAddress( hmod, &mod ))
+        return RtlDosPathNameToNtPathName_U( mod->FullDllName.Buffer, path, NULL, NULL );
+    /* a data file: the memory manager knows its name */
+    if (!(name = RtlAllocateHeap( GetProcessHeap(), 0, size + sizeof(WCHAR) ))) return FALSE;
+    if (!NtQueryVirtualMemory( GetCurrentProcess(), module_base( hmod ), MemoryMappedFilenameInformation, name, size, &len ) && name->SectionFileName.Length)
+    {
+        name->SectionFileName.Buffer[name->SectionFileName.Length / sizeof(WCHAR)] = 0;
+        ret = RtlCreateUnicodeString( path, name->SectionFileName.Buffer );
+    }
+    RtlFreeHeap( GetProcessHeap(), 0, name );
+    return ret;
+}
+
+static BOOL map_language_file( const UNICODE_STRING *path, const BYTE *checksum, HMODULE *module, SIZE_T *view_size )
+{
+    const struct mui_config *cfg;
+    OBJECT_ATTRIBUTES attr;
+    HANDLE file, mapping;
+    IO_STATUS_BLOCK io;
+    SIZE_T size = 0;
+    void *view = NULL;
+    NTSTATUS status;
+
+    InitializeObjectAttributes( &attr, (UNICODE_STRING *)path, OBJ_CASE_INSENSITIVE, 0, NULL );
+    if (NtOpenFile( &file, GENERIC_READ | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE )) return FALSE;
+    status = NtCreateSection( &mapping, STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ, NULL, NULL, PAGE_READONLY, SEC_COMMIT, file );
+    NtClose( file );
+    if (status) return FALSE;
+    status = NtMapViewOfSection( mapping, GetCurrentProcess(), &view, 0, 0, NULL, &size, ViewShare, 0, PAGE_READONLY );
+    NtClose( mapping );
+    if (status) return FALSE;
+    if (RtlImageNtHeader( view ) && (cfg = get_mui_config( (HMODULE)((ULONG_PTR)view | 1), FALSE )) && !memcmp( cfg->checksum, checksum, sizeof(cfg->checksum) ))
+    {
+        *module = (HMODULE)((ULONG_PTR)view | 1);
+        *view_size = size;
+        return TRUE;
+    }
+    NtUnmapViewOfSection( GetCurrentProcess(), view );      /* it belongs to another version */
+    return FALSE;
+}
+
+/* the file of one language; tried: set when it was looked for just now; with the lock held */
+static struct mui_file *get_language_file( HMODULE hmod, const struct mui_config *cfg, const WCHAR *lang, BOOL *tried )
+{
+    UNICODE_STRING path, name;
+    struct mui_file *file;
+    WCHAR *end;
+    ULONG len;
+
+    if (!lang[0] || wcslen( lang ) >= LOCALE_NAME_MAX_LENGTH || wcspbrk( lang, L"\\/:." )) return NULL;
+    LIST_FOR_EACH_ENTRY( file, &mui_files, struct mui_file, entry )
+        if (file->main == module_base( hmod ) && !memcmp( file->checksum, cfg->checksum, sizeof(file->checksum) ) && !wcsicmp( file->lang, lang )) return file;
+
+    if (!(file = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*file) ))) return NULL;
+    file->main = module_base( hmod );
+    memcpy( file->checksum, cfg->checksum, sizeof(file->checksum) );
+    wcscpy( file->lang, lang );
+    *tried = TRUE;
+    if (mui_main_path( hmod, &path ))
+    {
+        len = path.Length + (wcslen( lang ) + 6) * sizeof(WCHAR);
+        if ((end = wcsrchr( path.Buffer, '\\' )) && (name.Buffer = RtlAllocateHeap( GetProcessHeap(), 0, len )))
+        {
+            *end++ = 0;
+            swprintf( name.Buffer, len / sizeof(WCHAR), L"%s\\%s\\%s.mui", path.Buffer, lang, end );
+            name.Length = wcslen( name.Buffer ) * sizeof(WCHAR);
+            name.MaximumLength = len;
+            map_language_file( &name, cfg->checksum, &file->module, &file->size );
+            TRACE( "%s: %p\n", debugstr_w(name.Buffer), file->module );
+            RtlFreeHeap( GetProcessHeap(), 0, name.Buffer );
+        }
+        RtlFreeUnicodeString( &path );
+    }
+    list_add_head( &mui_files, &file->entry );
+    return file;
+}
+
+/* the language file for a language, or for the languages that thread, program and user prefer */
+static NTSTATUS find_language_file( HMODULE hmod, const struct mui_config *cfg, LANGID lang, HMODULE *module )
+{
+    WCHAR names[40 * 12], *name;
+    ULONG count, size = ARRAY_SIZE(names) - LOCALE_NAME_MAX_LENGTH;
+    struct mui_file *file;
+    BOOL tried = FALSE;
+
+    memset( names, 0, sizeof(names) );
+    if (PRIMARYLANGID( lang ) != LANG_NEUTRAL)
+    {
+        UNICODE_STRING str;
+
+        str.Buffer = names;
+        str.MaximumLength = LOCALE_NAME_MAX_LENGTH * sizeof(WCHAR);
+        if (RtlLcidToLocaleName( lang, &str, 2 /* names without a country, too */, FALSE )) return STATUS_MUI_FILE_NOT_LOADED;
+        name = names + wcslen( names ) + 1;
+        if (SUBLANGID( lang ) != SUBLANG_NEUTRAL)
+        {
+            str.Buffer = name;
+            if (RtlLcidToLocaleName( PRIMARYLANGID( lang ), &str, 2, FALSE )) *name = 0;
+        }
+    }
+    else
+    {
+        if (RtlGetThreadPreferredUILanguages( MUI_LANGUAGE_NAME | MUI_MERGE_SYSTEM_FALLBACK | MUI_MERGE_USER_FALLBACK, &count, names, &size )) names[0] = 0;
+        for (name = names; *name; name += wcslen( name ) + 1) ;
+        size = cfg->fallback_lang_size / sizeof(WCHAR);
+        if (size && size < LOCALE_NAME_MAX_LENGTH) memcpy( name, (const char *)cfg + cfg->fallback_lang_off, size * sizeof(WCHAR) );    /* the maker's choice comes last */
+    }
+
+    *module = NULL;
+    RtlEnterCriticalSection( &mui_section );
+    for (name = names; *name && !*module; name += wcslen( name ) + 1)
+        if ((file = get_language_file( hmod, cfg, name, &tried ))) *module = file->module;
+    RtlLeaveCriticalSection( &mui_section );
+    if (*module) return STATUS_SUCCESS;
+    return tried ? STATUS_MUI_FILE_NOT_FOUND : STATUS_MUI_FILE_NOT_LOADED;
+}
+
+static NTSTATUS find_mui_entry( HMODULE hmod, const struct mui_config *cfg, const LDR_RESOURCE_INFO *info, const void **ret )
+{
+    BOOL here = mui_type_listed( cfg, (const WCHAR *)info->Type, FALSE ), there = mui_type_listed( cfg, (const WCHAR *)info->Type, TRUE );
+    LDR_RESOURCE_INFO any = *info;
+    NTSTATUS status = STATUS_RESOURCE_TYPE_NOT_FOUND;
+    HMODULE module;
+
+    if (here && !info->Language && !(status = find_entry( hmod, info, 3, ret, FALSE ))) return STATUS_SUCCESS;
+    if (there)
+    {
+        any.Language = 0;       /* a language file has one language only */
+        if (!(status = find_language_file( hmod, cfg, info->Language, &module )) && !(status = find_entry( module, &any, 3, ret, FALSE ))) return STATUS_SUCCESS;
+    }
+    if (here && info->Language)
+    {
+        NTSTATUS status2 = find_entry( hmod, info, 3, ret, FALSE );
+        if (!status2 || !there) return status2;
+    }
+    return status;
+}
+
+/* the module in which an entry lies that a search in hmod has found */
+static HMODULE module_of_entry( HMODULE hmod, const void *entry )
+{
+    struct mui_file *file;
+
+    if (list_empty( &mui_files )) return hmod;
+    RtlEnterCriticalSection( &mui_section );
+    LIST_FOR_EACH_ENTRY( file, &mui_files, struct mui_file, entry )
+        if (file->module && (ULONG_PTR)entry - (ULONG_PTR)module_base( file->module ) < file->size)
+        {
+            hmod = file->module;
+            break;
+        }
+    RtlLeaveCriticalSection( &mui_section );
+    return hmod;
+}
+
+/**********************************************************************
+ *	LdrUnloadAlternateResourceModule  (NTDLL.@)
+ *
+ * The main file goes: its language files, too.
+ */
+BOOLEAN WINAPI LdrUnloadAlternateResourceModule( HMODULE hmod )
+{
+    struct mui_file *file, *next;
+
+    if (list_empty( &mui_files )) return TRUE;
+    RtlEnterCriticalSection( &mui_section );
+    LIST_FOR_EACH_ENTRY_SAFE( file, next, &mui_files, struct mui_file, entry )
+    {
+        if (file->main != module_base( hmod )) continue;
+        list_remove( &file->entry );
+        if (file->module) NtUnmapViewOfSection( GetCurrentProcess(), (void *)module_base( file->module ));
+        RtlFreeHeap( GetProcessHeap(), 0, file );
+    }
+    RtlLeaveCriticalSection( &mui_section );
+    return TRUE;
+}
+
+/* for kernelbase's Enum functions.  which: 0 has the file language files at all, 1 does a type lie in the file itself, 2 in the language files */
+BOOL WINAPI myos_mui_listed( HMODULE hmod, const WCHAR *type, ULONG which )
+{
+    const struct mui_config *cfg;
+    BOOL ret = FALSE;
+
+    __TRY
+    {
+        if ((cfg = get_mui_config( hmod, TRUE ))) ret = !which || mui_type_listed( cfg, type, which == 2 );
+    }
+    __EXCEPT_PAGE_FAULT
+    {
+        ret = FALSE;
+    }
+    __ENDTRY;
+    return ret;
+}
+NTSTATUS WINAPI myos_mui_module( HMODULE hmod, LANGID lang, HMODULE *module )
+{
+    const struct mui_config *cfg;
+    NTSTATUS status = STATUS_RESOURCE_DATA_NOT_FOUND;
+
+    *module = NULL;
+    __TRY
+    {
+        if ((cfg = get_mui_config( hmod, TRUE ))) status = find_language_file( hmod, cfg, lang, module );
+    }
+    __EXCEPT_PAGE_FAULT
+    {
+        status = GetExceptionCode();
+    }
+    __ENDTRY;
+    return status;
+}
+/* the languages there are files for */
+ULONG WINAPI myos_mui_languages( HMODULE hmod, LANGID *langs, ULONG max )
+{
+    const struct mui_config *cfg;
+    UNICODE_STRING path;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    BYTE buffer[4096];
+    ULONG count = 0;
+    HANDLE dir;
+    WCHAR *end;
+
+    if (!myos_mui_listed( hmod, NULL, 0 ) || !(cfg = get_mui_config( hmod, TRUE )) || !mui_main_path( hmod, &path )) return 0;
+    if ((end = wcsrchr( path.Buffer, '\\' )))
+    {
+        end[1] = 0;
+        path.Length = (end + 1 - path.Buffer) * sizeof(WCHAR);
+        InitializeObjectAttributes( &attr, &path, OBJ_CASE_INSENSITIVE, 0, NULL );
+        if (!NtOpenFile( &dir, GENERIC_READ | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE ))
+        {
+            while (!NtQueryDirectoryFile( dir, 0, NULL, NULL, &io, buffer, sizeof(buffer), FileDirectoryInformation, FALSE, NULL, FALSE ))
+            {
+                FILE_DIRECTORY_INFORMATION *info = (FILE_DIRECTORY_INFORMATION *)buffer;
+                for (;;)
+                {
+                    WCHAR name[LOCALE_NAME_MAX_LENGTH];
+                    LCID lcid;
+
+                    if ((info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && info->FileNameLength < sizeof(name) && info->FileName[0] != '.')
+                    {
+                        memcpy( name, info->FileName, info->FileNameLength );
+                        name[info->FileNameLength / sizeof(WCHAR)] = 0;
+                        if (!RtlLocaleNameToLcid( name, &lcid, 2 ) && count < max)
+                        {
+                            struct mui_file *file;
+                            BOOL tried;
+
+                            RtlEnterCriticalSection( &mui_section );
+                            if ((file = get_language_file( hmod, cfg, name, &tried )) && file->module) langs[count++] = LANGIDFROMLCID( lcid );
+                            RtlLeaveCriticalSection( &mui_section );
+                        }
+                    }
+                    if (!info->NextEntryOffset) break;
+                    info = (FILE_DIRECTORY_INFORMATION *)((BYTE *)info + info->NextEntryOffset);
+                }
+            }
+            NtClose( dir );
+        }
+    }
+    RtlFreeUnicodeString( &path );
+    return count;
+}
+
+
 /**********************************************************************
  *	LdrFindResourceDirectory_U  (NTDLL.@)
  */
@@ -686,6 +1069,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResourceDirectory_U( HMODULE hmod, cons
 NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResource_U( HMODULE hmod, const LDR_RESOURCE_INFO *info,
                                    ULONG level, const IMAGE_RESOURCE_DATA_ENTRY **entry )
 {
+    const struct mui_config *cfg = NULL;
     const void *res;
     NTSTATUS status;
 
@@ -696,11 +1080,12 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResource_U( HMODULE hmod, const LDR_RES
                      level > 1 ? debugstr_w((LPCWSTR)info->Name) : "",
                      level > 2 ? info->Language : 0, level );
 
-        status = find_entry( hmod, info, level, &res, FALSE );
+        if (info && level == 3) cfg = get_mui_config( hmod, TRUE );     /* MyOS (0261) */
+        status = cfg ? find_mui_entry( hmod, cfg, info, &res ) : find_entry( hmod, info, level, &res, FALSE );
         if (status == STATUS_SUCCESS)
         {
             *entry = res;
-            myos_rescache_store_resource( hmod, info, level, FALSE, res );
+            if (!cfg) myos_rescache_store_resource( hmod, info, level, FALSE, res );
         }
     }
     __EXCEPT_PAGE_FAULT
@@ -723,6 +1108,7 @@ static inline NTSTATUS access_resource( HMODULE hmod, const IMAGE_RESOURCE_DATA_
 {
     NTSTATUS status;
 
+    hmod = module_of_entry( hmod, entry );      /* MyOS (0261): it may lie in a language file */
     __TRY
     {
         ULONG dirsize;

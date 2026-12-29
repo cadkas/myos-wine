@@ -3664,6 +3664,27 @@ NTSTATUS __attribute__((stdcall)) RtlWriteMemoryStream(void *stream, void *buf, 
 }
 NTSTATUS __attribute__((stdcall)) RtlZeroHeap(HANDLE heap, ULONG flags) { (void)heap; (void)flags; return STATUS_SUCCESS; }
 
+/* States of Windows other programs publish (WNF): nobody publishes any here, so nobody is ever told.  The one who asks
+ * gets a token to give back. */
+NTSTATUS __attribute__((stdcall)) RtlSubscribeWnfStateChangeNotification(void **subscription, uint64_t state, ULONG stamp,
+                                                                         void *callback, void *context, const void *type,
+                                                                         ULONG group, ULONG flags)
+{
+    static LONG tokens;
+
+    (void)state; (void)stamp; (void)context; (void)type; (void)group; (void)flags;
+    if (!subscription || !callback) return STATUS_INVALID_PARAMETER;
+    *subscription = (void *)(ULONG_PTR)(0x10000 + 16 * __atomic_add_fetch(&tokens, 1, __ATOMIC_RELAXED));
+    return STATUS_SUCCESS;
+}
+NTSTATUS __attribute__((stdcall)) RtlUnsubscribeWnfStateChangeNotification(void *subscription)
+{
+    return subscription ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+/* Windows 11 Pro answers yes, too. */
+BOOLEAN __attribute__((stdcall)) RtlIsMultiSessionSku(void) { return TRUE; }
+
 /* Wine-internal globals (DATA exports) */
 extern void myos_wine_syscall_dispatcher(void);
 /* Keep the public Wine dispatcher NULL during process attach so win32u's

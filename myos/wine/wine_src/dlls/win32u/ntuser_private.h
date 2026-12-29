@@ -90,6 +90,9 @@ typedef struct tagWND
 #define WIN_NEEDS_SHOW_OWNEDPOPUP 0x0020 /* WM_SHOWWINDOW:SC_SHOW must be sent in the next ShowOwnedPopup call */
 #define WIN_CHILDREN_MOVED        0x0040 /* children may have moved, ignore stored positions */
 #define WIN_HAS_IME_WIN           0x0080 /* the window has been registered with imm32 */
+#define WIN_MYOS_GOING            0x0200 /* MyOS: DestroyWindow is at work on it: SetWindowPos and ShowWindow do nothing any more */
+#define WIN_MYOS_LEFT             0x0400 /* MyOS: it handles WM_NCDESTROY: no new children */
+#define WIN_MYOS_UI_SHIFT             11 /* MyOS: three bits (0x3800): focus frames, underlined letters are hidden, active (uistate.h) */
 #define WIN_MYOS_NC_PAINTED       0x0100 /* MyOS: the frame was painted since the last WM_NCPAINT / WM_NCACTIVATE went out */
 
 #define WND_OTHER_PROCESS ((WND *)1)  /* returned by get_win_ptr on unknown window handles */
@@ -140,10 +143,13 @@ struct user_thread_info
     UINT                          message_call_depth;     /* MyOS: calls of NtUserMessageCall running inside each other */
     ULONG_PTR                     message_call_frame;     /* MyOS: stack address of the innermost of them */
     struct core_port             *core_port;              /* MyOS: completion port of the thread's messages (win32u_myos/coreport.h) */
+    struct pointer_state         *pointer;                /* MyOS: what its last pointer message said (win32u_myos/inputsink.h) */
 };
 
 extern void core_port_window_gone( HWND hwnd );
 extern void core_port_thread_gone(void);
+extern void pointer_window_gone( HWND hwnd );
+extern void pointer_thread_gone(void);
 
 C_ASSERT( sizeof(struct user_thread_info) <= sizeof(((TEB *)0)->Win32ClientInfo) );
 

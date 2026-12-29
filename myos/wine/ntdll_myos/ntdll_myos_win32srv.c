@@ -3589,7 +3589,7 @@ int win32srv_window_children_from_point(uint32_t parent, uint32_t desktop,
     if (out_status) *out_status = rep.status;
     if (rep.status != WSR_STATUS_SUCCESS) return 0;
     copy_count = rep.window_children.copied;
-    if (copy_count > capacity) copy_count = capacity;
+    if (copy_count > (capacity & ~WSR_POINT_OF_EVERYBODY)) copy_count = capacity & ~WSR_POINT_OF_EVERYBODY;
     if (copy_count > WSR_REPLY_DATA_SIZE / (uint32_t)sizeof(uint32_t))
         copy_count = WSR_REPLY_DATA_SIZE / (uint32_t)sizeof(uint32_t);
     if (children && copy_count)

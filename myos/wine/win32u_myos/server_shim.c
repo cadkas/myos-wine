@@ -864,7 +864,7 @@ typedef struct {
     int              others_topmost; /* the last place it was given has changed WS_EX_TOPMOST of others, too */
     /* What the server knows about it ("What the server knows", below) */
     unsigned int     srv_known;      /* SRV_* */
-    unsigned int     srv_place_news, srv_paint_news;        /* the server's counts at that time */
+    unsigned int     srv_place_news, srv_paint_news, srv_shape_news;        /* the server's counts at that time */
     struct rectangle srv_rects[4];   /* window, client, visible, surface */
     unsigned int     srv_style, srv_ex_style;
     user_handle_t    srv_parent;
@@ -3249,6 +3249,7 @@ static unsigned int sync_server_window_create( const char *tag, window_data_t *w
             wnd->srv_style = wnd->style;
             wnd->srv_ex_style = wnd->ex_style;
             wnd->srv_known = SRV_PARENT | SRV_STYLE | SRV_NO_REGION;
+            window_news( wnd->handle, WSR_WINDOW_NEWS_SHAPE, &wnd->srv_shape_news );
             if (window_news( wnd->handle, WSR_WINDOW_NEWS_PLACE, &news )) window_place_note( wnd, news );
             if (window_news( wnd->handle, WSR_WINDOW_NEWS_PAINT, &news )) window_paint_note( wnd, news );
         }
@@ -8443,6 +8444,16 @@ static unsigned int handle_init_window_info( struct __server_request_info *info 
     return STATUS_SUCCESS;
 }
 
+/* It never got a shape, not from here and not from another program (farshape.c: a WinUI program cuts room for its buttons
+ * out of its web view's window). */
+static int window_has_no_shape( const window_data_t *wnd )
+{
+    unsigned int news;
+
+    if (!wnd || !(wnd->srv_known & SRV_NO_REGION)) return 0;
+    return !window_news( wnd->handle, WSR_WINDOW_NEWS_SHAPE, &news ) || news == wnd->srv_shape_news;
+}
+
 static unsigned int handle_get_window_region( struct __server_request_info *info )
 {
     struct get_window_region_request *req = &info->u.req.get_window_region_request;
@@ -8483,7 +8494,7 @@ static unsigned int handle_get_window_region( struct __server_request_info *info
         rect_from_server( &reply->visible_rect, &server_rects.visible_rect );
     }
 
-    if (wnd && (wnd->srv_known & SRV_NO_REGION)) return STATUS_SUCCESS;
+    if (window_has_no_shape( wnd )) return STATUS_SUCCESS;
     if (req->surface)
     {
         /* MyOS hosts Wine's top-level DIB in a WM canvas. Returning a
@@ -8553,7 +8564,7 @@ int myos_win32u_get_window_region_fast( user_handle_t window, int surface,
     }
 
     if (surface) return 0;
-    if (wnd && (wnd->srv_known & SRV_NO_REGION)) return STATUS_SUCCESS;
+    if (window_has_no_shape( wnd )) return STATUS_SUCCESS;
 
     max_rects = rects ? max_reply / sizeof(struct rectangle) : 0;
     if (win32srv_window_region_get( window, (wsr_rect_t *)rects,
@@ -9450,6 +9461,8 @@ static unsigned int handle_get_window_layered_info( struct __server_request_info
             reply->color_key = server_layered.color_key;
             reply->alpha = server_layered.alpha;
             reply->flags = server_layered.flags;
+            /* nobody has said so, the window could be seen when it became a layered one (window.c get_layered_attributes) */
+            if (server_layered.present == 2) reply->flags |= 0x80000000;
         }
         return status;
     }
@@ -9692,6 +9705,19 @@ int myos_win32u_free_user_handle_fast( user_handle_t handle, unsigned short type
     return free_user_handle_fn( handle, type );
 }
 
+/* A message is thrown away here when nobody can take it any more.  Should that ever be wrong, a program waits for it for good and nothing tells why (WinUI 3
+ * has one message, 0x60, that starts its drawing; a start that stood still was never explained, 2026-12-29). */
+static void say_message_dropped( const char *why, const wsr_queue_message_info_t *msg, thread_id_t tid, thread_id_t owner )
+{
+    static LONG said;
+    char line[200];
+
+    if (InterlockedIncrement( &said ) > 10) return;
+    snprintf( line, sizeof(line), "[SHIM] thread %u: message 0x%x (kind %u) for window 0x%x is thrown away: %s %u\n",
+              (unsigned)tid, msg->msg, msg->type, msg->win, why, (unsigned)owner );
+    shim_raw_print( line );
+}
+
 static unsigned int deliver_server_queue_message(thread_id_t tid, user_handle_t win,
                                                  unsigned int first, unsigned int last,
                                                  unsigned int filter, unsigned int skip_hw_id,
@@ -9731,6 +9757,7 @@ static unsigned int deliver_server_queue_message(thread_id_t tid, user_handle_t 
             server_queue_message_targets_dead_window( &msg ))
         {
             dq_dead_n++; dq_dead_type = msg.type;
+            if (msg.msg == 0x60) say_message_dropped( "no such window", &msg, tid, 0 );
             MYOS_HOTPATH_DBG("[SHIM][win32srv] drop stale queue msg=0x%x type=%u win=%x tid=%u server_msg=%u\n",
                              msg.msg, msg.type, msg.win, (unsigned)tid, msg.msg_id);
 #if MYOS_WINE_INPUT_HANG_DEBUG
@@ -9754,6 +9781,7 @@ static unsigned int deliver_server_queue_message(thread_id_t tid, user_handle_t 
                   window_belongs_to_current_process( (user_handle_t)msg.win )))
             {
                 dq_misr_n++; dq_misr_owner = (unsigned)owner_tid; dq_misr_win = msg.win;
+                say_message_dropped( "the window belongs to thread", &msg, tid, owner_tid );
                 MYOS_HOTPATH_DBG("[SHIM][win32srv] drop misrouted posted msg=0x%x win=%x owner=%u tid=%u server_msg=%u\n",
                                  msg.msg, msg.win, (unsigned)owner_tid,
                                  (unsigned)tid, msg.msg_id);
@@ -13778,6 +13806,22 @@ int myos_win32u_set_window_pos_fast( user_handle_t handle, user_handle_t previou
     return status;
 }
 
+/* WindowFromPoint: the windows of all programs at this point, the uppermost one first; how many there are */
+int myos_win32u_windows_at_point( int x, int y, int dpi, user_handle_t *windows, int room )
+{
+    wsr_window_children_info_t info;
+    uint32_t status = WSR_STATUS_FAILED;
+    user_handle_t desktop = ensure_desktop_window_handle();
+    UINT rd = myos_raw_system_dpi();
+
+    if (!desktop) desktop = desktop_window;
+    if (dpi && rd && (UINT)dpi != rd) { x = dpiw_mul( x, rd, dpi ); y = dpiw_mul( y, rd, dpi ); }
+    if (win32srv_window_children_from_point( (uint32_t)desktop, (uint32_t)desktop, x, y, (uint32_t *)windows, (uint32_t)room | WSR_POINT_OF_EVERYBODY,
+                                             &info, &status ) < 0 || status != WSR_STATUS_SUCCESS)
+        return 0;
+    return min( (int)info.copied, room );
+}
+
 int myos_win32u_get_window_children_from_point_fast( user_handle_t parent, int x, int y,
                                                      int dpi, user_handle_t *children,
                                                      data_size_t max_reply,
@@ -14226,6 +14270,15 @@ int myos_win32u_set_parent_fast( user_handle_t handle, user_handle_t parent,
     if (old_parent) *old_parent = info.u.reply.set_parent_reply.old_parent;
     if (full_parent) *full_parent = info.u.reply.set_parent_reply.full_parent;
     return status;
+}
+
+/* The window handles WM_NCDESTROY: its parent and its brothers do not find it any more, it still knows its parent (Windows, probe twicegone) */
+void myos_win32u_window_leaves( user_handle_t handle )
+{
+    win32srv_window_meta_set_noreply( handle, 0, 0, 0, WSR_WINDOW_META_LEAVES );
+    tree_cache_acquire();
+    memset( tree_cache, 0, sizeof(tree_cache) );        /* the server's generation moves only when it has read this */
+    tree_cache_release();
 }
 
 int myos_win32u_set_window_text_fast( user_handle_t handle,

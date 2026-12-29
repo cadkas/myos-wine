@@ -1640,9 +1640,23 @@ static int npipe_services_expected(void)
     return known;
 }
 
+/* the other threads of the process were ended: one of them may have held the lock of the list */
+void ntdll_npipe_others_gone(void) { npipe_pending_lock_release(); }
+
 static int npipe_submit_async(npipe_async_ctx_t *c, myos_npipe_track_t *track)
 {
+    extern int ntdll_is_last_thread(void);
     int wake_event, slot;
+
+    if (ntdll_is_last_thread()) {
+        /* DLL_PROCESS_DETACH: the poller and the workers are gone, and a new thread would not live either.  The request is carried out here; the
+         * caller finds its event set.  (combase takes the servers of a program back at rpcss when the process ends: every program with a
+         * registered local server waited for that answer until the kernel ended it 30 s later - WhatsApp, 2026-12-29.) */
+        npipe_signal(track, c->endpoint_id, 0);
+        if (c->is_write) npipe_async_write_run(c);
+        else npipe_async_read_run(c);
+        return 0;
+    }
     /* Publish the request only after its consumer exists. Cancellation or an
      * immediate completion may free c as soon as the lock is released. */
     npipe_pending_lock_acquire();

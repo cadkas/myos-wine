@@ -2615,6 +2615,8 @@ static void draw_menu_item( HWND hwnd, struct menu *menu, HWND owner, HDC hdc,
         if (item->fState & MF_CHECKED) dis.itemState |= ODS_CHECKED;
         if (item->fState & MF_GRAYED)  dis.itemState |= ODS_GRAYED|ODS_DISABLED;
         if (item->fState & MF_HILITE)  dis.itemState |= ODS_SELECTED;
+        if (!menu_shows_letters()) dis.itemState |= ODS_NOACCEL;        /* MyOS: uistate.h */
+        if (menu_bar && !(win_get_flags( hwnd ) & WIN_NCACTIVATED)) dis.itemState |= ODS_INACTIVE;
         dis.itemAction = odaction; /* ODA_DRAWENTIRE | ODA_SELECT | ODA_FOCUS; */
         dis.hwndItem   = (HWND)menu->handle;
         dis.hDC        = hdc;
@@ -2796,6 +2798,7 @@ static void draw_menu_item( HWND hwnd, struct menu *menu, HWND owner, HDC hdc,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE :
             DT_LEFT | DT_VCENTER | DT_SINGLELINE;
 
+        if (!menu_shows_letters()) format |= DT_HIDEPREFIX;             /* MyOS: uistate.h */
         if (!(menu->dwStyle & MNS_CHECKORBMP))
             rect.left += menu->textOffset;
 
@@ -2913,6 +2916,20 @@ DWORD WINAPI NtUserDrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle
 
     if (prev_font) NtGdiSelectFont( hdc, prev_font );
     return retvalue;
+}
+
+/* MyOS: only the bar, when its letters appear or go (uistate.h).  It belongs to the frame: NtUserGetWindowDC would leave it out (dce.c). */
+void redraw_menu_bar( HWND hwnd )
+{
+    struct menu *menu = unsafe_menu_ptr( get_menu( hwnd ));
+    RECT rect;
+    HDC hdc;
+
+    if (!menu || !menu->nItems || !menu->Height || IsRectEmpty( &menu->items_rect )) return;
+    rect = menu->items_rect;
+    if (!(hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_WINDOW ))) return;
+    NtUserDrawMenuBarTemp( hwnd, hdc, &rect, 0, 0 );
+    NtUserReleaseDC( hwnd, hdc );
 }
 
 static UINT get_scroll_arrow_height( const struct menu *menu )
@@ -4600,6 +4617,7 @@ void track_keyboard_menu_bar( HWND hwnd, UINT wparam, WCHAR ch )
     if (!is_menu( menu )) return;
 
     init_tracking( hwnd, menu, FALSE, flags );
+    if (ReadNoFence( &myos_last_input_by_key )) show_menu_letters( hwnd, TRUE );        /* MyOS: uistate.h */
 
     /* fetch the window menu again, it may have changed */
     menu = (wparam & HTSYSMENU) ? get_win_sys_menu( hwnd ) : get_menu( hwnd );
@@ -4629,6 +4647,7 @@ void track_keyboard_menu_bar( HWND hwnd, UINT wparam, WCHAR ch )
 track_menu:
     track_menu( menu, flags, 0, 0, hwnd, NULL );
     exit_tracking( hwnd, FALSE );
+    show_menu_letters( hwnd, FALSE );
 }
 
 /**********************************************************************
@@ -4658,6 +4677,8 @@ BOOL WINAPI NtUserTrackPopupMenuEx( HMENU handle, UINT flags, INT x, INT y, HWND
 
     if (init_popup( hwnd, handle, flags ))
     {
+        BOOL letters = set_menu_letters( ReadNoFence( &myos_last_input_by_key ) != 0 );     /* MyOS: uistate.h */
+
         init_tracking( hwnd, handle, TRUE, flags );
 
         /* Send WM_INITMENUPOPUP message only if TPM_NONOTIFY flag is not specified */
@@ -4672,6 +4693,7 @@ BOOL WINAPI NtUserTrackPopupMenuEx( HMENU handle, UINT flags, INT x, INT y, HWND
             ret = track_menu( handle, flags | TPM_POPUPMENU, 0, 0, hwnd,
                               params ? &params->rcExclude : NULL );
         exit_tracking( hwnd, TRUE );
+        set_menu_letters( letters );
 
         if (menu->hWnd)
         {

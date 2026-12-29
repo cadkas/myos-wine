@@ -115,6 +115,7 @@ extern int myos_win32u_create_window_fast( user_handle_t parent, user_handle_t o
 extern int myos_win32u_destroy_window_fast( user_handle_t handle );
 extern int myos_win32u_init_window_info_fast( user_handle_t handle, unsigned int style,
                                               unsigned int ex_style, short is_unicode );
+extern void myos_win32u_window_leaves( user_handle_t handle );
 extern int myos_win32u_set_parent_fast( user_handle_t handle, user_handle_t parent,
                                         user_handle_t *old_parent,
                                         user_handle_t *full_parent );
@@ -2905,9 +2906,9 @@ static void update_surface_region( HWND hwnd )
         if (win->dwExStyle & WS_EX_LAYOUTRTL) NtUserMirrorRgn( hwnd, shape );
         NtGdiDeleteObjectApp( region );
     }
-    window_surface_set_shape( win->surface, shape );
-
-    if (get_window_region( hwnd, TRUE, &region, &visible )) goto done;
+    /* MyOS: the clip first: the picture is shown with its new shape at once, and what comes back with it was left out by the old
+     * clip (a window that had lost its shape through another program stayed black there: build/apptest/apps/farshape.c) */
+    if (get_window_region( hwnd, TRUE, &region, &visible )) region = 0;
     if (!region) window_surface_set_clip( win->surface, shape );
     else
     {
@@ -2916,6 +2917,7 @@ static void update_surface_region( HWND hwnd )
         window_surface_set_clip( win->surface, region );
         NtGdiDeleteObjectApp( region );
     }
+    window_surface_set_shape( win->surface, shape );
 
 done:
     if (shape) NtGdiDeleteObjectApp( shape );
@@ -3001,6 +3003,7 @@ static BOOL get_default_window_surface( HWND hwnd, const RECT *surface_rect, str
     return TRUE;
 }
 
+static BOOL get_layered_attributes( HWND hwnd, COLORREF *key, BYTE *alpha, DWORD *flags, BOOL by_itself );
 static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOOL create_layered,
                                                   struct window_rects *rects, RECT *surface_rect )
 {
@@ -3065,7 +3068,7 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
         BYTE alpha;
 
         if (create_opaque) lwa_flags = 0;
-        else if (!NtUserGetLayeredWindowAttributes( hwnd, &key, &alpha, &lwa_flags ))
+        else if (!get_layered_attributes( hwnd, &key, &alpha, &lwa_flags, TRUE ))
         {
             lwa_flags = 0;
             alpha_bits = 1;     /* a layered window is not there until its program has said how much of it is */
@@ -3543,31 +3546,52 @@ BOOL WINAPI NtUserMoveWindow( HWND hwnd, INT x, INT y, INT cx, INT cy, BOOL repa
     return NtUserSetWindowPos( hwnd, 0, x, y, cx, cy, flags );
 }
 
-/*****************************************************************************
- *           NtUserGetLayeredWindowAttributes (win32u.@)
- */
-BOOL WINAPI NtUserGetLayeredWindowAttributes( HWND hwnd, COLORREF *key, BYTE *alpha, DWORD *flags )
+/* MyOS: by_itself: how the window looks on the screen, not what its program has said.  A window that became a layered one while
+ * it could be seen stays as it is (measured: build/apptest/apps/laychild.c, as for the errors).  A web view's program makes its
+ * window invisible that way and hands it over to the program it is shown in, whose tree of pictures it is a part of on Windows
+ * (patch 0238, tree.c place_apply, leaves the property): there it is seen, whatever its program says about it later on. */
+static BOOL get_layered_attributes( HWND hwnd, COLORREF *key, BYTE *alpha, DWORD *flags, BOOL by_itself )
 {
     BOOL ret;
 
-    if (is_window( hwnd ) && !(get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED))
+    if (by_itself && NtUserGetProp( hwnd, L"MyOSSeenIn" ))
     {
-        RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
-        return FALSE;
+        *key = 0;
+        *alpha = 255;
+        *flags = LWA_ALPHA;
+        return TRUE;
     }
     SERVER_START_REQ( get_window_layered_info )
     {
         req->handle = wine_server_user_handle( hwnd );
-        if ((ret = !wine_server_call_err( req )))
+        if ((ret = !wine_server_call( req ) && (by_itself || !(reply->flags & 0x80000000))))
         {
             if (key) *key = reply->color_key;
             if (alpha) *alpha = reply->alpha;
-            if (flags) *flags = reply->flags;
+            if (flags) *flags = reply->flags & ~0x80000000;
         }
     }
     SERVER_END_REQ;
 
     return ret;
+}
+
+/*****************************************************************************
+ *           NtUserGetLayeredWindowAttributes (win32u.@)
+ */
+BOOL WINAPI NtUserGetLayeredWindowAttributes( HWND hwnd, COLORREF *key, BYTE *alpha, DWORD *flags )
+{
+    if (!is_window( hwnd ))
+    {
+        RtlSetLastWin32Error( ERROR_INVALID_WINDOW_HANDLE );
+        return FALSE;
+    }
+    if (!(get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED))
+    {
+        RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    return get_layered_attributes( hwnd, key, alpha, flags, FALSE );
 }
 
 /*****************************************************************************
@@ -3848,8 +3872,19 @@ HWND window_from_point( HWND hwnd, POINT pt, INT *hittest, BOOL send_nchittest )
  */
 HWND WINAPI NtUserWindowFromPoint( LONG x, LONG y )
 {
+    extern int myos_win32u_windows_at_point( int x, int y, int dpi, user_handle_t *windows, int room );
     POINT pt = { .x = x, .y = y };
-    INT hittest;
+    user_handle_t windows[64];
+    UINT dpi, raw_dpi;
+    INT hittest, count;
+    HWND ret;
+
+    /* MyOS: a window of another program may lie over ours (window_from_point only knows our own: that is where the messages
+     * of the mouse go that this program gets) */
+    if (!(dpi = get_thread_dpi())) dpi = get_win_monitor_dpi( get_desktop_window(), &raw_dpi );
+    count = myos_win32u_windows_at_point( x, y, dpi, windows, ARRAY_SIZE(windows) );
+    if (count > 0 && (ret = wine_server_ptr_handle( windows[0] )) && !is_current_process_window( ret ))
+        return ret;
     return window_from_point( 0, pt, &hittest, TRUE );
 }
 
@@ -4070,7 +4105,9 @@ BOOL WINAPI NtUserGetWindowPlacement( HWND hwnd, WINDOWPLACEMENT *placement )
     }
     else
     {
-        win->normal_rect = win->rects.window;
+        extern BOOL myos_driver_on_part( HWND hwnd, RECT *before );
+        if (!myos_driver_on_part( hwnd, &win->normal_rect ))        /* MyOS: on a half of the screen it is not at its normal place */
+            win->normal_rect = win->rects.window;
     }
     update_maximized_pos( win );
 
@@ -4248,6 +4285,24 @@ LRESULT myos_take_placement( HWND hwnd, WPARAM wparam, LPARAM lparam )
     ret = set_window_placement( hwnd, &wp, wparam & 0xff );
     set_thread_dpi_awareness_context( context );
     return ret;
+}
+
+/* MyOS: a maximized window gets this size and place and is an ordinary one again (it has been pulled off by its title bar; the calling thread's coordinates) */
+BOOL myos_window_restore_to( HWND hwnd, const RECT *rect )
+{
+    WINDOWPLACEMENT wp = { .length = sizeof(wp), .showCmd = SW_SHOWNOACTIVATE, .rcNormalPosition = *rect };
+    return set_window_placement( hwnd, &wp, PLACE_RECT );
+}
+
+/* MyOS: a window that was dropped at the upper edge of the screen is maximized; it goes back to where it was before it was taken (Windows 11) */
+void myos_window_drop_maximized( HWND hwnd, POINT back )
+{
+    WINDOWPLACEMENT wp = { .length = sizeof(wp) };
+
+    NtUserShowWindow( hwnd, SW_SHOWMAXIMIZED );
+    if (!is_zoomed( hwnd ) || !NtUserGetWindowPlacement( hwnd, &wp )) return;
+    OffsetRect( &wp.rcNormalPosition, back.x - wp.rcNormalPosition.left, back.y - wp.rcNormalPosition.top );
+    set_window_placement( hwnd, &wp, PLACE_RECT );
 }
 
 static BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT flags )
@@ -5226,6 +5281,11 @@ static BOOL set_window_pos_ex( WINDOWPOS *winpos, int parent_x, int parent_y, BO
     UINT orig_flags, context;
     BOOL ret = FALSE;
 
+    if (win_get_flags( winpos->hwnd ) & WIN_MYOS_GOING)
+    {
+        RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
     orig_flags = winpos->flags;
 
     /* First, check z-order arguments.  */
@@ -6327,6 +6387,7 @@ static BOOL show_window( HWND hwnd, INT cmd )
 
     TRACE( "hwnd=%p, cmd=%d, was_visible %d\n", hwnd, cmd, was_visible );
 
+    if (win_get_flags( hwnd ) & WIN_MYOS_GOING) return FALSE;
     context = set_thread_dpi_awareness_context( get_window_dpi_awareness_context( hwnd ));
 
     if ((!(style & (WS_POPUP | WS_CHILD))
@@ -7040,6 +7101,7 @@ HICON WINAPI NtUserInternalGetWindowIcon( HWND hwnd, UINT type )
 static void send_destroy_message( HWND hwnd, BOOL winevent )
 {
     GUITHREADINFO info;
+    DWORD error = RtlGetLastWin32Error();
 
     info.cbSize = sizeof(info);
     if (NtUserGetGUIThreadInfo( GetCurrentThreadId(), &info ))
@@ -7047,13 +7109,16 @@ static void send_destroy_message( HWND hwnd, BOOL winevent )
         if (hwnd == info.hwndCaret) NtUserDestroyCaret();
         if (hwnd == info.hwndActive) activate_other_window( hwnd );
     }
+    RtlSetLastWin32Error( error );
 
     if (hwnd == NtUserGetClipboardOwner()) release_clipboard_owner( hwnd );
 
     if (winevent)
         NtUserNotifyWinEvent( EVENT_OBJECT_DESTROY, hwnd, OBJID_WINDOW, 0 );
 
+    RtlSetLastWin32Error( error );
     send_message( hwnd, WM_DESTROY, 0, 0);
+    error = RtlGetLastWin32Error();
 
     /*
      * This WM_DESTROY message can trigger re-entrant calls to DestroyWindow
@@ -7064,16 +7129,19 @@ static void send_destroy_message( HWND hwnd, BOOL winevent )
         HWND *children;
         int i;
 
-        if (!(children = list_window_children( hwnd ))) return;
-
-        for (i = 0; children[i]; i++)
+        children = list_window_children( hwnd );
+        for (i = 0; children && children[i]; i++)
         {
-            if (is_window( children[i] )) send_destroy_message( children[i], FALSE );
+            if (!is_window( children[i] )) continue;
+            RtlSetLastWin32Error( error );
+            send_destroy_message( children[i], FALSE );
+            error = RtlGetLastWin32Error();
         }
         free( children );
     }
     else
         WARN( "\tdestroyed itself while in WM_DESTROY!\n" );
+    RtlSetLastWin32Error( error );
 }
 
 /***********************************************************************
@@ -7107,6 +7175,7 @@ LRESULT destroy_window( HWND hwnd )
     struct window_surface *surface;
     HMENU menu = 0, sys_menu;
     WND *win;
+    DWORD error = RtlGetLastWin32Error();       /* the last error is the program's: only its own window procedures change it here (probe twicegone) */
     HWND *children, toplevel = NtUserGetAncestor( hwnd, GA_ROOT );
 
     TRACE( "%p\n", hwnd );
@@ -7120,7 +7189,11 @@ LRESULT destroy_window( HWND hwnd )
         for (i = 0; children[i]; i++)
         {
             if (is_current_thread_window( children[i] ))
+            {
+                RtlSetLastWin32Error( error );
                 destroy_window( children[i] );
+                error = RtlGetLastWin32Error();
+            }
             else
                 NtUserMessageCall( children[i], WM_WINE_DESTROYWINDOW, 0, 0,
                                    0, NtUserSendNotifyMessage, FALSE );
@@ -7132,9 +7205,22 @@ LRESULT destroy_window( HWND hwnd )
      * GetAncestor and IsChild still answer; with wineserver the client's own copy of the parent
      * survives the early unlink, here the parent lives in the session data).  Programs look the
      * object that owns a control up through its ancestors in every message, the last one included:
-     * Excel's combo box procedure read a NULL object there and the program ended at its start. */
+     * Excel's combo box procedure read a NULL object there and the program ended at its start.
+     * The parent on the other hand does not list it any more: a program that closes the parent from
+     * a child's WM_NCDESTROY got WM_DESTROY and WM_NCDESTROY for that child again and again. */
+    win_set_flags( hwnd, WIN_MYOS_GOING | WIN_MYOS_LEFT, 0 );
+    myos_win32u_window_leaves( wine_server_user_handle( hwnd ) );
+    RtlSetLastWin32Error( error );
     send_message( hwnd, WM_NCDESTROY, 0, 0 );
+    error = RtlGetLastWin32Error();
+    if (!(win = get_win_ptr( hwnd )) || win == WND_OTHER_PROCESS)       /* it destroyed itself there: all is done */
+    {
+        RtlSetLastWin32Error( ERROR_INVALID_WINDOW_HANDLE );
+        return 0;
+    }
+    release_win_ptr( win );
     core_port_window_gone( hwnd );
+    pointer_window_gone( hwnd );
 
     /* Unlink now so we won't bother with the children later on */
     myos_win32u_set_parent_fast( wine_server_user_handle( hwnd ), 0, NULL, NULL );
@@ -7172,6 +7258,7 @@ LRESULT destroy_window( HWND hwnd )
     user_driver->pDestroyWindow( hwnd );
 
     free_window_handle( hwnd );
+    RtlSetLastWin32Error( error );
     return 0;
 }
 
@@ -7180,6 +7267,7 @@ LRESULT destroy_window( HWND hwnd )
  */
 static BOOL user_destroy_window( HWND hwnd, BOOL winevent )
 {
+    DWORD error = RtlGetLastWin32Error();
     BOOL is_child;
 
     HWND owned = is_current_thread_window( hwnd );
@@ -7210,7 +7298,14 @@ static BOOL user_destroy_window( HWND hwnd, BOOL winevent )
         /* FIXME: clean up palette - see "Internals" p.352 */
     }
 
-    if (!is_window( hwnd )) return TRUE;
+    {
+        DWORD now = RtlGetLastWin32Error();
+        if (!is_window( hwnd ))                 /* destroyed by its parent's WM_PARENTNOTIFY */
+        {
+            RtlSetLastWin32Error( now );
+            return TRUE;
+        }
+    }
 
     /* Hide the window */
     if (get_window_long( hwnd, GWL_STYLE ) & WS_VISIBLE)
@@ -7256,8 +7351,16 @@ static BOOL user_destroy_window( HWND hwnd, BOOL winevent )
         }
     }
 
+    /* programs look at the last error afterwards; Windows leaves it alone for a child, sets 0 for the others and says 1400 when the window was
+     * destroyed by its own WM_DESTROY (measured, probe twicegone) */
+    RtlSetLastWin32Error( is_child ? error : 0 );
+    win_set_flags( hwnd, WIN_MYOS_GOING, 0 );
     send_destroy_message( hwnd, winevent );
-    if (!is_window( hwnd )) return TRUE;
+    if (!is_window( hwnd ))
+    {
+        RtlSetLastWin32Error( ERROR_INVALID_WINDOW_HANDLE );
+        return TRUE;
+    }
 
     destroy_window( hwnd );
     return TRUE;
@@ -7265,9 +7368,7 @@ static BOOL user_destroy_window( HWND hwnd, BOOL winevent )
 
 BOOL WINAPI NtUserDestroyWindow( HWND hwnd )
 {
-    if (!user_destroy_window( hwnd, TRUE )) return FALSE;
-    RtlSetLastWin32Error( 0 );      /* as on Windows (measured, like NtUserShowWindow and NtUserCreateWindowEx): programs look at the error afterwards */
-    return TRUE;
+    return user_destroy_window( hwnd, TRUE );
 }
 
 /*****************************************************************************
@@ -7914,6 +8015,7 @@ HWND WINAPI NtUserCreateWindowEx( DWORD ex_style, UNICODE_STRING *class_name,
     else NtUserSetWindowLongPtr( hwnd, GWLP_ID, (ULONG_PTR)cs.hMenu, FALSE );
 
     release_win_ptr( win );
+    if (parent && (cs.style & WS_CHILD)) ui_state_inherit( hwnd, parent );      /* MyOS: uistate.h */
 
     /* past server/menu, getting DPI */
     win_dpi = get_dpi_for_window( hwnd );
@@ -7957,6 +8059,11 @@ HWND WINAPI NtUserCreateWindowEx( DWORD ex_style, UNICODE_STRING *class_name,
     {
         DbgPrint("[CWE] FAIL at WM_NCCREATE\n");
         WARN( "%p: aborted by WM_NCCREATE\n", hwnd );
+        goto failed;
+    }
+    if (parent && (win_get_flags( parent ) & WIN_MYOS_LEFT))        /* a child for a window that is on its way out */
+    {
+        RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
         goto failed;
     }
 
@@ -8086,7 +8193,11 @@ HWND WINAPI NtUserCreateWindowEx( DWORD ex_style, UNICODE_STRING *class_name,
 
 failed:
     if (probe_cwe) DbgPrint("[CWE-PROBE] failed hwnd=%p class='%s'\n", hwnd, probe_class);
-    destroy_window( hwnd );
+    {
+        DWORD error = RtlGetLastWin32Error();           /* the program wants to know why it got no window */
+        destroy_window( hwnd );
+        RtlSetLastWin32Error( error );
+    }
     set_thread_dpi_awareness_context( context );
     return 0;
 }

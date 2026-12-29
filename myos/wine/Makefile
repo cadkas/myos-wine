@@ -650,7 +650,7 @@ $(WINE_BUILD)/w32u_%.o: $(WIN32U_SRC)/%.c $(WINE_SERVER_HEADERS) $(BACKEND_STAMP
 # the parts of win32u that are headers of ours
 $(WINE_BUILD)/w32u_dibdrv_graphics.o: win32u_myos/sharp_dib.h win32u_myos/sharptext.h win32u_myos/stretch32.h
 $(WINE_BUILD)/w32u_dibdrv_primitives.o $(WINE_BUILD)/w32u_dce.o: win32u_myos/stretch32.h
-$(WINE_BUILD)/w32u_message.o: win32u_myos/coreport.h
+$(WINE_BUILD)/w32u_message.o: win32u_myos/coreport.h win32u_myos/inputsink.h
 
 # Wine win32u dibdrv/ .c → .o
 $(WINE_BUILD)/w32u_dibdrv_%.o: $(WIN32U_SRC)/dibdrv/%.c $(WINE_SERVER_HEADERS) $(BACKEND_STAMP) | dirs

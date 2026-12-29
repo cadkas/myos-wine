@@ -206,6 +206,8 @@ static uint64_t myos_driver_monotonic_us(void)
 #define WM_CMD_BEGIN_CAPTION_DRAG 39
 #define WM_CMD_MAX_HOVER        48
 #define WM_CMD_OWN_SCREEN       56
+#define WM_CMD_FRAME_STATE      57
+#define WM_CMD_RIDE             58      /* this window is seen as a part of another program's window (wm_cmd_ride_t) */
 #define WM_CMD_HOST_HWND        49      /* tells the window manager whose window it shows (userland/front_order.h) */
 #define WM_CMD_SET_NC_TOP       30
 #define WM_CMD_SET_ALPHA        33
@@ -446,6 +448,10 @@ static BOOL is_transient_popup_hwnd( HWND hwnd );
 static uint32_t myos_driver_current_tid( void );
 static BOOL wm_window_owned_by_current_thread( wine_wm_window_t *ww,
                                                uint32_t current_tid );
+extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
+extern RECT map_dpi_rect( RECT rect, UINT dpi_from, UINT dpi_to );
+extern UINT get_window_dpi_awareness_context( HWND hwnd );
+extern UINT set_thread_dpi_awareness_context( UINT context );
 static void sync_wine_window_from_host_geometry( wine_wm_window_t *ww,
                                                  int x, int y, int w, int h,
                                                  UINT flags );
@@ -1569,6 +1575,9 @@ typedef struct wine_wm_window {
     int      framed_sent;         /* what it knows about title bar and border + 1 (0 = nothing yet) */
     enum { LAYERED_BLEND_UNKNOWN, LAYERED_BLEND_OPAQUE, LAYERED_BLEND_PER_PIXEL } layered_blend;
     int      alpha_sent_plus1;    /* last WM_CMD_SET_ALPHA value + 1 (0 = never sent) */
+    int      maximized_sent;      /* the window manager knows that the window is maximized (WM_CMD_FRAME_STATE) */
+    BOOL     on_part;             /* the window manager has put it on a part of the screen (a half), and it is still there; ... */
+    RECT     before_part;         /* ... its place before, in its own coordinates */
     uint32_t layer_pid;           /* the graphics process that may put pictures into this window (myos_layer.h) */
 } wine_wm_window_t;
 
@@ -2657,6 +2666,78 @@ static void finish_own_caption( wine_wm_window_t *ww, RECT *r )
     for (y = bottom; y < r->bottom; y++) memcpy( c + y * w + r->left, c + (bottom - 1) * w + r->left, (size_t)(r->right - r->left) * 4 );
 done:
     InterlockedDecrement( &ww->canvas_users );
+}
+
+/* A program that is drawn at 96 dpi and stretched counts in its own coordinates, the window manager in the screen's pixels. */
+static RECT raw_to_own( HWND hwnd, RECT rect )
+{
+    UINT raw = 0, own = NtUserGetDpiForWindow( hwnd );
+    get_win_monitor_dpi( hwnd, &raw );
+    return raw && own ? map_dpi_rect( rect, raw, own ) : rect;
+}
+static RECT own_to_raw( HWND hwnd, RECT rect )
+{
+    UINT raw = 0, own = NtUserGetDpiForWindow( hwnd );
+    get_win_monitor_dpi( hwnd, &raw );
+    return raw && own ? map_dpi_rect( rect, own, raw ) : rect;
+}
+/* the place a maximized window goes back to, else the one it has (in its own coordinates) */
+static BOOL normal_place( HWND hwnd, RECT *rect )
+{
+    WINDOWPLACEMENT place = { .length = sizeof(place) };
+    UINT context = set_thread_dpi_awareness_context( get_window_dpi_awareness_context( hwnd ) );
+    BOOL ok = NtUserGetWindowPlacement( hwnd, &place );
+    set_thread_dpi_awareness_context( context );
+    *rect = place.rcNormalPosition;
+    return ok;
+}
+
+/* Is the window maximized, and where does it go back to?  The window manager draws the button at the right, brings the window back when it is pulled off by
+ * its title bar and gives it no edges to drag. */
+static void send_frame_state( wine_wm_window_t *ww )
+{
+    int maximized = (ww->style & WS_MAXIMIZE) != 0;
+    wm_cmd_geometry_t cmd;
+
+    if (ww->maximized_sent == maximized || wm_cmd_qid < 0 || (ww->style & WS_MINIMIZE)) return;       /* (minimized it keeps what it was) */
+    memset( &cmd, 0, sizeof(cmd) );
+    cmd.hdr.cmd = WM_CMD_FRAME_STATE;
+    cmd.hdr.window_id = wm_window_id_checked( ww, "frame_state" );
+    cmd.hdr.reply_qid = -1;
+    cmd.hdr.sender_pid = (uint32_t)wm_client_pid;
+    if (!cmd.hdr.window_id) return;
+    if (maximized)
+    {
+        RECT back;
+        if (!normal_place( ww->hwnd, &back )) return;
+        back = own_to_raw( ww->hwnd, back );
+        cmd.x = back.left;
+        cmd.y = back.top;
+        cmd.w = max( 1, back.right - back.left );
+        cmd.h = max( 1, back.bottom - back.top );
+    }
+    if (myos_msgq_try_send( wm_cmd_qid, 1, &cmd, sizeof(cmd) ) >= 0) ww->maximized_sent = maximized;
+}
+
+/* The window manager puts the window on a part of the screen (a half, a zone of the chooser).  As long as it stays there its normal place is the one it had
+ * before: the title bar pulls it off with its old size, and maximized and restored it goes back there (Windows 11, build/apptest/apps/maxwin.c). */
+static void note_on_part( wine_wm_window_t *ww, int x, int y )
+{
+    HWND hwnd = ww->hwnd;
+    RECT place, at = { x, y, x, y };
+
+    if (ww->on_part || !normal_place( hwnd, &place )) return;           /* from one part to another: the place before the first one */
+    at = raw_to_own( hwnd, at );
+    OffsetRect( &place, at.left - place.left, at.top - place.top );
+    ww->before_part = place;
+    ww->on_part = TRUE;
+}
+BOOL myos_driver_on_part( HWND hwnd, RECT *before )
+{
+    wine_wm_window_t *ww = find_wm_window( hwnd );
+    if (!ww || !ww->on_part) return FALSE;
+    if (before) *before = ww->before_part;
+    return TRUE;
 }
 
 static void report_nc_top_to_wm( wine_wm_window_t *ww, const struct window_rects *rects )
@@ -4891,6 +4972,79 @@ struct window_surface *myos_foreign_window_surface( HWND top, const RECT *top_re
 
 #include "myos_layer.h"
 
+/* ---- a window that is seen as a part of another program's window (userland/gui/wm.c, WM_CMD_RIDE) ----
+ * The program that shows it - a web view in a tree of pictures, patch 0238, tree.c place_apply - says where with a few messages: 0 = the window it lies in
+ * (HWND, 0 = none any more), 1 = its place there, 2 + 2 * n and 3 + 2 * n = place and size of a part it must leave free, 0x100 = that was all (how many
+ * parts).  The window manager takes orders about a window from its own program only, and that is this one. */
+#define WM_MYOS_RIDE (WM_WINE_FIRST_DRIVER_MSG + 0x43)
+typedef struct { wm_cmd_header_t hdr; uint32_t hwnd; int32_t x, y; uint32_t holes; struct { int32_t x, y, w, h; } hole[4]; } wm_cmd_ride_t;
+static struct { HWND hwnd; int complete; wm_cmd_ride_t cmd; } ride_table[16];
+static pthread_mutex_t ride_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void ride_send( HWND hwnd, uint32_t window_id )
+{
+    wm_cmd_ride_t cmd;
+    int found = 0;
+
+    if (!window_id || wm_cmd_qid < 0) return;
+    pthread_mutex_lock( &ride_mutex );
+    for (int i = 0; i < ARRAY_SIZE(ride_table); i++)
+        if (ride_table[i].hwnd == hwnd && ride_table[i].complete) { cmd = ride_table[i].cmd; found = 1; }
+    pthread_mutex_unlock( &ride_mutex );
+    if (!found) return;
+    cmd.hdr.cmd = WM_CMD_RIDE;
+    cmd.hdr.window_id = window_id;
+    cmd.hdr.reply_qid = -1;
+    cmd.hdr.sender_pid = (uint32_t)wm_client_pid;
+    myos_msgq_send( wm_cmd_qid, 1, &cmd, sizeof(cmd) );
+}
+
+static LRESULT ride_message( HWND hwnd, WPARAM wparam, LPARAM lparam )
+{
+    int slot = -1, complete = 0, a = (short)LOWORD( lparam ), b = (short)HIWORD( lparam );
+    wine_wm_window_t *ww;
+
+    pthread_mutex_lock( &ride_mutex );
+    for (int i = 0; i < ARRAY_SIZE(ride_table); i++)
+    {
+        if (ride_table[i].hwnd == hwnd) { slot = i; break; }
+        if (slot < 0 && !ride_table[i].hwnd) slot = i;
+    }
+    if (slot >= 0)
+    {
+        wm_cmd_ride_t *cmd = &ride_table[slot].cmd;
+
+        if (!wparam)
+        {
+            memset( &ride_table[slot], 0, sizeof(ride_table[slot]) );
+            ride_table[slot].hwnd = hwnd;
+            cmd->hwnd = (uint32_t)lparam;
+        }
+        else if (wparam == 1) { cmd->x = a; cmd->y = b; }
+        else if (wparam < 2 + 2 * ARRAY_SIZE(cmd->hole))
+        {
+            if (wparam & 1) { cmd->hole[(wparam - 2) / 2].w = a; cmd->hole[(wparam - 2) / 2].h = b; }
+            else { cmd->hole[(wparam - 2) / 2].x = a; cmd->hole[(wparam - 2) / 2].y = b; }
+        }
+        else if (wparam == 0x100)
+        {
+            cmd->holes = min( (uint32_t)lparam, (uint32_t)ARRAY_SIZE(cmd->hole) );
+            complete = ride_table[slot].complete = 1;
+        }
+    }
+    pthread_mutex_unlock( &ride_mutex );
+    if (complete && (ww = find_wm_window( hwnd ))) ride_send( hwnd, wm_window_id_checked( ww, "ride" ) );
+    return 0;
+}
+
+static void ride_forget( HWND hwnd )
+{
+    pthread_mutex_lock( &ride_mutex );
+    for (int i = 0; i < ARRAY_SIZE(ride_table); i++)
+        if (ride_table[i].hwnd == hwnd) memset( &ride_table[i], 0, sizeof(ride_table[i]) );
+    pthread_mutex_unlock( &ride_mutex );
+}
+
 /* owner side: copy the rectangle another process painted into our window */
 static LRESULT myos_window_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
 {
@@ -4941,6 +5095,7 @@ static LRESULT myos_window_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         return 0;
     }
     if (msg == WM_MYOS_LAYER_ATTACH) return layer_attach( hwnd, wparam, lparam );
+    if (msg == WM_MYOS_RIDE) return ride_message( hwnd, wparam, lparam );
     if (msg != WM_MYOS_FOREIGN_PAINT) return 0;
 
     pthread_mutex_lock( &cache_mutex );
@@ -5087,7 +5242,6 @@ static BOOL myos_create_window( HWND hwnd )
 /* MyOS (2026-12-21): the window manager works in physical pixels.  A window of a DPI-unaware program
  * (MYOS_DPI_SCALE_UNAWARE) keeps its rectangles at 96 DPI inside Wine; the host window takes them mapped to
  * the monitor's DPI (dce.c stretches the picture into a surface of that size). */
-extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
 extern UINT set_thread_dpi_awareness_context( UINT context );
 static BOOL get_raw_window_rect( HWND hwnd, RECT *rect )
 {
@@ -5297,6 +5451,7 @@ static wine_wm_window_t *create_wm_window_for_hwnd( HWND hwnd, const RECT *rect 
         host.x = (int)(UINT_PTR)hwnd;
         myos_msgq_send( wm_cmd_qid, 1, &host, sizeof(host) );
     }
+    ride_send( hwnd, reply.window_id );
 
     DbgPrint("[DRV] WM window hwnd=%p → wm_id=%u canvas=%p %ux%u client=(%d,%d,%d,%d) evq=%d\n",
              hwnd, ww->wm_window_id, ww->canvas, ww->canvas_w, ww->canvas_h,
@@ -5313,6 +5468,7 @@ static void myos_destroy_window( HWND hwnd )
 {
     wine_wm_window_t *ww = find_wm_window( hwnd );
     layer_child_changed( hwnd, TRUE, TRUE );
+    ride_forget( hwnd );
     if (!ww) return;
 
     if (hwnd_is_combo_related( hwnd ))
@@ -5782,6 +5938,7 @@ static void myos_window_pos_changed( HWND hwnd, HWND insert_after, HWND owner_hw
     }
     ww->log_dialog = dialog_probe_hwnd( hwnd );
     report_nc_top_to_wm( ww, rects );
+    send_frame_state( ww );
 
     if (created_host)
     {
@@ -5872,6 +6029,7 @@ static void myos_window_pos_changed( HWND hwnd, HWND insert_after, HWND owner_hw
         if ((!(swp_flags & SWP_NOMOVE) && pos_changed) ||
             (!(swp_flags & SWP_NOSIZE) && size_changed))
         {
+            if (!ww->host_sync_depth) ww->on_part = FALSE;              /* the program itself has moved it */
             if (combo_related)
             {
                 char cls_name[64];
@@ -6826,6 +6984,7 @@ static void send_window_keyboard_hardware( wine_wm_window_t *ww, const myos_even
         set_wine_shift( ww, FALSE, FALSE );
 }
 
+#define LEAVES_MAXIMIZED 0x80000000u    /* in the flags: pulled off by its title bar, or put on a half of the screen - it is not maximized any more */
 static void sync_wine_window_from_host_geometry( wine_wm_window_t *ww,
                                                  int x, int y, int w, int h,
                                                  UINT flags )
@@ -6864,10 +7023,20 @@ static void sync_wine_window_from_host_geometry( wine_wm_window_t *ww,
     /* This mirrors geometry that the host window manager has already applied.
      * Host events are drained only by the owning thread, so this keeps Wine's
      * local WND state in sync without the old cross-thread SetWindowPos wait. */
-    setpos_flags = flags | SWP_NOZORDER | SWP_NOACTIVATE |
+    setpos_flags = (flags & ~LEAVES_MAXIMIZED) | SWP_NOZORDER | SWP_NOACTIVATE |
                    SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
     {   /* the host's geometry is in physical pixels = per-monitor-aware coordinates */
         UINT old_ctx = set_thread_dpi_awareness_context( NTUSER_DPI_PER_MONITOR_AWARE );
+        if ((flags & LEAVES_MAXIMIZED) && (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MAXIMIZE))
+        {
+            extern BOOL myos_window_restore_to( HWND hwnd, const RECT *rect );
+            RECT rect = { x, y, x + w, y + h };
+            rect = raw_to_own( hwnd, rect );
+            ww->maximized_sent = 0;                     /* the window manager knows already */
+            set_thread_dpi_awareness_context( get_window_dpi_awareness_context( hwnd ) );
+            myos_window_restore_to( hwnd, &rect );
+            set_thread_dpi_awareness_context( NTUSER_DPI_PER_MONITOR_AWARE );
+        }
         setpos_status = NtUserSetWindowPos( hwnd, 0, x, y, w, h, setpos_flags ) ?
                         0 : (int)STATUS_UNSUCCESSFUL;
         set_thread_dpi_awareness_context( old_ctx );
@@ -7108,9 +7277,13 @@ static BOOL process_wm_events( void )
                 flush_pending_wm_mouse_move( ww, &pending_mouse_move,
                                              &pending_mouse_move_valid );
                 if (wm_window_owned_by_current_thread( ww, current_tid ))
+                {
+                    if (ev.button) note_on_part( ww, (short)LOWORD( ev.timestamp ), (short)HIWORD( ev.timestamp ) );
+                    else ww->on_part = FALSE;
                     sync_wine_window_from_host_geometry(
                         ww, ev.mouse_dx, ev.mouse_dy,
-                        ev.mouse_x, ev.mouse_y, 0 );
+                        ev.mouse_x, ev.mouse_y, ev.key ? 0 : LEAVES_MAXIMIZED );
+                }
                 break;
 
             case EVENT_PAINT:
@@ -7128,9 +7301,36 @@ static BOOL process_wm_events( void )
                 flush_pending_wm_mouse_move( ww, &pending_mouse_move,
                                              &pending_mouse_move_valid );
                 if (wm_window_owned_by_current_thread( ww, current_tid ))
+                {
+                    if (ev.mouse_x != ww->host_x || ev.mouse_y != ww->host_y) ww->on_part = FALSE;
                     sync_wine_window_from_host_geometry(
                         ww, ev.mouse_x, ev.mouse_y,
                         ww->host_w, ww->host_h, SWP_NOSIZE );
+                }
+                break;
+
+            case 24: /* EVENT_SYSCOMMAND: the button in the title bar, a double click there, a drop at the upper edge ...: the program does it itself */
+                flush_pending_wm_mouse_move( ww, &pending_mouse_move,
+                                             &pending_mouse_move_valid );
+                if (!ev.button) server_shim_post_message( hwnd_val, WM_SYSCOMMAND, ev.key, MAKELPARAM( ev.mouse_x, ev.mouse_y ) );
+                else if (wm_window_owned_by_current_thread( ww, current_tid ))
+                {
+                    extern void myos_window_drop_maximized( HWND hwnd, POINT back );
+                    HWND dropped = ww->hwnd;
+                    wine_wm_window_t *now;
+                    RECT at = { ev.mouse_dx, ev.mouse_dy, ev.mouse_dx, ev.mouse_dy };
+                    POINT back;
+                    UINT old_ctx = set_thread_dpi_awareness_context( get_window_dpi_awareness_context( dropped ) );
+                    at = raw_to_own( dropped, at );
+                    back.x = at.left; back.y = at.top;
+                    myos_window_drop_maximized( dropped, back );
+                    set_thread_dpi_awareness_context( old_ctx );
+                    if ((now = find_wm_window( dropped )) && (now->style & WS_MAXIMIZE))
+                    {
+                        now->maximized_sent = 0;                /* the place it goes back to is another one now */
+                        send_frame_state( now );
+                    }
+                }
                 break;
 
             case 23: /* EVENT_DISPLAY: the screen has another size (WM_DISPLAYCHANGE comes from the window server) */
@@ -7180,7 +7380,7 @@ static BOOL process_wm_events( void )
                  * taskbar, Firefox came back as a full-size frame with the 160-pixel icon
                  * window painted in its corner (2026-11-10).  Ask the window to restore
                  * itself like the Windows taskbar does. */
-                if (NtUserGetWindowLongW( ww->hwnd, GWL_STYLE ) & (ev.key == 1 ? WS_MINIMIZE | WS_MAXIMIZE : WS_MINIMIZE))
+                if (NtUserGetWindowLongW( ww->hwnd, GWL_STYLE ) & WS_MINIMIZE)
                 {
                     ww->host_minimized = 0;
                     ww->host_restore_pending = 0;

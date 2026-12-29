@@ -195,7 +195,7 @@ static int myos_update_section_meta_from_mapping(int mapping_id, ULONG attribute
     m->generation = info.generation;
     m->size = info.size;
     m->attributes = attributes;
-    m->allows = info.protect;
+    m->allows = info.protect & 0xffff;
     m->access = SECTION_MAY_ALL;
     memset(&m->image_info, 0, sizeof(m->image_info));
     m->path[0] = '\0';
@@ -237,6 +237,22 @@ static int myos_section_meta_is_current(int mapping_id)
         return 0;
     }
     return 1;
+}
+
+/* What stands for a thing with a kernel object of its own on Windows is a section here, and says so when it is asked for its kind: the browser behind web views
+ * (WebView2 from version 159 on) takes a composition visual from its host only when NtQueryObject calls it "Composition" - WhatsApp's window stayed empty.
+ * dcomp.dll makes such a section with a flag Windows does not know (SECTION_KIND_*); the kernel keeps it above the protection, so every copy in every process
+ * has it.  Measured: build/apptest/apps/objkind.c */
+#define SECTION_KIND_FLAGS       0x00300000u
+#define SECTION_KIND_COMPOSITION 0x00100000u
+#define SECTION_KIND_OF(protect) (((protect) << 4) & SECTION_KIND_FLAGS)
+
+const WCHAR *ntdll_section_type_name(HANDLE handle)
+{
+    myos_file_mapping_info_t info;
+
+    if (myos_query_file_mapping(myos_nth_section_id(handle), &info) >= 0 && SECTION_KIND_OF(info.protect) == SECTION_KIND_COMPOSITION) return L"Composition";
+    return L"Section";
 }
 
 static void myos_section_meta_set_name(int mapping_id, const char *name)
@@ -6002,7 +6018,7 @@ NTSTATUS __stdcall NtCreateSection(
         if (sd_heap) myos_free(sd_heap);
         if (h == -2) return STATUS_ACCESS_DENIED;
     } else
-        h = myos_create_file_mapping(NULL, fd, prot, size);
+        h = myos_create_file_mapping(NULL, fd, fd < 0 ? prot | (int)((AllocationAttributes & SECTION_KIND_FLAGS) >> 4) : prot, size);
     if (has_name) virtual_debug_salmon_section("NtCreateSection create", name, h, (int)size);
     /* SEC_RESERVE, pagefile-backed: every page starts reserved (see NtQueryVirtualMemory) */
     if (h >= 0 && fd < 0 && (AllocationAttributes & 0x04000000u) && !(AllocationAttributes & SEC_IMAGE))
@@ -6044,7 +6060,7 @@ NTSTATUS __stdcall NtCreateSection(
             sm->used = 1;
             myos_section_meta_stamp(h);
             sm->size = size;
-            sm->attributes = AllocationAttributes;
+            sm->attributes = AllocationAttributes & ~SECTION_KIND_FLAGS;
             sm->allows = allows | (ULONG)prot;
             sm->access = access | myos_section_access(DesiredAccess);
             if (has_name) myos_section_meta_set_name(h, name);

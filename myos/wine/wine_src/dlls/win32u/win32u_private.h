@@ -144,6 +144,12 @@ extern LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid, UI
                                               PDWORD_PTR res_ptr );
 extern LRESULT send_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam );
 extern BOOL send_notify_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL ansi );
+extern void ui_state_inherit( HWND hwnd, HWND parent );          /* MyOS: win32u_myos/uistate.h */
+extern LONG myos_last_input_by_key;
+extern BOOL menu_shows_letters(void);
+extern BOOL set_menu_letters( BOOL show );
+extern void show_menu_letters( HWND hwnd, BOOL show );
+extern void redraw_menu_bar( HWND hwnd );                             /* MyOS: menu.c */
 extern LRESULT send_message_timeout( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
                                      UINT flags, UINT timeout, BOOL ansi );
 extern size_t user_message_size( HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,

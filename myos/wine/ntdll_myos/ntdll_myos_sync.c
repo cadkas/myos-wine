@@ -3980,16 +3980,6 @@ typedef struct _RTL_RUN_ONCE {
 
 #define RTL_RUN_ONCE_INIT {0}
 
-typedef struct _SINGLE_LIST_ENTRY {
-    struct _SINGLE_LIST_ENTRY *Next;
-} SINGLE_LIST_ENTRY, *PSLIST_ENTRY;
-
-typedef struct _SLIST_HEADER {
-    PSLIST_ENTRY Next;
-    USHORT Depth;
-    USHORT Sequence;
-} SLIST_HEADER, *PSLIST_HEADER;
-
 typedef struct _RTL_RWLOCK {
     HANDLE mutex;
     LONG owners;
@@ -5759,78 +5749,7 @@ ULONG __stdcall RtlRunOnceExecuteOnce(
     return RtlInitOnceExecuteOnce(once, func, parameter, context);
 }
 
-void __stdcall RtlInitializeSListHead(PSLIST_HEADER list)
-{
-    if (!list) return;
-    list->Next = NULL;
-    list->Depth = 0;
-    list->Sequence = 0;
-}
-
-USHORT __stdcall RtlQueryDepthSList(PSLIST_HEADER list)
-{
-    return list ? list->Depth : 0;
-}
-
-PSLIST_ENTRY __stdcall RtlFirstEntrySList(const SLIST_HEADER *list)
-{
-    return list ? list->Next : NULL;
-}
-
-PSLIST_ENTRY __stdcall RtlInterlockedFlushSList(PSLIST_HEADER list)
-{
-    PSLIST_ENTRY first;
-    if (!list) return NULL;
-    first = list->Next;
-    list->Next = NULL;
-    list->Depth = 0;
-    list->Sequence++;
-    return first;
-}
-
-PSLIST_ENTRY __stdcall RtlInterlockedPushEntrySList(PSLIST_HEADER list, PSLIST_ENTRY entry)
-{
-    PSLIST_ENTRY old;
-    if (!list || !entry) return NULL;
-    old = list->Next;
-    entry->Next = old;
-    list->Next = entry;
-    list->Depth++;
-    list->Sequence++;
-    return old;
-}
-
-PSLIST_ENTRY __stdcall RtlInterlockedPopEntrySList(PSLIST_HEADER list)
-{
-    PSLIST_ENTRY first;
-    if (!list) return NULL;
-    first = list->Next;
-    if (first) {
-        list->Next = first->Next;
-        if (list->Depth) list->Depth--;
-        list->Sequence++;
-    }
-    return first;
-}
-
-PSLIST_ENTRY __stdcall RtlInterlockedPushListSListEx(
-    PSLIST_HEADER list, PSLIST_ENTRY first, PSLIST_ENTRY last, ULONG count)
-{
-    PSLIST_ENTRY old;
-    if (!list || !first || !last) return NULL;
-    old = list->Next;
-    last->Next = old;
-    list->Next = first;
-    list->Depth = (USHORT)(list->Depth + count);
-    list->Sequence++;
-    return old;
-}
-
-PSLIST_ENTRY __attribute__((fastcall)) RtlInterlockedPushListSList(
-    PSLIST_HEADER list, PSLIST_ENTRY first, PSLIST_ENTRY last, ULONG count)
-{
-    return RtlInterlockedPushListSListEx(list, first, last, count);
-}
+/* (The list functions - RtlInterlockedPushEntrySList and the others - are Wine's, dlls/ntdll/rtl.c: these here were not atomic and never used.) */
 
 ULONG __stdcall RtlSetCriticalSectionSpinCount(RTL_CRITICAL_SECTION *crit, ULONG spincount)
 {

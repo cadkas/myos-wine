@@ -727,7 +727,10 @@ static const WCHAR *object_type_name_for_handle(HANDLE handle)
         extern int console_is_handle(HANDLE h);
         extern int ntdll_afd_is_handle(HANDLE h);
         extern int ntdll_section_handle_is_valid(HANDLE h);
-        if (ntdll_section_handle_is_valid(handle)) return L"Section";
+        extern const WCHAR *ntdll_section_type_name(HANDLE h);
+        extern int ntdll_registry_handle_in_range(HANDLE h);
+        if (ntdll_section_handle_is_valid(handle)) return ntdll_section_type_name(handle);
+        if (ntdll_registry_handle_in_range(handle)) return L"Key";
         if (console_is_handle(handle)) return L"File";
         if (ntdll_afd_is_handle(handle)) return L"File";
     }
@@ -1284,8 +1287,10 @@ NTSTATUS __stdcall NtQuerySystemInformation(
     DBG_END_ARGS();
     switch (SystemInformationClass) {
         case SystemBasicInformation: {
+            if (ReturnLength) *ReturnLength = sizeof(SYSTEM_BASIC_INFORMATION);
             if (SystemInformationLength < sizeof(SYSTEM_BASIC_INFORMATION))
-                return STATUS_BUFFER_TOO_SMALL;
+                return STATUS_INFO_LENGTH_MISMATCH;
+            if (!SystemInformation) return STATUS_ACCESS_VIOLATION;
             SYSTEM_BASIC_INFORMATION *info = (SYSTEM_BASIC_INFORMATION *)SystemInformation;
             memset(info, 0, sizeof(*info));
             ULONG total_pages = myos_get_total_pages();
@@ -1471,11 +1476,11 @@ NTSTATUS __stdcall NtQuerySystemInformation(
 
         case SystemPerformanceInformation: {  /* 2 — zeroed struct is acceptable */
             /* SYSTEM_PERFORMANCE_INFORMATION is ~312 bytes; callers just want a valid struct. */
-            if (!SystemInformation) return STATUS_ACCESS_VIOLATION;
             if (SystemInformationLength < 312) {
                 if (ReturnLength) *ReturnLength = 312;
                 return STATUS_INFO_LENGTH_MISMATCH;
             }
+            if (!SystemInformation) return STATUS_ACCESS_VIOLATION;
             memset(SystemInformation, 0, SystemInformationLength);
             {
                 /* AvailablePages / TotalCommitLimit / TotalCommittedPages feed
@@ -1850,14 +1855,78 @@ NTSTATUS __stdcall NtQuerySystemInformation(
             return STATUS_SUCCESS;
         }
 
-        default:
-            /* Unknown class — return zeroed buffer + SUCCESS. Wine's loader
-             * path treats NOT_IMPLEMENTED as fatal during DLL init (cryptbase
-             * etc.), so we prefer to soft-stub unknown classes. */
+        case (SYSTEM_INFORMATION_CLASS)58: {  /* SystemRecommendedSharedDataAlignment: how far apart the data of two processors should lie */
+            /* A zero here (the default below) made CoreMessagingXP.dll (WinUI 3) take every block it had just sent for free: the next message
+             * was written over the one before, and WhatsApp ended a few seconds after the first movement of the mouse. */
+#if defined(__aarch64__) && !defined(__arm64ec__)
+            ULONG apart = 128;                          /* measured on Windows 11 for ARM */
+#else
+            ULONG apart = 64;
+#endif
+            if (ReturnLength) *ReturnLength = sizeof(apart);
+            if (SystemInformationLength < sizeof(apart)) return STATUS_INFO_LENGTH_MISMATCH;
+            if (!SystemInformation) return STATUS_ACCESS_VIOLATION;
+            memcpy(SystemInformation, &apart, sizeof(apart));
+            return STATUS_SUCCESS;
+        }
+
+        default: {
+            /* what Windows 11 says to a class it does not have, does not carry out or does not give to ordinary programs (measured: probe sysclass) */
+            static const unsigned char no_class[] = { 20, 26, 27, 30, 32, 34, 38, 39, 40, 41, 46, 47, 48, 49, 52, 54, 67, 68, 71, 74, 75, 78, 82, 84, 85, 89,
+                93, 94, 97, 104, 106, 110, 111, 121, 125, 127, 129, 130, 131, 132, 142, 146, 152, 155, 161, 168, 170, 176, 177, 180, 187, 191, 203, 204,
+                205, 210, 211, 212, 217, 218, 219, 220, 222, 223, 224, 225, 226, 231, 233, 238, 239, 240, 242, 245, 246, 248, 249, 251, 254, 255 };
+            static const unsigned char no_code[] = { 4, 10, 13, 14, 15, 19, 25, 29, 96 };
+            static const unsigned char no_access[] = { 56, 148, 162, 167, 173, 209, 235 };
+            static const unsigned char no_support[] = { 6, 69, 95, 124, 135, 198, 232, 237 };
+            static const unsigned char needs_query[] = { 72, 160, 175, 178, 181, 185, 230 };      /* these belong to NtQuerySystemInformationEx */
+            static const unsigned char no_privilege[] = { 133, 214, 215, 247 };
+            static ULONG told[8];
+            ULONG cls = (ULONG)SystemInformationClass, i;
+            for (i = 0; i < sizeof(no_class); i++) if (no_class[i] == cls) return STATUS_INVALID_INFO_CLASS;
+            for (i = 0; i < sizeof(no_code); i++) if (no_code[i] == cls) return STATUS_NOT_IMPLEMENTED;
+            for (i = 0; i < sizeof(no_access); i++) if (no_access[i] == cls) return STATUS_ACCESS_DENIED;
+            for (i = 0; i < sizeof(no_support); i++) if (no_support[i] == cls) return STATUS_NOT_SUPPORTED;
+            for (i = 0; i < sizeof(needs_query); i++) if (needs_query[i] == cls) return STATUS_INVALID_PARAMETER;
+            for (i = 0; i < sizeof(no_privilege); i++) if (no_privilege[i] == cls) return STATUS_PRIVILEGE_NOT_HELD;
+            if (cls >= 256) return STATUS_INVALID_INFO_CLASS;
+            /* Windows has the class, this file has not: zeros, as ever - but not without a word (once per process and class) */
+            if (!(__sync_fetch_and_or(&told[cls >> 5], 1u << (cls & 31)) & (1u << (cls & 31)))) {
+                extern int ntdll_myos_current_process_id(void);
+                char msg[128];
+                snprintf(msg, sizeof(msg), "[NTDLL] system information class %u is missing here: %u zero bytes given (pid %d)\n", (unsigned)cls,
+                         (unsigned)SystemInformationLength, ntdll_myos_current_process_id());
+                myos_print(msg);
+            }
+            {
+                /* the length Windows wants to have for it, where that is always the same one: { class, length, 1 = "buffer too small" instead of
+                 * "wrong length", 2 = for each processor, 4 = exactly this length } */
+                static const struct { unsigned short cls, len, kind; } known[] = {
+                    { 7, 24, 4 }, { 21, 64, 0 }, { 24, 20, 4 }, { 33, 16, 0 }, { 36, 48, 0 }, { 42, 48, 2 }, { 43, 24, 0 }, { 50, 8, 4 },
+                    { 59, 4, 4 }, { 61, 80, 2 }, { 65, 4, 0 }, { 70, 4, 4 }, { 80, 176, 0 }, { 81, 64, 0 }, { 83, 8, 3 }, { 86, 40, 0 }, { 87, 8, 4 },
+                    { 92, 40, 4 }, { 98, 64, 1 }, { 99, 60, 1 }, { 100, 56, 0 }, { 108, 8, 3 }, { 112, 16, 1 }, { 114, 64, 4 }, { 115, 8, 0 },
+                    { 116, 40, 1 }, { 117, 1096, 4 }, { 119, 64, 0 }, { 120, 64, 0 }, { 122, 8, 4 }, { 123, 32, 4 }, { 126, 32, 4 }, { 134, 32, 4 },
+                    { 136, 48, 4 }, { 137, 48, 4 }, { 138, 176, 1 }, { 141, 72, 6 }, { 143, 24, 0 }, { 145, 2, 0 }, { 147, 1, 4 }, { 151, 4, 0 },
+                    { 153, 32, 0 }, { 154, 32, 0 }, { 156, 128, 4 }, { 157, 24, 0 }, { 158, 1, 0 }, { 163, 1, 0 }, { 164, 32, 4 }, { 165, 16, 4 },
+                    { 166, 8, 0 }, { 171, 460, 0 }, { 182, 56, 4 }, { 184, 24, 4 }, { 192, 32, 0 }, { 193, 8, 1 }, { 195, 8, 0 }, { 196, 4, 0 },
+                    { 197, 8, 0 }, { 200, 64, 1 }, { 201, 8, 0 }, { 202, 1, 4 }, { 206, 8, 4 }, { 207, 4, 4 }, { 213, 8, 0 }, { 216, 32, 4 },
+                    { 221, 4, 4 }, { 227, 1, 4 }, { 236, 4, 4 }, { 243, 16, 0 }, { 250, 16, 0 }, { 253, 12, 0 } };
+                for (i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+                    ULONG need = known[i].len;
+                    if (known[i].cls != cls) continue;
+                    if (known[i].kind & 2) need *= ntdll_myos_cpu_count();
+                    if (ReturnLength) *ReturnLength = need;
+                    if ((known[i].kind & 4) && SystemInformationLength != need) return STATUS_INFO_LENGTH_MISMATCH;
+                    if (SystemInformationLength < need) return (known[i].kind & 1) ? STATUS_BUFFER_TOO_SMALL : STATUS_INFO_LENGTH_MISMATCH;
+                    if (!SystemInformation) return STATUS_ACCESS_VIOLATION;
+                    memset(SystemInformation, 0, need);
+                    return STATUS_SUCCESS;
+                }
+            }
             if (SystemInformation && SystemInformationLength > 0)
                 memset(SystemInformation, 0, SystemInformationLength);
             if (ReturnLength) *ReturnLength = SystemInformationLength;
             return STATUS_SUCCESS;
+        }
     }
 }
 
