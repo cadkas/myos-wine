@@ -900,6 +900,19 @@ struct d2d_effect
     size_t input_count;
 };
 
+/* MyOS (0265): how much of each pixel a shape covers (mask.c) */
+struct d2d_mask
+{
+    int left, top, width, height;
+    BYTE *bits;
+};
+
+HRESULT d2d_mask_create_fill(ID2D1Geometry *geometry, const D2D1_MATRIX_3X2_F *transform, BOOL smooth, const RECT *clip,
+        struct d2d_mask *mask);
+HRESULT d2d_mask_create_stroke(ID2D1Geometry *geometry, float width, const struct d2d_stroke_style *style,
+        const D2D1_MATRIX_3X2_F *transform, float unit, BOOL smooth, const RECT *clip, struct d2d_mask *mask);
+void d2d_mask_free(struct d2d_mask *mask);
+
 /* MyOS (0264): effect_draw.c */
 struct d2d_effect *d2d_effect_from_image(ID2D1Image *image);
 HRESULT d2d_effect_render(struct d2d_effect *effect, struct d2d_device_context *context, float scale, const RECT *need,

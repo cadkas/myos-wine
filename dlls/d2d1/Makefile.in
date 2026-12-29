@@ -19,6 +19,7 @@ SOURCES = \
 	geometry.c \
 	hwnd_render_target.c \
 	layer.c \
+	mask.c \
 	mesh.c \
 	outline.c \
 	private.c \

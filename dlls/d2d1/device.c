@@ -975,7 +975,7 @@ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *contex
     return S_OK;
 }
 
-static void d2d_device_context_draw_geometry(struct d2d_device_context *render_target,
+static void d2d_device_context_draw_geometry_faces(struct d2d_device_context *render_target,
         const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width)
 {
     D3D11_SUBRESOURCE_DATA buffer_data;
@@ -1096,6 +1096,9 @@ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_t
     }
 }
 
+static void d2d_device_context_draw_geometry(struct d2d_device_context *context, const struct d2d_geometry *geometry,
+        struct d2d_brush *brush, float stroke_width, const struct d2d_stroke_style *style);
+
 static void STDMETHODCALLTYPE d2d_device_context_DrawGeometry(ID2D1DeviceContext6 *iface,
         ID2D1Geometry *geometry, ID2D1Brush *brush, float stroke_width, ID2D1StrokeStyle *stroke_style)
 {
@@ -1123,19 +1126,10 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawGeometry(ID2D1DeviceContext
         return;
     }
 
-    if (stroke_style)
-        FIXME("Ignoring stroke style %p.\n", stroke_style);
-
-    if (stroke_style_impl)
-    {
-        if (stroke_style_impl->desc.transformType == D2D1_STROKE_TRANSFORM_TYPE_FIXED)
-            stroke_width /= context->drawing_state.transform.m11;
-    }
-
-    d2d_device_context_draw_geometry(context, geometry_impl, brush_impl, stroke_width);
+    d2d_device_context_draw_geometry(context, geometry_impl, brush_impl, stroke_width, stroke_style_impl);
 }
 
-static void d2d_device_context_fill_geometry(struct d2d_device_context *render_target,
+static void d2d_device_context_fill_geometry_faces(struct d2d_device_context *render_target,
         const struct d2d_geometry *geometry, struct d2d_brush *brush, struct d2d_brush *opacity_brush)
 {
     D3D11_SUBRESOURCE_DATA buffer_data;
@@ -1228,6 +1222,160 @@ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_t
 
         ID3D11Buffer_Release(vb);
     }
+}
+
+/* MyOS (0265): the brush, where the mask lets it through.  It is laid over the pixels of the target. */
+static void d2d_device_context_draw_mask(struct d2d_device_context *context, const struct d2d_mask *mask,
+        struct d2d_brush *brush)
+{
+    static const D2D1_MATRIX_3X2_F identity = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
+    static const D2D1_BITMAP_BRUSH_PROPERTIES1 bitmap_brush_desc = {D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP,
+            D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR};
+    D2D1_MATRIX_3X2_F transform = context->drawing_state.transform, brush_transform = brush->transform, m, scale = identity;
+    float dpi_x = context->desc.dpiX, dpi_y = context->desc.dpiY;
+    D2D1_SIZE_U size = {mask->width, mask->height};
+    ID2D1RectangleGeometry *geometry;
+    D2D1_BITMAP_PROPERTIES1 desc;
+    D2D1_BRUSH_PROPERTIES brush_desc;
+    struct d2d_brush *mask_brush;
+    struct d2d_bitmap *bitmap;
+    D2D1_RECT_F rect;
+    HRESULT hr;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.pixelFormat.format = DXGI_FORMAT_A8_UNORM;
+    desc.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    desc.dpiX = desc.dpiY = 96.0f;
+    if (FAILED(hr = d2d_bitmap_create(context, size, mask->bits, mask->width, &desc, &bitmap)))
+    {
+        d2d_device_context_set_error(context, hr);
+        return;
+    }
+    brush_desc.opacity = 1.0f;
+    brush_desc.transform = identity;
+    brush_desc.transform._31 = mask->left;
+    brush_desc.transform._32 = mask->top;
+    d2d_rect_set(&rect, mask->left, mask->top, mask->left + mask->width, mask->top + mask->height);
+    if (SUCCEEDED(hr = d2d_bitmap_brush_create(context->factory, (ID2D1Bitmap *)&bitmap->ID2D1Bitmap1_iface,
+            &bitmap_brush_desc, &brush_desc, &mask_brush)))
+    {
+        if (SUCCEEDED(hr = ID2D1Factory_CreateRectangleGeometry(context->factory, &rect, &geometry)))
+        {
+            scale._11 = dpi_x / 96.0f;
+            scale._22 = dpi_y / 96.0f;
+            m = brush_transform;
+            d2d_matrix_multiply(&m, &transform);
+            d2d_matrix_multiply(&m, &scale);
+            brush->transform = m;
+            context->drawing_state.transform = identity;
+            context->desc.dpiX = context->desc.dpiY = 96.0f;
+            d2d_device_context_fill_geometry_faces(context, unsafe_impl_from_ID2D1Geometry((ID2D1Geometry *)geometry),
+                    brush, mask_brush);
+            context->desc.dpiX = dpi_x;
+            context->desc.dpiY = dpi_y;
+            context->drawing_state.transform = transform;
+            brush->transform = brush_transform;
+            ID2D1RectangleGeometry_Release(geometry);
+        }
+        ID2D1Brush_Release(&mask_brush->ID2D1Brush_iface);
+    }
+    ID2D1Bitmap1_Release(&bitmap->ID2D1Bitmap1_iface);
+    if (FAILED(hr))
+        d2d_device_context_set_error(context, hr);
+}
+
+/* where the shape lies on the target, and which part of the target is drawn on */
+static void d2d_device_context_get_pixel_transform(const struct d2d_device_context *context, D2D1_MATRIX_3X2_F *m, RECT *clip)
+{
+    D2D1_MATRIX_3X2_F scale = {{{context->desc.dpiX / 96.0f, 0.0f, 0.0f, context->desc.dpiY / 96.0f, 0.0f, 0.0f}}};
+    D3D11_RECT scissor;
+
+    *m = context->drawing_state.transform;
+    d2d_matrix_multiply(m, &scale);
+    d2d_device_context_get_scissor(context, &scissor);
+    clip->left = max(scissor.left, 0);
+    clip->top = max(scissor.top, 0);
+    clip->right = min(scissor.right, (LONG)context->pixel_size.width);
+    clip->bottom = min(scissor.bottom, (LONG)context->pixel_size.height);
+}
+
+/* an upright rectangle has no edges that need it */
+static BOOL d2d_geometry_is_upright_box(ID2D1Geometry *geometry, const D2D1_MATRIX_3X2_F *m, D2D1_RECT_F *rect)
+{
+    ID2D1RectangleGeometry *box;
+
+    if ((m->_12 || m->_21) && (m->_11 || m->_22))
+        return FALSE;
+    if (FAILED(ID2D1Geometry_QueryInterface(geometry, &IID_ID2D1RectangleGeometry, (void **)&box)))
+        return FALSE;
+    ID2D1RectangleGeometry_GetRect(box, rect);
+    ID2D1RectangleGeometry_Release(box);
+    return TRUE;
+}
+
+static BOOL d2d_is_whole_pixel(float v)
+{
+    return fabsf(v - floorf(v + 0.5f)) < 0.02f;
+}
+
+static void d2d_device_context_draw_geometry(struct d2d_device_context *context, const struct d2d_geometry *geometry,
+        struct d2d_brush *brush, float stroke_width, const struct d2d_stroke_style *style)
+{
+    BOOL smooth = context->drawing_state.antialiasMode == D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, plain;
+    ID2D1Geometry *iface = (ID2D1Geometry *)&geometry->ID2D1Geometry_iface;
+    struct d2d_mask mask;
+    D2D1_MATRIX_3X2_F m;
+    D2D1_RECT_F rect;
+    RECT clip;
+
+    plain = !style || (style->desc.dashStyle == D2D1_DASH_STYLE_SOLID && style->desc.lineJoin == D2D1_LINE_JOIN_MITER
+            && style->desc.startCap == D2D1_CAP_STYLE_FLAT && style->desc.endCap == D2D1_CAP_STYLE_FLAT
+            && style->desc.transformType == D2D1_STROKE_TRANSFORM_TYPE_NORMAL);
+    d2d_device_context_get_pixel_transform(context, &m, &clip);
+    if (plain && smooth && d2d_geometry_is_upright_box(iface, &m, &rect) && m._11)
+    {
+        float wx = stroke_width / 2.0f * m._11, wy = stroke_width / 2.0f * m._22;
+
+        /* a frame of whole pixels is sharp anyway */
+        if (d2d_is_whole_pixel(rect.left * m._11 + m._31 - wx) && d2d_is_whole_pixel(rect.left * m._11 + m._31 + wx)
+                && d2d_is_whole_pixel(rect.right * m._11 + m._31 - wx) && d2d_is_whole_pixel(rect.top * m._22 + m._32 - wy)
+                && d2d_is_whole_pixel(rect.top * m._22 + m._32 + wy) && d2d_is_whole_pixel(rect.bottom * m._22 + m._32 - wy))
+            smooth = FALSE;
+    }
+    if (plain && !smooth)
+    {
+        d2d_device_context_draw_geometry_faces(context, geometry, brush, stroke_width);
+        return;
+    }
+    if (FAILED(d2d_mask_create_stroke(iface, stroke_width, style, &m, context->desc.dpiX / 96.0f, smooth, &clip, &mask)))
+    {
+        d2d_device_context_draw_geometry_faces(context, geometry, brush, stroke_width);
+        return;
+    }
+    if (mask.bits)
+        d2d_device_context_draw_mask(context, &mask, brush);
+    d2d_mask_free(&mask);
+}
+
+static void d2d_device_context_fill_geometry(struct d2d_device_context *context, const struct d2d_geometry *geometry,
+        struct d2d_brush *brush, struct d2d_brush *opacity_brush)
+{
+    ID2D1Geometry *iface = (ID2D1Geometry *)&geometry->ID2D1Geometry_iface;
+    struct d2d_mask mask;
+    D2D1_MATRIX_3X2_F m;
+    D2D1_RECT_F rect;
+    RECT clip;
+
+    d2d_device_context_get_pixel_transform(context, &m, &clip);
+    if (opacity_brush || context->drawing_state.antialiasMode != D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
+            || d2d_geometry_is_upright_box(iface, &m, &rect) || FAILED(d2d_mask_create_fill(iface, &m, TRUE, &clip, &mask)))
+    {
+        d2d_device_context_fill_geometry_faces(context, geometry, brush, opacity_brush);
+        return;
+    }
+    if (mask.bits)
+        d2d_device_context_draw_mask(context, &mask, brush);
+    d2d_mask_free(&mask);
 }
 
 static void STDMETHODCALLTYPE d2d_device_context_FillGeometry(ID2D1DeviceContext6 *iface,
