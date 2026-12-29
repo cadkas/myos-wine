@@ -424,9 +424,6 @@ static void com_cleanup_tlsdata(void)
         free(cursor);
     }
 
-    if (tlsdata->context_token)
-        IObjContext_Release(tlsdata->context_token);
-
     free(tlsdata);
     NtCurrentTeb()->ReservedForOle = NULL;
 }
@@ -2472,7 +2469,8 @@ struct thread_context
     IComThreadingInfo IComThreadingInfo_iface;
     IContextCallback IContextCallback_iface;
     IObjContext IObjContext_iface;
-    LONG refcount;
+    LONG refcount;              /* one more than the program sees: the apartment's */
+    struct apartment *apt;      /* NULL when it has ended (apt_cs of apartment.c) */
 };
 
 static inline struct thread_context *impl_from_IComThreadingInfo(IComThreadingInfo *iface)
@@ -2503,9 +2501,14 @@ static HRESULT WINAPI thread_context_info_QueryInterface(IComThreadingInfo *ifac
     }
     else if (IsEqualIID(riid, &IID_IContextCallback))
     {
+        struct apartment *apt = com_get_current_apt();
+
+        /* calls from others come as messages to the apartment's window, only its own thread can make it */
+        if (apt && !apt->multi_threaded && apt->context == context)
+            apartment_createwindowifneeded(apt);
         *obj = &context->IContextCallback_iface;
     }
-    else if (IsEqualIID(riid, &IID_IObjContext))
+    else if (IsEqualIID(riid, &IID_IObjContext) || IsEqualIID(riid, &IID_IContext))
     {
         *obj = &context->IObjContext_iface;
     }
@@ -2523,22 +2526,31 @@ static HRESULT WINAPI thread_context_info_QueryInterface(IComThreadingInfo *ifac
 static ULONG WINAPI thread_context_info_AddRef(IComThreadingInfo *iface)
 {
     struct thread_context *context = impl_from_IComThreadingInfo(iface);
-    return InterlockedIncrement(&context->refcount);
+    return InterlockedIncrement(&context->refcount) - 1;
 }
 
 static ULONG WINAPI thread_context_info_Release(IComThreadingInfo *iface)
 {
     struct thread_context *context = impl_from_IComThreadingInfo(iface);
+    ULONG refcount = InterlockedDecrement(&context->refcount);
 
-    /* Context instance is initially created with CoGetContextToken() with refcount set to 0,
-       releasing context while refcount is at 0 destroys it. */
-    if (!context->refcount)
+    if (!refcount)
     {
         free(context);
         return 0;
     }
 
-    return InterlockedDecrement(&context->refcount);
+    return refcount - 1;
+}
+
+void context_release(struct thread_context *context)
+{
+    thread_context_info_Release(&context->IComThreadingInfo_iface);
+}
+
+void context_apartment_ended(struct thread_context *context)
+{
+    context->apt = NULL;
 }
 
 static HRESULT WINAPI thread_context_info_GetCurrentApartmentType(IComThreadingInfo *iface, APTTYPE *apttype)
@@ -2618,12 +2630,96 @@ static ULONG WINAPI thread_context_callback_Release(IContextCallback *iface)
     return IComThreadingInfo_Release(&context->IComThreadingInfo_iface);
 }
 
+/* MyOS (0246): a call that runs in another apartment.  The caller waits, so it lies on its stack. */
+struct context_call
+{
+    PFNCONTEXTCALL callback;
+    ComCallData *param;
+    HRESULT hr;
+    HANDLE done;
+};
+
+void context_call_execute(struct context_call *call, BOOL ended)
+{
+    HANDLE done = call->done;
+
+    call->hr = ended ? RPC_E_DISCONNECTED : call->callback(call->param);
+    SetEvent(done);
+}
+
+static void CALLBACK context_call_in_mta(TP_CALLBACK_INSTANCE *instance, void *param)
+{
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+
+    context_call_execute(param, FAILED(hr));
+    if (SUCCEEDED(hr))
+        CoUninitialize();
+}
+
+/* As on Windows 11 (build/apptest/apps/ctxcall.c): in the caller's own apartment at once, in a single-threaded one on
+ * its thread as soon as it looks for messages, in the multi-threaded one on a thread of the pool; the answer is the
+ * function's own, interface and method do not matter. */
 static HRESULT WINAPI thread_context_callback_ContextCallback(IContextCallback *iface,
         PFNCONTEXTCALL callback, ComCallData *param, REFIID riid, int method, IUnknown *punk)
 {
-    FIXME("%p, %p, %p, %s, %d, %p\n", iface, callback, param, debugstr_guid(riid), method, punk);
+    struct thread_context *context = impl_from_IContextCallback(iface);
+    struct context_call call = {callback, param, RPC_E_DISCONNECTED};
+    struct apartment *current, *apt;
+    DWORD index, count = 1;
+    HANDLE wait[2] = {0};
+    HRESULT hr = S_OK;
+    BOOL same;
 
-    return E_NOTIMPL;
+    TRACE("%p, %p, %p, %s, %d, %p\n", iface, callback, param, debugstr_guid(riid), method, punk);
+
+    if (!callback)
+        return E_INVALIDARG;
+    if (!(current = apartment_get_current_or_mta()))
+        return CO_E_NOTINITIALIZED;
+    same = current->context == context;
+    apartment_release(current);
+    if (same)
+        return callback(param);
+    if (!(apt = apartment_from_context(&context->apt)))
+        return RPC_E_DISCONNECTED;
+
+    if (!(call.done = wait[0] = CreateEventW(NULL, TRUE, FALSE, NULL)))
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    else if (apt->multi_threaded)
+    {
+        if (!TrySubmitThreadpoolCallback(context_call_in_mta, &call, NULL))
+            hr = HRESULT_FROM_WIN32(GetLastError());
+    }
+    else
+    {
+        if (!apt->win)
+        {
+            ERR("The apartment of thread %04lx has no window.\n", apt->tid);
+            hr = RPC_E_DISCONNECTED;
+        }
+        else if ((wait[1] = OpenThread(SYNCHRONIZE, FALSE, apt->tid)))
+            ++count;
+        if (SUCCEEDED(hr) && !PostMessageW(apt->win, DM_CONTEXTCALL, 0, (LPARAM)&call))
+            hr = HRESULT_FROM_WIN32(GetLastError());
+        /* its own thread must be the one that ends it */
+        apartment_release(apt);
+        apt = NULL;
+    }
+    if (SUCCEEDED(hr))
+    {
+        /* the call lies on this stack: whatever the wait says, nobody goes on before it is done or its thread has ended */
+        while (CoWaitForMultipleHandles(0, INFINITE, count, wait, &index) != S_OK
+                && WaitForMultipleObjects(count, wait, FALSE, INFINITE) == WAIT_FAILED)
+            Sleep(1);
+        hr = call.hr;
+    }
+    if (apt)
+        apartment_release(apt);
+    if (wait[1])
+        CloseHandle(wait[1]);
+    if (wait[0])
+        CloseHandle(wait[0]);
+    return hr;
 }
 
 static const IContextCallbackVtbl thread_context_callback_vtbl =
@@ -2736,9 +2832,31 @@ static const IObjContextVtbl thread_object_context_vtbl =
 /***********************************************************************
  *           CoGetContextToken    (combase.@)
  */
+/* MyOS (0246): the threads of an apartment have one context, as on Windows; programs (.NET) compare the tokens to
+ * find out whether an object can be called directly. */
+static struct thread_context *apartment_get_context(struct apartment *apt)
+{
+    struct thread_context *context;
+
+    if (apt->context)
+        return apt->context;
+    if (!(context = calloc(1, sizeof(*context))))
+        return NULL;
+    context->IComThreadingInfo_iface.lpVtbl = &thread_context_info_vtbl;
+    context->IContextCallback_iface.lpVtbl = &thread_context_callback_vtbl;
+    context->IObjContext_iface.lpVtbl = &thread_object_context_vtbl;
+    context->refcount = 1;
+    context->apt = apt;
+    if (InterlockedCompareExchangePointer((void **)&apt->context, context, NULL))
+        free(context);
+    return apt->context;
+}
+
 HRESULT WINAPI CoGetContextToken(ULONG_PTR *token)
 {
+    struct thread_context *context;
     struct tlsdata *tlsdata;
+    struct apartment *mta;
     HRESULT hr;
 
     TRACE("%p\n", token);
@@ -2755,23 +2873,21 @@ HRESULT WINAPI CoGetContextToken(ULONG_PTR *token)
     if (!token)
         return E_POINTER;
 
-    if (!tlsdata->context_token)
+    if (tlsdata->apt)
+        context = apartment_get_context(tlsdata->apt);
+    else if ((mta = apartment_get_mta()))
     {
-        struct thread_context *context;
-
-        context = calloc(1, sizeof(*context));
-        if (!context)
-            return E_OUTOFMEMORY;
-
-        context->IComThreadingInfo_iface.lpVtbl = &thread_context_info_vtbl;
-        context->IContextCallback_iface.lpVtbl = &thread_context_callback_vtbl;
-        context->IObjContext_iface.lpVtbl = &thread_object_context_vtbl;
-        /* Context token does not take a reference, it's always zero until the
-           interface is explicitly requested with CoGetObjectContext(). */
-        context->refcount = 0;
-
-        tlsdata->context_token = &context->IObjContext_iface;
+        context = apartment_get_context(mta);
+        apartment_release(mta);
     }
+    else
+        return CO_E_NOTINITIALIZED;
+    if (!context)
+        return E_OUTOFMEMORY;
+
+    /* The token does not take a reference, its count is always zero until the
+       interface is explicitly requested with CoGetObjectContext(). */
+    tlsdata->context_token = &context->IObjContext_iface;
 
     *token = (ULONG_PTR)tlsdata->context_token;
     TRACE("context_token %p\n", tlsdata->context_token);

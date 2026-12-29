@@ -463,6 +463,7 @@ void apartment_release(struct apartment *apt)
         if (apt == mta) mta = NULL;
         else if (apt == main_sta) main_sta = NULL;
         list_remove(&apt->entry);
+        if (apt->context) context_apartment_ended(apt->context);
     }
 
     LeaveCriticalSection(&apt_cs);
@@ -497,7 +498,17 @@ void apartment_release(struct apartment *apt)
 
         apartment_disconnectproxies(apt);
 
-        if (apt->win) DestroyWindow(apt->win);
+        if (apt->win)
+        {
+            MSG msg;
+
+            /* those who wait for a call that will not be carried out any more */
+            while (PeekMessageW(&msg, apt->win, DM_CONTEXTCALL, DM_CONTEXTCALL, PM_REMOVE | PM_NOYIELD)
+                    && msg.message == DM_CONTEXTCALL)
+                context_call_execute((struct context_call *)msg.lParam, TRUE);
+            DestroyWindow(apt->win);
+        }
+        if (apt->context) context_release(apt->context);
         if (apt->host_apt_tid) PostThreadMessageW(apt->host_apt_tid, WM_QUIT, 0, 0);
 
         LIST_FOR_EACH_SAFE(cursor, cursor2, &apt->stubmgrs)
@@ -613,6 +624,19 @@ struct apartment * apartment_get_mta(void)
     if ((apt = mta))
         apartment_addref(apt);
 
+    LeaveCriticalSection(&apt_cs);
+
+    return apt;
+}
+
+/* MyOS (0246): the apartment of a context, NULL when it has ended. Caller must free it. */
+struct apartment * apartment_from_context(struct apartment *const *place)
+{
+    struct apartment *apt;
+
+    EnterCriticalSection(&apt_cs);
+    if ((apt = *place))
+        apartment_addref(apt);
     LeaveCriticalSection(&apt_cs);
 
     return apt;
@@ -1116,6 +1140,9 @@ static LRESULT CALLBACK apartment_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LP
         return 0;
     case DM_HOSTOBJECT:
         return apartment_hostobject(com_get_current_apt(), (const struct host_object_params *)lParam);
+    case DM_CONTEXTCALL:
+        context_call_execute((struct context_call *)lParam, FALSE);
+        return 0;
     default:
         return DefWindowProcW(hWnd, msg, wParam, lParam);
     }
@@ -1163,6 +1190,7 @@ void leave_apartment(struct tlsdata *data)
             data->implicit_mta_cookie = NULL;
         }
         data->apt = NULL;
+        data->context_token = NULL;
         data->flags &= ~(OLETLS_DISABLE_OLE1DDE | OLETLS_APARTMENTTHREADED | OLETLS_MULTITHREADED);
     }
 }

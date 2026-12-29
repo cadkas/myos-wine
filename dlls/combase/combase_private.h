@@ -21,6 +21,9 @@
 
 extern HINSTANCE hProxyDll;
 
+struct thread_context;
+struct context_call;
+
 struct apartment
 {
     struct list entry;
@@ -51,6 +54,8 @@ struct apartment
 
     /* MTA-only */
     struct list usage_cookies; /* Used for refcount control with CoIncrementMTAUsage()/CoDecrementMTAUsage(). */
+
+    struct thread_context *context; /* MyOS (0246): the context of all its threads; set once, holds a reference */
 };
 
 HRESULT open_key_for_clsid(REFCLSID clsid, const WCHAR *keyname, REGSAM access, HKEY *subkey);
@@ -59,6 +64,7 @@ HRESULT open_appidkey_from_clsid(REFCLSID clsid, REGSAM access, HKEY *subkey);
 /* DCOM messages used by the apartment window (not compatible with native) */
 #define DM_EXECUTERPC   (WM_USER + 0) /* WPARAM = 0, LPARAM = (struct dispatch_params *) */
 #define DM_HOSTOBJECT   (WM_USER + 1) /* WPARAM = 0, LPARAM = (struct host_object_params *) */
+#define DM_CONTEXTCALL  (WM_USER + 2) /* MyOS (0246): WPARAM = 0, LPARAM = (struct context_call *) */
 
 #define CHARS_IN_GUID 39
 
@@ -165,6 +171,10 @@ HRESULT apartment_increment_mta_usage(CO_MTA_USAGE_COOKIE *cookie);
 void apartment_decrement_mta_usage(CO_MTA_USAGE_COOKIE cookie);
 HRESULT ensure_mta(void);
 struct apartment * apartment_get_mta(void);
+struct apartment * apartment_from_context(struct apartment *const *place);
+void context_apartment_ended(struct thread_context *context);
+void context_release(struct thread_context *context);
+void context_call_execute(struct context_call *call, BOOL ended);
 HRESULT apartment_get_inproc_class_object(struct apartment *apt, const struct class_reg_data *regdata,
         REFCLSID rclsid, REFIID riid, DWORD class_context, void **ppv);
 HRESULT apartment_get_local_server_stream(struct apartment *apt, IStream **ret);
