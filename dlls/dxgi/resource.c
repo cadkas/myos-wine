@@ -92,11 +92,15 @@ done:
  * one process (WebRender in the parent: the "sync object"); without one ANGLE / WebRender does not
  * start.  GetSharedHandle gives a value from a private range, CreateSharedHandle a real (unnamed)
  * event handle, so that the caller can close it or pass it to another process.  OpenSharedResource
- * finds the resource by the handle value in this process only (a handle duplicated into another
- * process, or a closed handle whose number was reused, does not resolve to it). */
+ * finds the resource in this process only.
+ * MyOS (0251): it does so with every handle to that event, a duplicated one, too (Microsoft's
+ * composition engine keeps only such a copy). */
+LONG WINAPI NtCompareObjects(HANDLE first, HANDLE second);
+
 struct dxgi_shared_entry
 {
-    HANDLE handle;
+    HANDLE handle;          /* the value, or a handle of our own to the event */
+    BOOL object;
     struct dxgi_resource *resource;
 };
 static CRITICAL_SECTION dxgi_shared_cs;
@@ -112,7 +116,7 @@ static unsigned int dxgi_shared_count, dxgi_shared_size;
 static LONG dxgi_shared_next;
 #define DXGI_MYOS_SHARED_HANDLE_BASE 0x40000000u
 
-static BOOL dxgi_shared_add(struct dxgi_resource *resource, HANDLE handle)
+static BOOL dxgi_shared_add(struct dxgi_resource *resource, HANDLE handle, BOOL object)
 {
     EnterCriticalSection(&dxgi_shared_cs);
     if (dxgi_shared_count == dxgi_shared_size)
@@ -129,6 +133,7 @@ static BOOL dxgi_shared_add(struct dxgi_resource *resource, HANDLE handle)
         dxgi_shared_size = size;
     }
     dxgi_shared_table[dxgi_shared_count].handle = handle;
+    dxgi_shared_table[dxgi_shared_count].object = object;
     dxgi_shared_table[dxgi_shared_count].resource = resource;
     ++dxgi_shared_count;
     LeaveCriticalSection(&dxgi_shared_cs);
@@ -143,7 +148,12 @@ static void dxgi_shared_forget(struct dxgi_resource *resource)
     for (i = 0; i < dxgi_shared_count;)
     {
         if (dxgi_shared_table[i].resource == resource)
+        {
+            TRACE("resource %p, handle %p, object %d: gone.\n", resource, dxgi_shared_table[i].handle, dxgi_shared_table[i].object);
+            if (dxgi_shared_table[i].object)
+                CloseHandle(dxgi_shared_table[i].handle);
             dxgi_shared_table[i] = dxgi_shared_table[--dxgi_shared_count];
+        }
         else
             ++i;
     }
@@ -166,12 +176,15 @@ HRESULT WINAPI WineDXGIOpenSharedResource(HANDLE handle, REFIID iid, void **out)
     EnterCriticalSection(&dxgi_shared_cs);
     for (i = 0; i < dxgi_shared_count; ++i)
     {
-        if (dxgi_shared_table[i].handle == handle)
+        if (dxgi_shared_table[i].object ? !NtCompareObjects(dxgi_shared_table[i].handle, handle)
+                : dxgi_shared_table[i].handle == handle)
         {
             hr = IUnknown_QueryInterface(dxgi_shared_table[i].resource->outer_unknown, iid, out);
             break;
         }
     }
+    if (FAILED(hr))
+        WARN("handle %p is none of %u resources, hr %#lx.\n", handle, dxgi_shared_count, hr);
     LeaveCriticalSection(&dxgi_shared_cs);
     return hr;
 }
@@ -588,7 +601,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_GetSharedHandle(IDXGIResource1 *i
         HANDLE value = ULongToHandle(DXGI_MYOS_SHARED_HANDLE_BASE
                 | ((InterlockedIncrement(&dxgi_shared_next) & 0x0fffffff) << 2));
 
-        if (!dxgi_shared_add(resource, value))
+        if (!dxgi_shared_add(resource, value, FALSE))
             return E_OUTOFMEMORY;
         resource->shared_handle = value;
     }
@@ -685,7 +698,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSharedHandle(IDXGIResource1
         const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle)
 {
     struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
-    HANDLE event;
+    HANDLE event, own;
 
     TRACE("iface %p, attributes %p, access %#lx, name %s, handle %p.\n", iface, attributes,
             access, wine_dbgstr_w(name), handle);
@@ -698,12 +711,19 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSharedHandle(IDXGIResource1
     /* MyOS (wine/patches/0005): a real kernel object stands for the resource */
     if (!(event = CreateEventW((SECURITY_ATTRIBUTES *)attributes, TRUE, FALSE, name)))
         return HRESULT_FROM_WIN32(GetLastError());
-    if (!dxgi_shared_add(resource, event))
+    if (!DuplicateHandle(GetCurrentProcess(), event, GetCurrentProcess(), &own, 0, FALSE, DUPLICATE_SAME_ACCESS))
     {
+        CloseHandle(event);
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+    if (!dxgi_shared_add(resource, own, TRUE))
+    {
+        CloseHandle(own);
         CloseHandle(event);
         return E_OUTOFMEMORY;
     }
     *handle = event;
+    TRACE("resource %p has handle %p.\n", resource, event);
     return S_OK;
 }
 
