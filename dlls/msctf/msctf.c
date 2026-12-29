@@ -668,6 +668,19 @@ HRESULT WINAPI TF_CreateLangBarItemMgr(ITfLangBarItemMgr **pplbim)
 }
 
 /***********************************************************************
+ *              TF_Notify (MSCTF.@)
+ *
+ * MyOS (0253): a program tells the text services what the mouse or the keys do (the parameters are those of a hook).
+ * Microsoft.UI.Input.dll ends every WinUI 3 program on purpose at the first click when the function is not there.  On
+ * Windows 11 it answers 0 to all of them.
+ */
+BOOL WINAPI TF_Notify(UINT message, WPARAM wparam, LPARAM lparam)
+{
+    TRACE("message %#x, wparam %#Ix, lparam %#Ix.\n", message, wparam, lparam);
+    return FALSE;
+}
+
+/***********************************************************************
  *              TF_InitMlngInfo (MSCTF.@)
  */
 HRESULT WINAPI TF_InitMlngInfo(void)
