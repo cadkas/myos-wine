@@ -484,6 +484,29 @@ BOOL WINAPI RegisterTouchHitTestingWindow(HWND hwnd, ULONG value)
     return TRUE;
 }
 
+/* How far is a finger from a shape?  0 = on it, more than TOUCH_HIT_TESTING_PROXIMITY_FARTHEST - 1 = it does not touch
+ * the shape at all; between them the part of the finger that covers the shape counts (measured on Windows 11). */
+static void evaluate_proximity( const RECT *box, const TOUCH_HIT_TESTING_INPUT *input,
+                                TOUCH_HIT_TESTING_PROXIMITY_EVALUATION *proximity )
+{
+    const RECT *finger = &input->boundingBox;
+    POINT pt = input->point;
+    RECT both;
+
+    proximity->adjustedPoint = pt;
+    if (PtInRect( box, pt )) proximity->score = 0;
+    else if (!IntersectRect( &both, box, finger )) proximity->score = TOUCH_HIT_TESTING_PROXIMITY_FARTHEST - 1;
+    else
+    {
+        LONG part = MulDiv( (both.right - both.left) * 48, both.bottom - both.top,
+                            max( 1, (finger->right - finger->left) * (finger->bottom - finger->top) ));
+
+        proximity->score = max( 1, 43 - part );
+        proximity->adjustedPoint.x = min( max( pt.x, box->left ), box->right - 1 );
+        proximity->adjustedPoint.y = min( max( pt.y, box->top ), box->bottom - 1 );
+    }
+}
+
 /**********************************************************************
  * EvaluateProximityToRect [USER32.@]
  */
@@ -491,9 +514,42 @@ BOOL WINAPI EvaluateProximityToRect(const RECT *box,
                                     const TOUCH_HIT_TESTING_INPUT *input,
                                     TOUCH_HIT_TESTING_PROXIMITY_EVALUATION *proximity)
 {
-    FIXME("(%p,%p,%p): stub\n", box, input, proximity);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    TRACE("(%s,%p,%p)\n", wine_dbgstr_rect(box), input, proximity);
+    if (!box || !input || !proximity)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    evaluate_proximity( box, input, proximity );
+    return TRUE;
+}
+
+/**********************************************************************
+ * EvaluateProximityToPolygon [USER32.@]   (the box around the shape is taken)
+ */
+BOOL WINAPI EvaluateProximityToPolygon(UINT32 count, const POINT *points,
+                                       const TOUCH_HIT_TESTING_INPUT *input,
+                                       TOUCH_HIT_TESTING_PROXIMITY_EVALUATION *proximity)
+{
+    RECT box;
+    UINT32 i;
+
+    TRACE("(%u,%p,%p,%p)\n", count, points, input, proximity);
+    if (count < 3 || !points || !input || !proximity)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    SetRect( &box, points[0].x, points[0].y, points[0].x, points[0].y );
+    for (i = 1; i < count; i++)
+    {
+        box.left = min( box.left, points[i].x );
+        box.top = min( box.top, points[i].y );
+        box.right = max( box.right, points[i].x );
+        box.bottom = max( box.bottom, points[i].y );
+    }
+    evaluate_proximity( &box, input, proximity );
+    return TRUE;
 }
 
 /**********************************************************************
@@ -529,6 +585,179 @@ BOOL WINAPI GetPointerInfo(UINT32 id, POINTER_INFO *info)
     FIXME("(%d %p): stub\n", id, info);
 
     SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+/* A frame of pointers: the ones that moved at the same time.  There is one pointer here, and no history: a frame is that
+ * pointer, its history is its last position. */
+static BOOL pointer_frame( UINT32 *entries, UINT32 *count, void *info, BOOL (WINAPI *get)( UINT32, void * ), UINT32 id,
+                           SIZE_T size )
+{
+    char buffer[max( sizeof(POINTER_TOUCH_INFO), sizeof(POINTER_PEN_INFO) )];
+
+    if (!count || (info && !*count) || (info && entries && !*entries))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (!get( id, buffer )) return FALSE;
+    if (info) memcpy( info, buffer, size );
+    if (entries) *entries = 1;
+    *count = 1;
+    return TRUE;
+}
+
+/**********************************************************************
+ * GetPointerFrameInfo [USER32.@]
+ */
+BOOL WINAPI GetPointerFrameInfo( UINT32 id, UINT32 *count, POINTER_INFO *info )
+{
+    return pointer_frame( NULL, count, info, (void *)GetPointerInfo, id, sizeof(*info) );
+}
+
+/**********************************************************************
+ * GetPointerFrameInfoHistory [USER32.@]
+ */
+BOOL WINAPI GetPointerFrameInfoHistory( UINT32 id, UINT32 *entries, UINT32 *count, POINTER_INFO *info )
+{
+    return pointer_frame( entries, count, info, (void *)GetPointerInfo, id, sizeof(*info) );
+}
+
+/**********************************************************************
+ * GetPointerInfoHistory [USER32.@]
+ */
+BOOL WINAPI GetPointerInfoHistory( UINT32 id, UINT32 *entries, POINTER_INFO *info )
+{
+    return pointer_frame( NULL, entries, info, (void *)GetPointerInfo, id, sizeof(*info) );
+}
+
+/**********************************************************************
+ * GetPointerFramePenInfo [USER32.@]
+ */
+BOOL WINAPI GetPointerFramePenInfo( UINT32 id, UINT32 *count, POINTER_PEN_INFO *info )
+{
+    return pointer_frame( NULL, count, info, (void *)GetPointerPenInfo, id, sizeof(*info) );
+}
+
+/**********************************************************************
+ * GetPointerFramePenInfoHistory [USER32.@]
+ */
+BOOL WINAPI GetPointerFramePenInfoHistory( UINT32 id, UINT32 *entries, UINT32 *count, POINTER_PEN_INFO *info )
+{
+    return pointer_frame( entries, count, info, (void *)GetPointerPenInfo, id, sizeof(*info) );
+}
+
+/**********************************************************************
+ * GetPointerPenInfoHistory [USER32.@]
+ */
+BOOL WINAPI GetPointerPenInfoHistory( UINT32 id, UINT32 *entries, POINTER_PEN_INFO *info )
+{
+    return pointer_frame( NULL, entries, info, (void *)GetPointerPenInfo, id, sizeof(*info) );
+}
+
+/**********************************************************************
+ * GetPointerFrameTouchInfo [USER32.@]
+ */
+BOOL WINAPI GetPointerFrameTouchInfo( UINT32 id, UINT32 *count, POINTER_TOUCH_INFO *info )
+{
+    return pointer_frame( NULL, count, info, (void *)GetPointerTouchInfo, id, sizeof(*info) );
+}
+
+/**********************************************************************
+ * GetPointerFrameTouchInfoHistory [USER32.@]
+ */
+BOOL WINAPI GetPointerFrameTouchInfoHistory( UINT32 id, UINT32 *entries, UINT32 *count, POINTER_TOUCH_INFO *info )
+{
+    return pointer_frame( entries, count, info, (void *)GetPointerTouchInfo, id, sizeof(*info) );
+}
+
+/**********************************************************************
+ * GetPointerInputTransform [USER32.@]   (no window here turns or stretches what a pointer tells)
+ */
+BOOL WINAPI GetPointerInputTransform( UINT32 id, UINT32 count, INPUT_TRANSFORM *transform )
+{
+    POINTER_INFO info;
+
+    TRACE( "(%u,%u,%p)\n", id, count, transform );
+    if (!count || !transform || !GetPointerInfo( id, &info )) SetLastError( ERROR_INVALID_PARAMETER );
+    else SetLastError( ERROR_NO_DATA );
+    return FALSE;
+}
+
+/**********************************************************************
+ * SkipPointerFrameMessages [USER32.@]
+ */
+BOOL WINAPI SkipPointerFrameMessages( UINT32 id )
+{
+    POINTER_INFO info;
+
+    if (GetPointerInfo( id, &info )) return TRUE;
+    SetLastError( ERROR_ACCESS_DENIED );
+    return FALSE;
+}
+
+/**********************************************************************
+ * GetWindowBand [USER32.@]   (all windows of programs are in the band of the desktop)
+ */
+BOOL WINAPI GetWindowBand( HWND hwnd, DWORD *band )
+{
+    TRACE( "(%p,%p)\n", hwnd, band );
+    if (!IsWindow( hwnd ))
+    {
+        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
+        return FALSE;
+    }
+    if (!band)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    *band = 1;
+    return TRUE;
+}
+
+/**********************************************************************
+ * IsWindowInDestroy [USER32.@]
+ */
+BOOL WINAPI IsWindowInDestroy( HWND hwnd )
+{
+    if (!IsWindow( hwnd )) SetLastError( ERROR_INVALID_WINDOW_HANDLE );
+    return FALSE;
+}
+
+/**********************************************************************
+ * IsCoreWindow [USER32.2572]   (windows of UWP programs do not exist here)
+ */
+BOOL WINAPI IsCoreWindow( HWND hwnd )
+{
+    if (!IsWindow( hwnd )) SetLastError( ERROR_INVALID_WINDOW_HANDLE );
+    return FALSE;
+}
+
+/**********************************************************************
+ * IsShellFrameWindow [USER32.2573]
+ */
+BOOL WINAPI IsShellFrameWindow( HWND hwnd )
+{
+    if (!IsWindow( hwnd )) SetLastError( ERROR_INVALID_PARAMETER );
+    return FALSE;
+}
+
+/**********************************************************************
+ * IsShellManagedWindow [USER32.2574]
+ */
+BOOL WINAPI IsShellManagedWindow( HWND hwnd )
+{
+    if (!IsWindow( hwnd )) SetLastError( ERROR_INVALID_PARAMETER );
+    return FALSE;
+}
+
+/**********************************************************************
+ * IsImmersiveProcess [USER32.@]
+ */
+BOOL WINAPI IsImmersiveProcess( HANDLE process )
+{
+    TRACE( "(%p)\n", process );
     return FALSE;
 }
 

@@ -362,10 +362,56 @@ DWORD WINAPI PowerWriteACValueIndex(HKEY key, const GUID *scheme, const GUID *su
    return ERROR_SUCCESS;
 }
 
+/* The first thing a program hears is the mode there is; it does not change here. */
+struct power_mode_registration
+{
+    EFFECTIVE_POWER_MODE_CALLBACK *callback;
+    void *context;
+    TP_WORK *work;
+};
+
+static void CALLBACK tell_power_mode(TP_CALLBACK_INSTANCE *instance, void *arg, TP_WORK *work)
+{
+    struct power_mode_registration *registration = arg;
+
+    registration->callback(EffectivePowerModeBalanced, registration->context);
+}
+
 HRESULT WINAPI PowerRegisterForEffectivePowerModeNotifications(ULONG version, EFFECTIVE_POWER_MODE_CALLBACK *callback, void *context, void **handle)
 {
-    FIXME("(%lu,%p,%p,%p) stub!\n", version, callback, context, handle);
-    return E_NOTIMPL;
+    struct power_mode_registration *registration;
+
+    TRACE("(%lu,%p,%p,%p)\n", version, callback, context, handle);
+
+    if (!callback || !handle || version < 1 || version > 2)
+        return E_INVALIDARG;
+    *handle = NULL;
+    if (!(registration = malloc(sizeof(*registration))))
+        return E_OUTOFMEMORY;
+    registration->callback = callback;
+    registration->context = context;
+    if (!(registration->work = CreateThreadpoolWork(tell_power_mode, registration, NULL)))
+    {
+        free(registration);
+        return E_OUTOFMEMORY;
+    }
+    SubmitThreadpoolWork(registration->work);
+    *handle = registration;
+    return S_OK;
+}
+
+HRESULT WINAPI PowerUnregisterFromEffectivePowerModeNotifications(void *handle)
+{
+    struct power_mode_registration *registration = handle;
+
+    TRACE("(%p)\n", handle);
+
+    if (!registration)
+        return E_INVALIDARG;
+    WaitForThreadpoolWorkCallbacks(registration->work, TRUE);
+    CloseThreadpoolWork(registration->work);
+    free(registration);
+    return S_OK;
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)

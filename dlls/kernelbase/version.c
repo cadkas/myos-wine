@@ -2423,3 +2423,51 @@ LONG WINAPI PackageIdFromFullName(const WCHAR *full_name, UINT32 flags, UINT32 *
     if (!full_name || !buffer_length || (!buffer && *buffer_length) || (flags & ~0x100)) return ERROR_INVALID_PARAMETER;
     return give_id( full_name, !(flags & 0x100), buffer_length, buffer );
 }
+
+
+/***********************************************************************
+ *         IsDeveloperModeEnabled   (kernelbase.@)
+ */
+HRESULT WINAPI IsDeveloperModeEnabled( BOOL *enabled )
+{
+    DWORD value = 0, size = sizeof(value);
+
+    TRACE( "%p\n", enabled );
+    if (!enabled) return E_INVALIDARG;
+    RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock",
+                  L"AllowDevelopmentWithoutDevLicense", RRF_RT_REG_DWORD, NULL, &value, &size );
+    *enabled = !!value;
+    return S_OK;
+}
+
+
+/***********************************************************************
+ *         GetSystemMetadataPathForPackage   (kernelbase.@)
+ */
+LONG WINAPI GetSystemMetadataPathForPackage( const WCHAR *name, UINT32 *length, WCHAR *path )
+{
+    static const WCHAR folder[] = L"C:\\ProgramData\\Microsoft\\Windows\\AppRepository\\Packages\\";
+    PACKAGE_ID *id;
+    UINT32 need = 0, len;
+    LONG ret;
+
+    TRACE( "%s, %p, %p\n", debugstr_w(name), length, path );
+    if (!name || !length) return ERROR_INVALID_PARAMETER;
+    if ((ret = PackageIdFromFullName( name, 0, &need, NULL )) != ERROR_INSUFFICIENT_BUFFER)
+        return ret ? ret : ERROR_INVALID_PARAMETER;
+    if (!(id = HeapAlloc( GetProcessHeap(), 0, need ))) return ERROR_OUTOFMEMORY;
+    ret = PackageIdFromFullName( name, 0, &need, (BYTE *)id );
+    HeapFree( GetProcessHeap(), 0, id );
+    if (ret) return ret;
+
+    len = ARRAY_SIZE(folder) + lstrlenW( name );
+    if (*length < len || !path)
+    {
+        *length = len;
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+    *length = len;
+    lstrcpyW( path, folder );
+    lstrcatW( path, name );
+    return ERROR_SUCCESS;
+}

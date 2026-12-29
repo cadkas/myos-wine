@@ -934,6 +934,7 @@
 @ stdcall -import GetWindowsDirectoryW(ptr long)
 @ stdcall -import GetWriteWatch(long ptr long ptr ptr ptr)
 @ stdcall -import -arch=i386,x86_64 GetXStateFeaturesMask(ptr ptr)
+@ stdcall -import OfferVirtualMemory(ptr long long)
 @ stdcall OpenPackageInfoByFullName(wstr long ptr) kernelbase.OpenPackageInfoByFullName
 @ stdcall PackageFamilyNameFromFullName(wstr ptr ptr) kernelbase.PackageFamilyNameFromFullName
 @ stdcall PackageFamilyNameFromId(ptr ptr ptr) kernelbase.PackageFamilyNameFromId
@@ -1269,6 +1270,7 @@
 @ stdcall -import ReadFileScatter(long ptr long ptr ptr)
 @ stdcall -import ReadProcessMemory(long ptr ptr long ptr)
 # @ stub ReadThreadProfilingData
+@ stdcall -import ReclaimVirtualMemory(ptr long)
 @ stdcall -private -import RegCloseKey(long)
 @ stdcall -private -import RegCreateKeyExA(long str long ptr long long ptr ptr ptr)
 @ stdcall -private -import RegCreateKeyExW(long wstr long ptr long long ptr ptr ptr)

@@ -1902,3 +1902,71 @@ UINT WINAPI GetSystemFirmwareTable( DWORD provider, DWORD id, void *buffer, DWOR
 
     return get_firmware_table( provider, SystemFirmwareTable_Get, id, buffer, size );
 }
+
+
+/* Memory a program can do without for a while.  Nothing is taken away here: what is given back holds what it held. */
+static CRITICAL_SECTION offered_section;
+static CRITICAL_SECTION_DEBUG offered_section_debug =
+{
+    0, 0, &offered_section,
+    { &offered_section_debug.ProcessLocksList, &offered_section_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": offered_section") }
+};
+static CRITICAL_SECTION offered_section = { &offered_section_debug, -1, 0, 0, 0, 0 };
+
+static DWORD offered_memory( const void *addr, SIZE_T size, BOOL take )
+{
+    static struct offered { struct offered *next; const char *addr; SIZE_T size; } *offered;
+    struct offered **entry, *found;
+    MEMORY_BASIC_INFORMATION info;
+    DWORD ret = ERROR_SUCCESS;
+
+    if (!addr || !size || ((ULONG_PTR)addr & 0xfff) || (size & 0xfff))
+        return ERROR_INVALID_PARAMETER;
+    if (!VirtualQuery( addr, &info, sizeof(info) ) || info.State != MEM_COMMIT) return ERROR_INVALID_PARAMETER;
+
+    RtlEnterCriticalSection( &offered_section );
+    if (!take)
+    {
+        if ((found = HeapAlloc( GetProcessHeap(), 0, sizeof(*found) )))
+        {
+            found->next = offered;
+            found->addr = addr;
+            found->size = size;
+            offered = found;
+        }
+        else ret = ERROR_NOT_ENOUGH_MEMORY;
+    }
+    else
+    {
+        for (entry = &offered; *entry; entry = &(*entry)->next)
+            if ((*entry)->addr <= (const char *)addr && (const char *)addr + size <= (*entry)->addr + (*entry)->size) break;
+        if ((found = *entry))
+        {
+            *entry = found->next;
+            HeapFree( GetProcessHeap(), 0, found );
+        }
+        else ret = ERROR_INVALID_PARAMETER;
+    }
+    RtlLeaveCriticalSection( &offered_section );
+    return ret;
+}
+
+/***********************************************************************
+ *             OfferVirtualMemory   (kernelbase.@)
+ */
+DWORD WINAPI DECLSPEC_HOTPATCH OfferVirtualMemory( void *addr, SIZE_T size, int priority )
+{
+    TRACE( "%p, %#Ix, %d\n", addr, size, priority );
+    if (priority < 1 || priority > 4) return ERROR_INVALID_PARAMETER;
+    return offered_memory( addr, size, FALSE );
+}
+
+/***********************************************************************
+ *             ReclaimVirtualMemory   (kernelbase.@)
+ */
+DWORD WINAPI DECLSPEC_HOTPATCH ReclaimVirtualMemory( const void *addr, SIZE_T size )
+{
+    TRACE( "%p, %#Ix\n", addr, size );
+    return offered_memory( addr, size, TRUE );
+}

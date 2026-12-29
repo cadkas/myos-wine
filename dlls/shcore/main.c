@@ -2512,6 +2512,33 @@ void WINAPI SubscribeFeatureStateChangeNotification(FEATURE_STATE_CHANGE_SUBSCRI
 }
 
 /*************************************************************************
+ * UnsubscribeFeatureStateChangeNotification        [SHCORE.@]
+ */
+void WINAPI UnsubscribeFeatureStateChangeNotification(FEATURE_STATE_CHANGE_SUBSCRIPTION subscription)
+{
+    TRACE("(%p)\n", subscription);
+}
+
+/*************************************************************************
+ * GetFeatureVariant        [SHCORE.@]
+ */
+UINT32 WINAPI GetFeatureVariant(UINT32 feature, FEATURE_CHANGE_TIME change_time, UINT32 *payload, BOOL *notified)
+{
+    TRACE("(%u, %u, %p, %p)\n", feature, change_time, payload, notified);
+    if (payload) *payload = 0;
+    if (notified) *notified = FALSE;
+    return 0;
+}
+
+/*************************************************************************
+ * RecordFeatureError        [SHCORE.@]
+ */
+void WINAPI RecordFeatureError(UINT32 feature, const void *error)
+{
+    TRACE("(%u, %p)\n", feature, error);
+}
+
+/*************************************************************************
  * GetFeatureEnabledState        [SHCORE.@]
  */
 FEATURE_ENABLED_STATE WINAPI GetFeatureEnabledState(UINT32 feature, FEATURE_CHANGE_TIME change_time)

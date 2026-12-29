@@ -551,3 +551,14 @@ _invalid_parameter_handler CDECL _set_thread_local_invalid_parameter_handler(
 }
 
 #endif /* _MSVCR_VER >= 140 */
+
+#if _MSVCR_VER >= 140
+/*********************************************************************
+ * _invoke_watson (UCRTBASE.@)
+ */
+void __cdecl _invoke_watson(const wchar_t *expr, const wchar_t *func, const wchar_t *file, unsigned int line, uintptr_t arg)
+{
+    ERR( "%s:%u %s: %s\n", debugstr_w(file), line, debugstr_w(func), debugstr_w(expr) );
+    TerminateProcess( GetCurrentProcess(), STATUS_INVALID_CRUNTIME_PARAMETER );
+}
+#endif

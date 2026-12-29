@@ -733,7 +733,7 @@
 @ stdcall GetSystemFirmwareTable(long long ptr long)
 @ stdcall GetSystemInfo(ptr)
 # @ stub GetSystemMetadataPath
-# @ stub GetSystemMetadataPathForPackage
+@ stdcall GetSystemMetadataPathForPackage(wstr ptr ptr)
 # @ stub GetSystemMetadataPathForPackageFamily
 @ stdcall GetSystemPreferredUILanguages(long ptr ptr ptr)
 # @ stub GetSystemStateRootFolder
@@ -904,7 +904,7 @@
 @ stdcall IsDBCSLeadByte(long)
 @ stdcall IsDBCSLeadByteEx(long long)
 @ stdcall IsDebuggerPresent()
-# @ stub IsDeveloperModeEnabled
+@ stdcall IsDeveloperModeEnabled(ptr)
 # @ stub IsDeveloperModePolicyApplied
 # @ stub IsEnclaveTypeSupported
 # @ stub IsGlobalizationUserSettingsKeyRedirected
@@ -1028,7 +1028,7 @@
 @ stdcall ObjectDeleteAuditAlarmW(wstr ptr long)
 @ stdcall ObjectOpenAuditAlarmW(wstr ptr wstr wstr ptr long long long ptr long long ptr)
 @ stdcall ObjectPrivilegeAuditAlarmW(wstr ptr long long ptr long)
-# @ stub OfferVirtualMemory
+@ stdcall OfferVirtualMemory(ptr long long)
 @ stdcall OpenEventA(long long str)
 @ stdcall OpenEventW(long long wstr)
 @ stdcall OpenFileById(long ptr long long ptr long)
@@ -1303,7 +1303,7 @@
 @ stdcall ReadProcessMemory(long ptr ptr long ptr)
 # @ stub ReadStateAtomValue
 # @ stub ReadStateContainerValue
-# @ stub ReclaimVirtualMemory
+@ stdcall ReclaimVirtualMemory(ptr long)
 # @ stub RefreshPolicyExInternal
 # @ stub RefreshPolicyInternal
 @ stdcall RegCloseKey(long)
