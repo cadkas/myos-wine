@@ -278,6 +278,62 @@ typedef struct _BP_ANIMATIONPARAMS
     DWORD dwDuration;
 } BP_ANIMATIONPARAMS, *PBP_ANIMATIONPARAMS;
 
+typedef enum TA_PROPERTY
+{
+    TAP_FLAGS,
+    TAP_TRANSFORMCOUNT,
+    TAP_STAGGERDELAY,
+    TAP_STAGGERDELAYCAP,
+    TAP_STAGGERDELAYFACTOR,
+    TAP_ZORDER,
+} TA_PROPERTY;
+
+typedef enum TA_TRANSFORM_TYPE
+{
+    TATT_TRANSLATE_2D,
+    TATT_SCALE_2D,
+    TATT_OPACITY,
+    TATT_CLIP,
+} TA_TRANSFORM_TYPE;
+
+typedef enum TA_TRANSFORM_FLAG
+{
+    TATF_NONE              = 0x0,
+    TATF_TARGETVALUES_USER = 0x1,
+    TATF_HASINITIALVALUES  = 0x2,
+    TATF_HASORIGINVALUES   = 0x4,
+} TA_TRANSFORM_FLAG;
+
+typedef struct TA_TRANSFORM
+{
+    TA_TRANSFORM_TYPE eTransformType;
+    DWORD dwTimingFunctionId;
+    DWORD dwStartTime;
+    DWORD dwDurationTime;
+    TA_TRANSFORM_FLAG eFlags;
+} TA_TRANSFORM, *PTA_TRANSFORM;
+
+typedef enum TA_TIMINGFUNCTION_TYPE
+{
+    TTFT_UNDEFINED,
+    TTFT_CUBIC_BEZIER,
+} TA_TIMINGFUNCTION_TYPE;
+
+typedef struct TA_TIMINGFUNCTION
+{
+    TA_TIMINGFUNCTION_TYPE eTimingFunctionType;
+} TA_TIMINGFUNCTION, *PTA_TIMINGFUNCTION;
+
+typedef struct TA_CUBIC_BEZIER
+{
+    TA_TIMINGFUNCTION header;
+    FLOAT rX0, rY0, rX1, rY1;
+} TA_CUBIC_BEZIER, *PTA_CUBIC_BEZIER;
+
+THEMEAPI GetThemeAnimationProperty(HTHEME, int, int, TA_PROPERTY, void *, DWORD, DWORD *);
+THEMEAPI GetThemeAnimationTransform(HTHEME, int, int, DWORD, TA_TRANSFORM *, DWORD, DWORD *);
+THEMEAPI GetThemeTimingFunction(HTHEME, int, TA_TIMINGFUNCTION *, DWORD, DWORD *);
+
 THEMEAPI_(HANIMATIONBUFFER) BeginBufferedAnimation(HWND, HDC, const RECT *,
                                                    BP_BUFFERFORMAT, BP_PAINTPARAMS *,
                                                    BP_ANIMATIONPARAMS *, HDC *, HDC *);
