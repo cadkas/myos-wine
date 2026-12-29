@@ -1409,12 +1409,30 @@ static void STDMETHODCALLTYPE d3d11_device_context_CopyStructureCount(ID3D11Devi
             buffer_impl->wined3d_buffer, dst_offset, uav->wined3d_view);
 }
 
+/* MyOS (0236): the part of a picture its owner lets others draw into (SetGuardRect of the private interface below; d2d1 reads it, too).
+ * An empty one = nothing at all.  Kept with the texture. */
+static const GUID d3d11_guard_rect = {0x4d594f53, 0x6a72, 0x4e1d, {0x9a, 0x11, 0x47, 0x75, 0x61, 0x72, 0x64, 0x01}};
+
+static BOOL d3d11_view_guard(ID3D11View *view, RECT *rect)
+{
+    ID3D11Resource *resource;
+    UINT size = sizeof(*rect);
+    HRESULT hr;
+
+    ID3D11View_GetResource(view, &resource);
+    hr = ID3D11Resource_GetPrivateData(resource, &d3d11_guard_rect, &size, rect);
+    ID3D11Resource_Release(resource);
+    return SUCCEEDED(hr) && size == sizeof(*rect);
+}
+
 static void STDMETHODCALLTYPE d3d11_device_context_ClearRenderTargetView(ID3D11DeviceContext4 *iface,
         ID3D11RenderTargetView *render_target_view, const float color_rgba[4])
 {
     struct d3d11_device_context *context = impl_from_ID3D11DeviceContext4(iface);
     struct d3d_rendertarget_view *view = unsafe_impl_from_ID3D11RenderTargetView(render_target_view);
     const struct wined3d_color color = {color_rgba[0], color_rgba[1], color_rgba[2], color_rgba[3]};
+    BOOL guarded;
+    RECT guard;
     HRESULT hr;
 
     TRACE("iface %p, render_target_view %p, color_rgba %s.\n",
@@ -1423,8 +1441,11 @@ static void STDMETHODCALLTYPE d3d11_device_context_ClearRenderTargetView(ID3D11D
     if (!view)
         return;
 
-    if (FAILED(hr = wined3d_device_context_clear_rendertarget_view(context->wined3d_context, view->wined3d_view, NULL,
-            WINED3DCLEAR_TARGET, &color, 0.0f, 0)))
+    if ((guarded = d3d11_view_guard((ID3D11View *)render_target_view, &guard)) && IsRectEmpty(&guard))
+        return;
+
+    if (FAILED(hr = wined3d_device_context_clear_rendertarget_view(context->wined3d_context, view->wined3d_view,
+            guarded ? &guard : NULL, WINED3DCLEAR_TARGET, &color, 0.0f, 0)))
         ERR("Failed to clear view, hr %#lx.\n", hr);
 }
 
@@ -2959,10 +2980,144 @@ static void STDMETHODCALLTYPE d3d11_device_context_SwapDeviceContextState(ID3D11
     wined3d_mutex_unlock();
 }
 
+/* MyOS (0236): how large the part of a resource is that a view shows */
+static void d3d11_view_get_size(ID3D11View *view, unsigned int level, RECT *size)
+{
+    D3D11_RESOURCE_DIMENSION dimension;
+    ID3D11Resource *resource;
+
+    ID3D11View_GetResource(view, &resource);
+    ID3D11Resource_GetType(resource, &dimension);
+    size->left = size->top = 0;
+    size->right = size->bottom = 1;
+    switch (dimension)
+    {
+        case D3D11_RESOURCE_DIMENSION_TEXTURE1D:
+        {
+            D3D11_TEXTURE1D_DESC desc;
+
+            ID3D11Texture1D_GetDesc((ID3D11Texture1D *)resource, &desc);
+            size->right = max(1, desc.Width >> level);
+            break;
+        }
+
+        case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
+        {
+            D3D11_TEXTURE2D_DESC desc;
+
+            ID3D11Texture2D_GetDesc((ID3D11Texture2D *)resource, &desc);
+            size->right = max(1, desc.Width >> level);
+            size->bottom = max(1, desc.Height >> level);
+            break;
+        }
+
+        case D3D11_RESOURCE_DIMENSION_TEXTURE3D:
+        {
+            D3D11_TEXTURE3D_DESC desc;
+
+            ID3D11Texture3D_GetDesc((ID3D11Texture3D *)resource, &desc);
+            size->right = max(1, desc.Width >> level);
+            size->bottom = max(1, desc.Height >> level);
+            break;
+        }
+
+        default:
+            size->right = 0x7fffffff;
+            break;
+    }
+    ID3D11Resource_Release(resource);
+}
+
 static void STDMETHODCALLTYPE d3d11_device_context_ClearView(ID3D11DeviceContext4 *iface, ID3D11View *view,
         const FLOAT color[4], const D3D11_RECT *rect, UINT num_rects)
 {
-    FIXME("iface %p, view %p, color %p, rect %p, num_rects %u stub!\n", iface, view, color, rect, num_rects);
+    struct d3d11_device_context *context = impl_from_ID3D11DeviceContext4(iface);
+    const struct wined3d_color wined3d_color = {color[0], color[1], color[2], color[3]};
+    struct wined3d_rendertarget_view *wined3d_view;
+    ID3D11UnorderedAccessView *uav;
+    ID3D11RenderTargetView *rtv;
+    ID3D11DepthStencilView *dsv;
+    unsigned int i, level, flags;
+    RECT size, guard, r;
+    HRESULT hr;
+
+    TRACE("iface %p, view %p, color %s, rect %p, num_rects %u.\n", iface, view, debug_float4(color), rect, num_rects);
+
+    if (!view)
+        return;
+
+    if (SUCCEEDED(ID3D11View_QueryInterface(view, &IID_ID3D11RenderTargetView, (void **)&rtv)))
+    {
+        D3D11_RENDER_TARGET_VIEW_DESC desc;
+
+        ID3D11RenderTargetView_GetDesc(rtv, &desc);
+        level = desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMS
+                || desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY
+                || desc.ViewDimension == D3D11_RTV_DIMENSION_BUFFER ? 0 : desc.Texture2D.MipSlice;
+        wined3d_view = unsafe_impl_from_ID3D11RenderTargetView(rtv)->wined3d_view;
+        flags = WINED3DCLEAR_TARGET;
+        ID3D11RenderTargetView_Release(rtv);
+    }
+    else if (SUCCEEDED(ID3D11View_QueryInterface(view, &IID_ID3D11DepthStencilView, (void **)&dsv)))
+    {
+        D3D11_DEPTH_STENCIL_VIEW_DESC desc;
+
+        ID3D11DepthStencilView_GetDesc(dsv, &desc);
+        level = desc.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMS
+                || desc.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY ? 0 : desc.Texture2D.MipSlice;
+        wined3d_view = unsafe_impl_from_ID3D11DepthStencilView(dsv)->wined3d_view;
+        flags = WINED3DCLEAR_ZBUFFER;
+        ID3D11DepthStencilView_Release(dsv);
+    }
+    else if (SUCCEEDED(ID3D11View_QueryInterface(view, &IID_ID3D11UnorderedAccessView, (void **)&uav)))
+    {
+        if (rect && num_rects)
+            ERR("Parts of an unordered access view cannot be cleared, all of it is.\n");
+        ID3D11DeviceContext4_ClearUnorderedAccessViewFloat(iface, uav, color);
+        ID3D11UnorderedAccessView_Release(uav);
+        return;
+    }
+    else
+    {
+        ERR("View %p is of no kind that can be cleared.\n", view);
+        return;
+    }
+
+    if (d3d11_view_guard(view, &guard))
+    {
+        if (!rect || !num_rects)
+        {
+            rect = &guard;
+            num_rects = 1;
+        }
+    }
+    else
+    {
+        guard.left = guard.top = 0;
+        guard.right = guard.bottom = 0x7fffffff;
+    }
+
+    if (!rect || !num_rects)
+    {
+        if (FAILED(hr = wined3d_device_context_clear_rendertarget_view(context->wined3d_context, wined3d_view, NULL,
+                flags, &wined3d_color, color[0], 0)))
+            ERR("Failed to clear view, hr %#lx.\n", hr);
+        return;
+    }
+
+    d3d11_view_get_size(view, level, &size);
+    for (i = 0; i < num_rects; ++i)
+    {
+        r.left = max(rect[i].left, guard.left);
+        r.top = max(rect[i].top, guard.top);
+        r.right = min(min(rect[i].right, size.right), guard.right);
+        r.bottom = min(min(rect[i].bottom, size.bottom), guard.bottom);
+        if (r.left >= r.right || r.top >= r.bottom)
+            continue;
+        if (FAILED(hr = wined3d_device_context_clear_rendertarget_view(context->wined3d_context, wined3d_view, &r,
+                flags, &wined3d_color, color[0], 0)))
+            ERR("Failed to clear view, hr %#lx.\n", hr);
+    }
 }
 
 static void STDMETHODCALLTYPE d3d11_device_context_DiscardView1(ID3D11DeviceContext4 *iface, ID3D11View *view,
@@ -4917,7 +5072,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFeatureSupport(ID3D11Device5 
             options->UAVOnlyRenderingForcedSampleCount = FALSE;
             options->DiscardAPIsSeenByDriver = FALSE;
             options->FlagsForUpdateAndCopySeenByDriver = FALSE;
-            options->ClearView = FALSE;
+            options->ClearView = TRUE;
             options->CopyWithOverlap = FALSE;
             options->ConstantBufferPartialUpdate = TRUE;
             options->ConstantBufferOffsetting = TRUE;
@@ -4951,7 +5106,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFeatureSupport(ID3D11Device5 
             FIXME("Returning fake Options1 support data.\n");
             options->TiledResourcesTier = D3D11_TILED_RESOURCES_NOT_SUPPORTED;
             options->MinMaxFiltering = wined3d_caps.min_max_filtering;
-            options->ClearViewAlsoSupportsDepthOnlyFormats = FALSE;
+            options->ClearViewAlsoSupportsDepthOnlyFormats = TRUE;
             options->MapOnDefaultBuffers = FALSE;
             return S_OK;
         }
@@ -5554,6 +5709,97 @@ static inline struct d3d_device *impl_from_IUnknown(IUnknown *iface)
     return CONTAINING_RECORD(iface, struct d3d_device, IUnknown_inner);
 }
 
+/* MyOS (0236): a private interface of Windows' Direct3D the composition engine of the Windows App SDK (dcompi.dll) asks for:
+ * pictures several programs or parts of one draw into, each only into its own rectangle.  Measured on Windows 11: the rectangle holds
+ * back whatever writes into the texture.  Here it holds back clears and what Direct2D draws, not draws of a program's own shaders or copies. */
+static const GUID IID_partner_device = {0x26c5dc23, 0xe49c, 0x4b0a, {0x8f, 0x79, 0xe7, 0xb1, 0xac, 0x80, 0x4d, 0x32}};
+
+static struct d3d_device *impl_from_partner(void *iface)
+{
+    return CONTAINING_RECORD(iface, struct d3d_device, partner_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE partner_QueryInterface(void *iface, REFIID iid, void **out)
+{
+    return IUnknown_QueryInterface(impl_from_partner(iface)->outer_unk, iid, out);
+}
+
+static ULONG STDMETHODCALLTYPE partner_AddRef(void *iface)
+{
+    return IUnknown_AddRef(impl_from_partner(iface)->outer_unk);
+}
+
+static ULONG STDMETHODCALLTYPE partner_Release(void *iface)
+{
+    return IUnknown_Release(impl_from_partner(iface)->outer_unk);
+}
+
+static HRESULT STDMETHODCALLTYPE partner_3(void *iface)        /* called once before anything else; there is nothing to prepare */
+{
+    TRACE("iface %p.\n", iface);
+    return S_OK;
+}
+
+static HRESULT partner_missing(unsigned int slot, void *caller)
+{
+    ERR("Function %u of the private Direct3D interface was called from %p; it does not exist here.\n", slot, caller);
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE partner_missing_4(void *iface) { return partner_missing(4, __builtin_return_address(0)); }
+static HRESULT STDMETHODCALLTYPE partner_missing_9(void *iface) { return partner_missing(9, __builtin_return_address(0)); }
+static HRESULT STDMETHODCALLTYPE partner_missing_10(void *iface) { return partner_missing(10, __builtin_return_address(0)); }
+static HRESULT STDMETHODCALLTYPE partner_missing_11(void *iface) { return partner_missing(11, __builtin_return_address(0)); }
+static HRESULT STDMETHODCALLTYPE partner_missing_12(void *iface) { return partner_missing(12, __builtin_return_address(0)); }
+static HRESULT STDMETHODCALLTYPE partner_missing_13(void *iface) { return partner_missing(13, __builtin_return_address(0)); }
+static HRESULT STDMETHODCALLTYPE partner_missing_14(void *iface) { return partner_missing(14, __builtin_return_address(0)); }
+static HRESULT STDMETHODCALLTYPE partner_missing_15(void *iface) { return partner_missing(15, __builtin_return_address(0)); }
+
+static HRESULT STDMETHODCALLTYPE partner_CreateTexture2D(void *iface, const D3D11_TEXTURE2D_DESC *desc,
+        const D3D11_SUBRESOURCE_DATA *data, ID3D11Texture2D **texture)
+{
+    return ID3D11Device5_CreateTexture2D(&impl_from_partner(iface)->ID3D11Device5_iface, desc, data, texture);
+}
+
+static void STDMETHODCALLTYPE partner_SetGuardRect(void *iface, ID3D11Texture2D *texture, const RECT *rect)
+{
+    TRACE("iface %p, texture %p, rect %s.\n", iface, texture, wine_dbgstr_rect(rect));
+    ID3D11Texture2D_SetPrivateData(texture, &d3d11_guard_rect, sizeof(*rect), rect);
+}
+
+static void STDMETHODCALLTYPE partner_SetEmptyGuardRect(void *iface, ID3D11Texture2D *texture)
+{
+    static const RECT nothing;
+
+    TRACE("iface %p, texture %p.\n", iface, texture);
+    ID3D11Texture2D_SetPrivateData(texture, &d3d11_guard_rect, sizeof(nothing), &nothing);
+}
+
+static void STDMETHODCALLTYPE partner_RemoveGuardRect(void *iface, ID3D11Texture2D *texture)
+{
+    TRACE("iface %p, texture %p.\n", iface, texture);
+    ID3D11Texture2D_SetPrivateData(texture, &d3d11_guard_rect, 0, NULL);
+}
+
+static const void * const partner_device_vtbl[] =
+{
+    partner_QueryInterface,
+    partner_AddRef,
+    partner_Release,
+    partner_3,
+    partner_missing_4,
+    partner_CreateTexture2D,
+    partner_SetGuardRect,
+    partner_SetEmptyGuardRect,
+    partner_RemoveGuardRect,
+    partner_missing_9,
+    partner_missing_10,
+    partner_missing_11,
+    partner_missing_12,
+    partner_missing_13,
+    partner_missing_14,
+    partner_missing_15,
+};
+
 static HRESULT STDMETHODCALLTYPE d3d_device_inner_QueryInterface(IUnknown *iface, REFIID riid, void **out)
 {
     struct d3d_device *device = impl_from_IUnknown(iface);
@@ -5587,6 +5833,10 @@ static HRESULT STDMETHODCALLTYPE d3d_device_inner_QueryInterface(IUnknown *iface
     else if (IsEqualGUID(riid, &IID_ID3D11VideoDevice) || IsEqualGUID(riid, &IID_ID3D11VideoDevice1))
     {
         *out = &device->ID3D11VideoDevice1_iface;
+    }
+    else if (IsEqualGUID(riid, &IID_partner_device))
+    {
+        *out = &device->partner_iface;
     }
     else
     {
@@ -8203,6 +8453,7 @@ void d3d_device_init(struct d3d_device *device, void *outer_unknown)
     device->ID3D11Device5_iface.lpVtbl = &d3d11_device_vtbl;
     device->ID3D10Device1_iface.lpVtbl = &d3d10_device1_vtbl;
     device->ID3D10Multithread_iface.lpVtbl = &d3d10_multithread_vtbl;
+    device->partner_iface.lpVtbl = partner_device_vtbl;
     device->ID3D11VideoDevice1_iface.lpVtbl = &d3d11_video_device1_vtbl;
     device->IWineDXGIDeviceParent_iface.lpVtbl = &d3d_dxgi_device_parent_vtbl;
     device->device_parent.ops = &d3d_wined3d_device_parent_ops;

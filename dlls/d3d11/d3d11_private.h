@@ -584,6 +584,10 @@ struct d3d_device
     ID3D10Multithread ID3D10Multithread_iface;
     IWineDXGIDeviceParent IWineDXGIDeviceParent_iface;
     ID3D11VideoDevice1 ID3D11VideoDevice1_iface;
+    struct
+    {
+        const void *lpVtbl;
+    } partner_iface;     /* MyOS (0236): {26c5dc23-e49c-4b0a-8f79-e7b1ac804d32} */
     IUnknown *outer_unk;
     LONG refcount;
 
