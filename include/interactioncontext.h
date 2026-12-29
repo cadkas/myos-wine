@@ -147,6 +147,44 @@ typedef enum CROSS_SLIDE_FLAGS
     CROSS_SLIDE_FLAGS_MAX        = 0xffffffff,
 } CROSS_SLIDE_FLAGS;
 
+typedef enum CROSS_SLIDE_THRESHOLD
+{
+    CROSS_SLIDE_THRESHOLD_SELECT_START     = 0,
+    CROSS_SLIDE_THRESHOLD_SPEED_BUMP_START = 1,
+    CROSS_SLIDE_THRESHOLD_SPEED_BUMP_END   = 2,
+    CROSS_SLIDE_THRESHOLD_REARRANGE_START  = 3,
+    CROSS_SLIDE_THRESHOLD_COUNT            = 4,
+    CROSS_SLIDE_THRESHOLD_MAX              = 0xffffffff
+} CROSS_SLIDE_THRESHOLD;
+
+typedef struct CROSS_SLIDE_PARAMETER
+{
+    CROSS_SLIDE_THRESHOLD threshold;
+    float distance;
+} CROSS_SLIDE_PARAMETER;
+
+typedef enum INERTIA_PARAMETER
+{
+    INERTIA_PARAMETER_TRANSLATION_DECELERATION = 1,
+    INERTIA_PARAMETER_TRANSLATION_DISPLACEMENT = 2,
+    INERTIA_PARAMETER_ROTATION_DECELERATION    = 3,
+    INERTIA_PARAMETER_ROTATION_ANGLE           = 4,
+    INERTIA_PARAMETER_EXPANSION_DECELERATION   = 5,
+    INERTIA_PARAMETER_EXPANSION_EXPANSION      = 6,
+    INERTIA_PARAMETER_MAX                      = 0xffffffff
+} INERTIA_PARAMETER;
+
+typedef enum MOUSE_WHEEL_PARAMETER
+{
+    MOUSE_WHEEL_PARAMETER_CHAR_TRANSLATION_X = 1,
+    MOUSE_WHEEL_PARAMETER_CHAR_TRANSLATION_Y = 2,
+    MOUSE_WHEEL_PARAMETER_DELTA_SCALE        = 3,
+    MOUSE_WHEEL_PARAMETER_DELTA_ROTATION     = 4,
+    MOUSE_WHEEL_PARAMETER_PAGE_TRANSLATION_X = 5,
+    MOUSE_WHEEL_PARAMETER_PAGE_TRANSLATION_Y = 6,
+    MOUSE_WHEEL_PARAMETER_MAX                = 0xffffffff
+} MOUSE_WHEEL_PARAMETER;
+
 typedef enum INTERACTION_STATE
 {
     INTERACTION_STATE_IDLE                = 0x00000000,
@@ -180,6 +218,27 @@ typedef void (CALLBACK *INTERACTION_CONTEXT_OUTPUT_CALLBACK)(void *data,
 
 HRESULT WINAPI BufferPointerPacketsInteractionContext(HINTERACTIONCONTEXT context,
         UINT32 entries_count, const POINTER_INFO *pointer_info);
+
+HRESULT WINAPI AddPointerInteractionContext(HINTERACTIONCONTEXT context, UINT32 pointer_id);
+HRESULT WINAPI RemovePointerInteractionContext(HINTERACTIONCONTEXT context, UINT32 pointer_id);
+HRESULT WINAPI ProcessPointerFramesInteractionContext(HINTERACTIONCONTEXT context, UINT32 entries_count,
+        UINT32 pointer_count, const POINTER_INFO *pointer_info);
+HRESULT WINAPI ResetInteractionContext(HINTERACTIONCONTEXT context);
+HRESULT WINAPI StopInteractionContext(HINTERACTIONCONTEXT context);
+
+HRESULT WINAPI GetCrossSlideParameterInteractionContext(HINTERACTIONCONTEXT context,
+        CROSS_SLIDE_THRESHOLD threshold, float *distance);
+HRESULT WINAPI SetCrossSlideParametersInteractionContext(HINTERACTIONCONTEXT context,
+        UINT32 count, const CROSS_SLIDE_PARAMETER *parameters);
+HRESULT WINAPI GetInertiaParameterInteractionContext(HINTERACTIONCONTEXT context,
+        INERTIA_PARAMETER parameter, float *value);
+HRESULT WINAPI SetInertiaParameterInteractionContext(HINTERACTIONCONTEXT context,
+        INERTIA_PARAMETER parameter, float value);
+HRESULT WINAPI GetMouseWheelParameterInteractionContext(HINTERACTIONCONTEXT context,
+        MOUSE_WHEEL_PARAMETER parameter, float *value);
+HRESULT WINAPI SetMouseWheelParameterInteractionContext(HINTERACTIONCONTEXT context,
+        MOUSE_WHEEL_PARAMETER parameter, float value);
+HRESULT WINAPI SetPivotInteractionContext(HINTERACTIONCONTEXT context, float x, float y, float radius);
 
 HRESULT WINAPI CreateInteractionContext(HINTERACTIONCONTEXT *context);
 HRESULT WINAPI DestroyInteractionContext(HINTERACTIONCONTEXT context);

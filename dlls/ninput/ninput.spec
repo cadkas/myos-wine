@@ -1,32 +1,32 @@
 1 stub DefaultInputHandler
-@ stub AddPointerInteractionContext
+@ stdcall AddPointerInteractionContext(ptr long)
 @ stdcall BufferPointerPacketsInteractionContext(ptr long ptr)
 @ stdcall CreateInteractionContext(ptr)
 @ stdcall DestroyInteractionContext(ptr)
-@ stub GetCrossSlideParameterInteractionContext
-@ stub GetInertiaParameterInteractionContext
+@ stdcall GetCrossSlideParameterInteractionContext(ptr long ptr)
+@ stdcall GetInertiaParameterInteractionContext(ptr long ptr)
 @ stdcall GetInteractionConfigurationInteractionContext(ptr long ptr)
-@ stub GetMouseWheelParameterInteractionContext
+@ stdcall GetMouseWheelParameterInteractionContext(ptr long ptr)
 @ stdcall GetPropertyInteractionContext(ptr long ptr)
 @ stdcall GetStateInteractionContext(ptr ptr ptr)
 @ stdcall ProcessBufferedPacketsInteractionContext(ptr)
 @ stdcall ProcessInertiaInteractionContext(ptr)
-@ stub ProcessPointerFramesInteractionContext
+@ stdcall ProcessPointerFramesInteractionContext(ptr long long ptr)
 @ stdcall RegisterOutputCallbackInteractionContext(ptr ptr ptr)
-@ stub RemovePointerInteractionContext
-@ stub ResetInteractionContext
-@ stub SetCrossSlideParametersInteractionContext
-@ stub SetInertiaParameterInteractionContext
+@ stdcall RemovePointerInteractionContext(ptr long)
+@ stdcall ResetInteractionContext(ptr)
+@ stdcall SetCrossSlideParametersInteractionContext(ptr long ptr)
+@ stdcall SetInertiaParameterInteractionContext(ptr long float)
 @ stdcall SetInteractionConfigurationInteractionContext(ptr long ptr)
-@ stub SetMouseWheelParameterInteractionContext
-@ stub SetPivotInteractionContext
+@ stdcall SetMouseWheelParameterInteractionContext(ptr long float)
+@ stdcall SetPivotInteractionContext(ptr float float float)
 @ stdcall SetPropertyInteractionContext(ptr long long)
-@ stub StopInteractionContext
+@ stdcall StopInteractionContext(ptr)
 
 2500 stub @
-2501 stub @
-2502 stdcall @(ptr ptr ptr) NINPUT_2502
+2501 stdcall @(ptr int64) ProcessInertiaWithTimeInteractionContext
+2502 stdcall @(ptr int64) StopWithTimeInteractionContext
 2503 stub @
-2504 stub @
+2504 stdcall @(ptr int64) SetInertiaInitialTimeInteractionContext
 2505 stub @
 2506 stub @
