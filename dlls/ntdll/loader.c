@@ -4139,6 +4139,11 @@ void WINAPI LdrShutdownThread(void)
     if (process_detaching) return;
 
     RtlProcessFlsData( NtCurrentTeb()->FlsSlots, 1 );
+    if (NtCurrentTeb()->PreferredLanguages)      /* MyOS (0261) */
+    {
+        RtlFreeHeap( GetProcessHeap(), 0, NtCurrentTeb()->PreferredLanguages );
+        NtCurrentTeb()->PreferredLanguages = NULL;
+    }
 
     RtlEnterCriticalSection( &loader_section );
 
@@ -4184,6 +4189,8 @@ void WINAPI LdrShutdownThread(void)
 }
 
 
+extern BOOLEAN WINAPI LdrUnloadAlternateResourceModule( HMODULE hmod );
+
 /***********************************************************************
  *           free_modref
  *
@@ -4226,6 +4233,7 @@ static void free_modref( WINE_MODREF *wm )
 
     free_tls_slot( &wm->ldr );
     RtlReleaseActivationContext( wm->ldr.ActivationContext );
+    LdrUnloadAlternateResourceModule( wm->ldr.DllBase );        /* MyOS (0261): its language files */
     NtUnmapViewOfSection( NtCurrentProcess(), wm->ldr.DllBase );
     if (cached_modref == wm) cached_modref = NULL;
     RtlFreeUnicodeString( &wm->ldr.FullDllName );

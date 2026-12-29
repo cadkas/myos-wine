@@ -21,6 +21,7 @@
  */
 
 #include <stdarg.h>
+#include <stdlib.h>
 
 #include "ntstatus.h"
 #include "windef.h"
@@ -230,6 +231,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH DisableThreadLibraryCalls( HMODULE module )
 /***********************************************************************
  *	FreeLibrary   (kernelbase.@)
  */
+static BOOL has_language_files( HMODULE module );
+
 BOOL WINAPI DECLSPEC_HOTPATCH FreeLibrary( HINSTANCE module )
 {
     if (!module)
@@ -261,6 +264,11 @@ BOOL WINAPI DECLSPEC_HOTPATCH FreeLibrary( HINSTANCE module )
                 break;
             }
             RtlLeaveCriticalSection( &exclusive_datafile_list_section );
+        }
+        if (has_language_files( module ))       /* MyOS (0261) */
+        {
+            BOOLEAN (WINAPI *unload)( HMODULE ) = (void *)GetProcAddress( GetModuleHandleW( L"ntdll.dll" ), "LdrUnloadAlternateResourceModule" );
+            if (unload) unload( module );
         }
         return UnmapViewOfFile( ptr );
     }
@@ -678,6 +686,228 @@ static NTSTATUS get_res_nameW( LPCWSTR name, UNICODE_STRING *str )
 }
 
 
+/***********************************************************************
+ * MyOS (0261): types, names and languages of a module with language files (FOLDER\de-DE\NAME.dll.mui): what lies in the module itself and what
+ * lies in the files.  Measured on Windows 11 (26200): build/apptest/apps/muifile.c of MyOS.  Finding a resource itself is ntdll's business.
+ */
+static BOOL     (WINAPI *mui_listed)( HMODULE module, const WCHAR *type, ULONG which );
+static NTSTATUS (WINAPI *mui_module)( HMODULE module, LANGID lang, HMODULE *mui );
+static ULONG    (WINAPI *mui_languages)( HMODULE module, LANGID *langs, ULONG max );
+
+static BOOL has_language_files( HMODULE module )
+{
+    static BOOL init;
+
+    if (!init)
+    {
+        HMODULE ntdll = GetModuleHandleW( L"ntdll.dll" );
+        mui_module = (void *)GetProcAddress( ntdll, "myos_mui_module" );
+        mui_languages = (void *)GetProcAddress( ntdll, "myos_mui_languages" );
+        mui_listed = (void *)GetProcAddress( ntdll, "myos_mui_listed" );
+        init = TRUE;
+    }
+    return mui_module && mui_languages && mui_listed && mui_listed( module, NULL, 0 );
+}
+
+struct res_items
+{
+    ULONG count, room;
+    WCHAR **item;               /* names, or numbers below 0x10000 */
+};
+static BOOL add_res_item( struct res_items *list, WCHAR *item )
+{
+    if (list->count == list->room)
+    {
+        ULONG room = list->room ? list->room * 2 : 64;
+        WCHAR **more = list->item ? HeapReAlloc( GetProcessHeap(), 0, list->item, room * sizeof(*more) ) : HeapAlloc( GetProcessHeap(), 0, room * sizeof(*more) );
+        if (!more) return FALSE;
+        list->item = more;
+        list->room = room;
+    }
+    list->item[list->count++] = item;
+    return TRUE;
+}
+static void free_res_items( struct res_items *list )
+{
+    ULONG i;
+    for (i = 0; i < list->count; i++) if (!IS_INTRESOURCE( list->item[i] )) HeapFree( GetProcessHeap(), 0, list->item[i] );
+    HeapFree( GetProcessHeap(), 0, list->item );
+}
+static int __cdecl compare_res_items( const void *p1, const void *p2 )
+{
+    const WCHAR *a = *(const WCHAR *const *)p1, *b = *(const WCHAR *const *)p2;
+
+    if (IS_INTRESOURCE( a ) != IS_INTRESOURCE( b )) return IS_INTRESOURCE( a ) ? 1 : -1;
+    return IS_INTRESOURCE( a ) ? (int)LOWORD( a ) - (int)LOWORD( b ) : wcsicmp( a, b );
+}
+static void sort_res_items( struct res_items *list )
+{
+    ULONG i, n = 0;
+
+    if (!list->count) return;
+    qsort( list->item, list->count, sizeof(*list->item), compare_res_items );
+    for (i = 1; i < list->count; i++)
+    {
+        if (compare_res_items( &list->item[n], &list->item[i] )) list->item[++n] = list->item[i];
+        else if (!IS_INTRESOURCE( list->item[i] )) HeapFree( GetProcessHeap(), 0, list->item[i] );
+    }
+    list->count = n + 1;
+}
+/* the entries of a directory; types: only those that main's description lists (1 = for itself, 2 = for the language files) */
+static NTSTATUS collect_res_items( struct res_items *list, HMODULE module, const LDR_RESOURCE_INFO *info, ULONG level, HMODULE main, ULONG listed )
+{
+    const IMAGE_RESOURCE_DIRECTORY *basedir, *resdir;
+    const IMAGE_RESOURCE_DIRECTORY_ENTRY *et;
+    NTSTATUS status;
+    int i;
+
+    if ((status = LdrFindResourceDirectory_U( module, NULL, 0, &basedir ))) return status;
+    if ((status = LdrFindResourceDirectory_U( module, info, level, &resdir ))) return status;
+    et = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(resdir + 1);
+    for (i = 0; i < resdir->NumberOfNamedEntries + resdir->NumberOfIdEntries; i++)
+    {
+        WCHAR *item = UIntToPtr( et[i].Id );
+
+        if (et[i].NameIsString)
+        {
+            const IMAGE_RESOURCE_DIR_STRING_U *str = (const IMAGE_RESOURCE_DIR_STRING_U *)((const BYTE *)basedir + et[i].NameOffset);
+            if (!(item = HeapAlloc( GetProcessHeap(), 0, (str->Length + 1) * sizeof(WCHAR) ))) return STATUS_NO_MEMORY;
+            memcpy( item, str->NameString, str->Length * sizeof(WCHAR) );
+            item[str->Length] = 0;
+        }
+        if ((!level && !((listed & 1) && mui_listed( main, item, 1 )) && !((listed & 2) && mui_listed( main, item, 2 ))) || !add_res_item( list, item ))
+            if (!IS_INTRESOURCE( item )) HeapFree( GetProcessHeap(), 0, item );
+    }
+    return STATUS_SUCCESS;
+}
+
+static BOOL enum_mui_types( HMODULE module, ENUMRESTYPEPROCW func, LONG_PTR param, DWORD flags, LANGID lang )
+{
+    struct res_items list = { 0 };
+    HMODULE mui;
+    BOOL ret = FALSE;
+    ULONG i;
+
+    if (flags & RESOURCE_ENUM_LN) collect_res_items( &list, module, NULL, 0, module, (flags & RESOURCE_ENUM_MUI) ? 3 : 1 );
+    if ((flags & RESOURCE_ENUM_MUI) && !mui_module( module, lang, &mui )) collect_res_items( &list, mui, NULL, 0, module, 2 );
+    sort_res_items( &list );
+    if (!list.count) SetLastError( ERROR_RESOURCE_TYPE_NOT_FOUND );
+    for (i = 0; i < list.count; i++) if (!(ret = func( module, list.item[i], param ))) break;
+    free_res_items( &list );
+    return ret;
+}
+
+static BOOL enum_mui_names( HMODULE module, LPCWSTR type, ENUMRESNAMEPROCW func, LONG_PTR param, DWORD flags, LANGID lang )
+{
+    struct res_items list = { 0 };
+    UNICODE_STRING typeW;
+    LDR_RESOURCE_INFO info;
+    HMODULE mui;
+    BOOL ret = FALSE;
+    ULONG i;
+
+    if (!set_ntstatus( get_res_nameW( type, &typeW ))) return FALSE;
+    info.Type = (ULONG_PTR)typeW.Buffer;
+    if ((flags & RESOURCE_ENUM_LN) && mui_listed( module, typeW.Buffer, 1 )) collect_res_items( &list, module, &info, 1, module, 0 );
+    if ((flags & RESOURCE_ENUM_MUI) && mui_listed( module, typeW.Buffer, 2 ) && !mui_module( module, lang, &mui )) collect_res_items( &list, mui, &info, 1, module, 0 );
+    if (!IS_INTRESOURCE( typeW.Buffer )) HeapFree( GetProcessHeap(), 0, typeW.Buffer );
+    sort_res_items( &list );
+    if (!list.count) SetLastError( ERROR_RESOURCE_TYPE_NOT_FOUND );
+    for (i = 0; i < list.count; i++) if (!(ret = func( module, type, list.item[i], param ))) break;
+    free_res_items( &list );
+    return ret;
+}
+
+static BOOL enum_mui_langs( HMODULE module, LPCWSTR type, LPCWSTR name, ENUMRESLANGPROCW func, LONG_PTR param, DWORD flags, LANGID lang )
+{
+    UNICODE_STRING typeW, nameW;
+    LDR_RESOURCE_INFO info;
+    LANGID langs[128];
+    HMODULE mui;
+    BOOL ret = FALSE, found = FALSE;
+    NTSTATUS status = STATUS_RESOURCE_TYPE_NOT_FOUND;
+    ULONG i, j, count = 0;
+
+    if (!set_ntstatus( get_res_nameW( type, &typeW ))) return FALSE;
+    if (!set_ntstatus( get_res_nameW( name, &nameW )))
+    {
+        if (!IS_INTRESOURCE( typeW.Buffer )) HeapFree( GetProcessHeap(), 0, typeW.Buffer );
+        return FALSE;
+    }
+    info.Type = (ULONG_PTR)typeW.Buffer;
+    info.Name = (ULONG_PTR)nameW.Buffer;
+    if ((flags & RESOURCE_ENUM_MUI) && mui_listed( module, typeW.Buffer, 2 ))
+    {
+        if (lang) langs[count++] = lang;
+        else count = mui_languages( module, langs, ARRAY_SIZE(langs) );
+    }
+    for (i = 0; i <= count; i++)        /* the module itself comes last */
+    {
+        struct res_items list = { 0 };
+
+        if (i < count ? mui_module( module, langs[i], &mui ) : !(flags & RESOURCE_ENUM_LN) || !mui_listed( module, typeW.Buffer, 1 )) continue;
+        status = collect_res_items( &list, i < count ? mui : module, &info, 2, module, 0 );
+        for (j = 0; j < list.count; j++)
+        {
+            found = TRUE;
+            if (!(ret = func( module, type, name, LOWORD( list.item[j] ), param ))) break;
+        }
+        free_res_items( &list );
+        if (found && !ret) break;
+    }
+    if (!found) set_ntstatus( status ? status : STATUS_RESOURCE_LANG_NOT_FOUND );
+    if (!IS_INTRESOURCE( typeW.Buffer )) HeapFree( GetProcessHeap(), 0, typeW.Buffer );
+    if (!IS_INTRESOURCE( nameW.Buffer )) HeapFree( GetProcessHeap(), 0, nameW.Buffer );
+    return ret;
+}
+
+/* the same for the functions with narrow strings */
+struct enum_mui_a
+{
+    void    *func;
+    LONG_PTR param;
+    LPCSTR   type, name;
+};
+static char *res_item_to_ansi( const WCHAR *item )
+{
+    DWORD len;
+    char *ret;
+
+    if (IS_INTRESOURCE( item )) return (char *)item;
+    len = WideCharToMultiByte( CP_ACP, 0, item, -1, NULL, 0, NULL, NULL );
+    if ((ret = HeapAlloc( GetProcessHeap(), 0, len ))) WideCharToMultiByte( CP_ACP, 0, item, -1, ret, len, NULL, NULL );
+    return ret;
+}
+static BOOL CALLBACK enum_mui_type_a( HMODULE module, LPWSTR type, LONG_PTR param )
+{
+    struct enum_mui_a *a = (struct enum_mui_a *)param;
+    char *str = res_item_to_ansi( type );
+    BOOL ret = ((ENUMRESTYPEPROCA)a->func)( module, str, a->param );
+    if (!IS_INTRESOURCE( str )) HeapFree( GetProcessHeap(), 0, str );
+    return ret;
+}
+static BOOL CALLBACK enum_mui_name_a( HMODULE module, LPCWSTR type, LPWSTR name, LONG_PTR param )
+{
+    struct enum_mui_a *a = (struct enum_mui_a *)param;
+    char *str = res_item_to_ansi( name );
+    BOOL ret = ((ENUMRESNAMEPROCA)a->func)( module, a->type, str, a->param );
+    if (!IS_INTRESOURCE( str )) HeapFree( GetProcessHeap(), 0, str );
+    return ret;
+}
+static BOOL CALLBACK enum_mui_lang_a( HMODULE module, LPCWSTR type, LPCWSTR name, WORD lang, LONG_PTR param )
+{
+    struct enum_mui_a *a = (struct enum_mui_a *)param;
+    return ((ENUMRESLANGPROCA)a->func)( module, a->type, a->name, lang, a->param );
+}
+static WCHAR *res_item_to_unicode( LPCSTR str )
+{
+    UNICODE_STRING ret;
+
+    if (IS_INTRESOURCE( str )) return (WCHAR *)str;
+    return RtlCreateUnicodeStringFromAsciiz( &ret, str ) ? ret.Buffer : NULL;
+}
+
+
 /**********************************************************************
  *	EnumResourceLanguagesExA	(kernelbase.@)
  */
@@ -695,6 +925,17 @@ BOOL WINAPI DECLSPEC_HOTPATCH EnumResourceLanguagesExA( HMODULE module, LPCSTR t
 
     TRACE( "%p %s %s %p %Ix %lx %d\n", module, debugstr_a(type), debugstr_a(name),
            func, param, flags, lang );
+
+    if (has_language_files( module ? module : GetModuleHandleW( 0 ) ))      /* MyOS (0261) */
+    {
+        struct enum_mui_a a = { func, param, type, name };
+        WCHAR *wtype = res_item_to_unicode( type ), *wname = res_item_to_unicode( name );
+
+        ret = enum_mui_langs( module ? module : GetModuleHandleW( 0 ), wtype, wname, enum_mui_lang_a, (LONG_PTR)&a, flags ? flags : RESOURCE_ENUM_LN | RESOURCE_ENUM_MUI, lang );
+        if (!IS_INTRESOURCE( wtype )) HeapFree( GetProcessHeap(), 0, wtype );
+        if (!IS_INTRESOURCE( wname )) HeapFree( GetProcessHeap(), 0, wname );
+        return ret;
+    }
 
     if (flags & (RESOURCE_ENUM_MUI | RESOURCE_ENUM_MUI_SYSTEM | RESOURCE_ENUM_VALIDATE))
         FIXME( "unimplemented flags: %lx\n", flags );
@@ -756,6 +997,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH EnumResourceLanguagesExW( HMODULE module, LPCWSTR 
     TRACE( "%p %s %s %p %Ix %lx %d\n", module, debugstr_w(type), debugstr_w(name),
            func, param, flags, lang );
 
+    if (has_language_files( module ? module : GetModuleHandleW( 0 ) ))      /* MyOS (0261) */
+        return enum_mui_langs( module ? module : GetModuleHandleW( 0 ), type, name, func, param, flags ? flags : RESOURCE_ENUM_LN | RESOURCE_ENUM_MUI, lang );
+
     if (flags & (RESOURCE_ENUM_MUI | RESOURCE_ENUM_MUI_SYSTEM | RESOURCE_ENUM_VALIDATE))
         FIXME( "unimplemented flags: %lx\n", flags );
 
@@ -816,6 +1060,16 @@ BOOL WINAPI DECLSPEC_HOTPATCH EnumResourceNamesExA( HMODULE module, LPCSTR type,
     const IMAGE_RESOURCE_DIR_STRING_U *str;
 
     TRACE( "%p %s %p %Ix\n", module, debugstr_a(type), func, param );
+
+    if (has_language_files( module ? module : GetModuleHandleW( 0 ) ))      /* MyOS (0261) */
+    {
+        struct enum_mui_a a = { func, param, type, NULL };
+        WCHAR *wtype = res_item_to_unicode( type );
+
+        ret = enum_mui_names( module ? module : GetModuleHandleW( 0 ), wtype, enum_mui_name_a, (LONG_PTR)&a, flags ? flags : RESOURCE_ENUM_LN | RESOURCE_ENUM_MUI, lang );
+        if (!IS_INTRESOURCE( wtype )) HeapFree( GetProcessHeap(), 0, wtype );
+        return ret;
+    }
 
     if (flags & (RESOURCE_ENUM_MUI | RESOURCE_ENUM_MUI_SYSTEM | RESOURCE_ENUM_VALIDATE))
         FIXME( "unimplemented flags: %lx\n", flags );
@@ -895,6 +1149,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH EnumResourceNamesExW( HMODULE module, LPCWSTR type
     const IMAGE_RESOURCE_DIR_STRING_U *str;
 
     TRACE( "%p %s %p %Ix\n", module, debugstr_w(type), func, param );
+
+    if (has_language_files( module ? module : GetModuleHandleW( 0 ) ))      /* MyOS (0261) */
+        return enum_mui_names( module ? module : GetModuleHandleW( 0 ), type, func, param, flags ? flags : RESOURCE_ENUM_LN | RESOURCE_ENUM_MUI, lang );
 
     if (flags & (RESOURCE_ENUM_MUI | RESOURCE_ENUM_MUI_SYSTEM | RESOURCE_ENUM_VALIDATE))
         FIXME( "unimplemented flags: %lx\n", flags );
@@ -981,6 +1238,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH EnumResourceTypesExA( HMODULE module, ENUMRESTYPEP
 
     TRACE( "%p %p %Ix\n", module, func, param );
 
+    if (has_language_files( module ? module : GetModuleHandleW( 0 ) ))      /* MyOS (0261) */
+    {
+        struct enum_mui_a a = { func, param, NULL, NULL };
+        return enum_mui_types( module ? module : GetModuleHandleW( 0 ), enum_mui_type_a, (LONG_PTR)&a, flags ? flags : RESOURCE_ENUM_LN | RESOURCE_ENUM_MUI, lang );
+    }
+
     if (flags & (RESOURCE_ENUM_MUI | RESOURCE_ENUM_MUI_SYSTEM | RESOURCE_ENUM_VALIDATE))
         FIXME( "unimplemented flags: %lx\n", flags );
 
@@ -1033,6 +1296,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH EnumResourceTypesExW( HMODULE module, ENUMRESTYPEP
     const IMAGE_RESOURCE_DIR_STRING_U *str;
 
     TRACE( "%p %p %Ix\n", module, func, param );
+
+    if (has_language_files( module ? module : GetModuleHandleW( 0 ) ))      /* MyOS (0261) */
+        return enum_mui_types( module ? module : GetModuleHandleW( 0 ), func, param, flags ? flags : RESOURCE_ENUM_LN | RESOURCE_ENUM_MUI, lang );
 
     if (!flags) flags = RESOURCE_ENUM_LN | RESOURCE_ENUM_MUI;
     if (!(flags & RESOURCE_ENUM_LN)) return ret;

@@ -194,31 +194,144 @@ void get_resource_lcids( LANGID *user, LANGID *user_neutral, LANGID *system )
 }
 
 
-static NTSTATUS get_dummy_preferred_ui_language( DWORD flags, LANGID lang, ULONG *count,
-                                                 WCHAR *buffer, ULONG *size )
+/* MyOS (0261): the languages that a program or a thread prefers for its texts.  Measured on Windows 11 (26200): build/apptest/apps/uilangs.c of MyOS */
+#define MAX_PREFERRED_LANGUAGES 5
+struct ui_languages
 {
-    WCHAR name[LOCALE_NAME_MAX_LENGTH + 2];
-    NTSTATUS status;
-    ULONG len;
+    ULONG count;
+    WCHAR name[MAX_PREFERRED_LANGUAGES][LOCALE_NAME_MAX_LENGTH];
+};
+static struct ui_languages *process_languages;
+static RTL_SRWLOCK ui_languages_lock = RTL_SRWLOCK_INIT;
 
-    FIXME("(0x%lx %#x %p %p %p) returning a dummy value (current locale)\n", flags, lang, count, buffer, size);
+/* "FR-fr" or, with MUI_LANGUAGE_ID, "040c" -> "fr-FR" */
+static BOOL get_ui_language_name( DWORD flags, const WCHAR *str, WCHAR *name )
+{
+    UNICODE_STRING ustr;
+    LCID lcid = 0;
 
-    if (flags & MUI_LANGUAGE_ID) swprintf( name, ARRAY_SIZE(name), L"%04lX", lang );
-    else
+    ustr.Buffer = name;
+    ustr.MaximumLength = LOCALE_NAME_MAX_LENGTH * sizeof(WCHAR);
+    if (flags & MUI_LANGUAGE_ID)
     {
-        UNICODE_STRING str;
-
-        if (lang == LOCALE_CUSTOM_UNSPECIFIED)
-            NtQueryInstallUILanguage( &lang );
-
-        str.Buffer = name;
-        str.MaximumLength = sizeof(name);
-        status = RtlLcidToLocaleName( lang, &str, 0, FALSE );
-        if (status) return status;
+        const WCHAR *p;
+        for (p = str; *p; p++)
+        {
+            if (*p >= '0' && *p <= '9') lcid = lcid * 16 + *p - '0';
+            else if ((*p | 0x20) >= 'a' && (*p | 0x20) <= 'f') lcid = lcid * 16 + (*p | 0x20) - 'a' + 10;
+            else return FALSE;
+        }
+        return p != str && p - str <= 4 && !RtlLcidToLocaleName( lcid, &ustr, 2, FALSE );
     }
+    if (wcslen( str ) >= LOCALE_NAME_MAX_LENGTH || RtlLocaleNameToLcid( str, &lcid, 2 )) return FALSE;
+    if (lcid == LOCALE_CUSTOM_UNSPECIFIED || RtlLcidToLocaleName( lcid, &ustr, 2, FALSE )) wcscpy( name, str );
+    return TRUE;
+}
 
-    len = wcslen( name ) + 2;
-    name[len - 1] = 0;
+static NTSTATUS set_ui_languages( DWORD flags, PCZZWSTR buffer, ULONG *count, struct ui_languages **ret )
+{
+    struct ui_languages *list;
+    WCHAR name[LOCALE_NAME_MAX_LENGTH];
+    ULONG i;
+
+    if (flags & ~(MUI_LANGUAGE_NAME | MUI_LANGUAGE_ID | MUI_CONSOLE_FILTER | MUI_COMPLEX_SCRIPT_FILTER | MUI_RESET_FILTERS)) return STATUS_INVALID_PARAMETER;
+    if ((flags & MUI_LANGUAGE_NAME) && (flags & MUI_LANGUAGE_ID)) return STATUS_INVALID_PARAMETER;
+    if (!buffer || !*buffer)
+    {
+        if (flags & (MUI_CONSOLE_FILTER | MUI_COMPLEX_SCRIPT_FILTER | MUI_RESET_FILTERS)) return STATUS_SUCCESS;
+        if (*ret) RtlFreeHeap( GetProcessHeap(), 0, *ret );
+        *ret = NULL;
+        return STATUS_SUCCESS;
+    }
+    if (!(list = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*list) ))) return STATUS_NO_MEMORY;
+    for (; *buffer; buffer += wcslen( buffer ) + 1)
+    {
+        if (list->count == MAX_PREFERRED_LANGUAGES || !get_ui_language_name( flags, buffer, name )) continue;
+        for (i = 0; i < list->count; i++) if (!wcsicmp( list->name[i], name )) break;
+        if (i == list->count) wcscpy( list->name[list->count++], name );
+    }
+    if (!list->count)
+    {
+        RtlFreeHeap( GetProcessHeap(), 0, list );
+        return STATUS_UNSUCCESSFUL;     /* all of them are nonsense: the old ones stay */
+    }
+    if (count) *count = list->count;
+    if (*ret) RtlFreeHeap( GetProcessHeap(), 0, *ret );
+    *ret = list;
+    return STATUS_SUCCESS;
+}
+
+/* a list that is put together: names one after the other, no name twice */
+struct merged_languages
+{
+    ULONG count;
+    WCHAR name[4 * MAX_PREFERRED_LANGUAGES + 8][LOCALE_NAME_MAX_LENGTH];
+};
+static void merge_language( struct merged_languages *list, const WCHAR *name, BOOL parent )
+{
+    UNICODE_STRING str;
+    WCHAR up[LOCALE_NAME_MAX_LENGTH];
+    LCID lcid;
+    ULONG i;
+
+    if (!name[0]) return;
+    for (i = 0; i < list->count; i++) if (!wcsicmp( list->name[i], name )) break;
+    if (i == list->count && i < ARRAY_SIZE(list->name)) wcscpy( list->name[list->count++], name );
+    if (!parent || RtlLocaleNameToLcid( name, &lcid, 2 ) || lcid == LOCALE_CUSTOM_UNSPECIFIED || !SUBLANGID( lcid )) return;
+    str.Buffer = up;
+    str.MaximumLength = sizeof(up);
+    if (!RtlLcidToLocaleName( PRIMARYLANGID( lcid ), &str, 2, FALSE )) merge_language( list, up, FALSE );
+}
+/* user: his language, which always brings its parent along */
+static void merge_languages( struct merged_languages *list, const struct ui_languages *add, const WCHAR *user, BOOL parents )
+{
+    ULONG i;
+    for (i = 0; add && i < add->count; i++) merge_language( list, add->name[i], parents || !wcsicmp( add->name[i], user ));
+}
+static void merge_langid( struct merged_languages *list, LANGID lang, BOOL parent )
+{
+    WCHAR name[LOCALE_NAME_MAX_LENGTH];
+    UNICODE_STRING str;
+
+    str.Buffer = name;
+    str.MaximumLength = sizeof(name);
+    if (!RtlLcidToLocaleName( lang, &str, 2, FALSE )) merge_language( list, name, parent );
+}
+
+/* the system's language and English, which every other language falls back to */
+static void merge_system_languages( struct merged_languages *list, BOOL parents )
+{
+    LANGID lang;
+
+    NtQueryInstallUILanguage( &lang );
+    merge_langid( list, lang, parents );
+    merge_language( list, L"en-US", parents );
+}
+
+static NTSTATUS give_ui_languages( DWORD flags, const struct merged_languages *list, ULONG *count, WCHAR *buffer, ULONG *size )
+{
+    WCHAR text[ARRAY_SIZE(list->name) * 20 + 2], id[LOCALE_NAME_MAX_LENGTH];
+    ULONG i, n, len = 0;
+
+    for (i = 0; i < list->count; i++)
+    {
+        const WCHAR *name = list->name[i];
+        LCID lcid;
+
+        if (flags & MUI_LANGUAGE_ID)
+        {
+            if (RtlLocaleNameToLcid( name, &lcid, 2 )) lcid = LOCALE_CUSTOM_UNSPECIFIED;
+            swprintf( id, ARRAY_SIZE(id), L"%04X", LANGIDFROMLCID( lcid ) );
+            name = id;
+        }
+        n = wcslen( name ) + 1;
+        if (len + n + 1 > ARRAY_SIZE(text)) break;
+        memcpy( text + len, name, n * sizeof(WCHAR) );
+        len += n;
+    }
+    if (!len) text[len++] = 0;
+    text[len++] = 0;
+    *count = i;
     if (buffer)
     {
         if (len > *size)
@@ -226,13 +339,10 @@ static NTSTATUS get_dummy_preferred_ui_language( DWORD flags, LANGID lang, ULONG
             *size = len;
             return STATUS_BUFFER_TOO_SMALL;
         }
-        memcpy( buffer, name, len * sizeof(WCHAR) );
+        memcpy( buffer, text, len * sizeof(WCHAR) );
     }
     *size = len;
-    *count = 1;
-    TRACE("returned variable content: %ld, \"%s\", %ld\n", *count, debugstr_w(buffer), *size);
     return STATUS_SUCCESS;
-
 }
 
 /**************************************************************************
@@ -240,12 +350,26 @@ static NTSTATUS get_dummy_preferred_ui_language( DWORD flags, LANGID lang, ULONG
  */
 NTSTATUS WINAPI RtlGetProcessPreferredUILanguages( DWORD flags, ULONG *count, WCHAR *buffer, ULONG *size )
 {
-    LANGID ui_language;
+    struct merged_languages list;
 
-    FIXME( "%08lx, %p, %p %p\n", flags, count, buffer, size );
+    TRACE( "%08lx, %p, %p %p\n", flags, count, buffer, size );
 
-    NtQueryDefaultUILanguage( &ui_language );
-    return get_dummy_preferred_ui_language( flags, ui_language, count, buffer, size );
+    if (flags & ~(MUI_LANGUAGE_NAME | MUI_LANGUAGE_ID)) return STATUS_INVALID_PARAMETER;
+    if ((flags & MUI_LANGUAGE_NAME) && (flags & MUI_LANGUAGE_ID)) return STATUS_INVALID_PARAMETER;
+    if (*size && !buffer) return STATUS_INVALID_PARAMETER;
+    list.count = 0;
+    RtlAcquireSRWLockShared( &ui_languages_lock );
+    merge_languages( &list, process_languages, L"", FALSE );
+    RtlReleaseSRWLockShared( &ui_languages_lock );
+    if (list.count) return give_ui_languages( flags, &list, count, buffer, size );
+    if (buffer && *size < 2)
+    {
+        *size = 2;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if (buffer) buffer[0] = buffer[1] = 0;
+    *size = 2;              /* the count stays as it is */
+    return STATUS_SUCCESS;
 }
 
 
@@ -255,14 +379,15 @@ NTSTATUS WINAPI RtlGetProcessPreferredUILanguages( DWORD flags, ULONG *count, WC
 NTSTATUS WINAPI RtlGetSystemPreferredUILanguages( DWORD flags, ULONG unknown, ULONG *count,
                                                   WCHAR *buffer, ULONG *size )
 {
-    LANGID ui_language;
+    struct merged_languages list;
 
     if (flags & ~(MUI_LANGUAGE_NAME | MUI_LANGUAGE_ID | MUI_MACHINE_LANGUAGE_SETTINGS)) return STATUS_INVALID_PARAMETER;
     if ((flags & MUI_LANGUAGE_NAME) && (flags & MUI_LANGUAGE_ID)) return STATUS_INVALID_PARAMETER;
     if (*size && !buffer) return STATUS_INVALID_PARAMETER;
 
-    NtQueryInstallUILanguage( &ui_language );
-    return get_dummy_preferred_ui_language( flags, ui_language, count, buffer, size );
+    list.count = 0;
+    merge_system_languages( &list, FALSE );
+    return give_ui_languages( flags, &list, count, buffer, size );
 }
 
 
@@ -271,12 +396,37 @@ NTSTATUS WINAPI RtlGetSystemPreferredUILanguages( DWORD flags, ULONG unknown, UL
  */
 NTSTATUS WINAPI RtlGetThreadPreferredUILanguages( DWORD flags, ULONG *count, WCHAR *buffer, ULONG *size )
 {
-    LANGID ui_language;
+    const DWORD merge = MUI_MERGE_SYSTEM_FALLBACK | MUI_MERGE_USER_FALLBACK;
+    BOOL parents = flags & MUI_MERGE_SYSTEM_FALLBACK;
+    struct merged_languages list;
+    LANGID lang;
 
-    FIXME( "%08lx, %p, %p %p\n", flags, count, buffer, size );
+    TRACE( "%08lx, %p, %p %p\n", flags, count, buffer, size );
 
-    NtQueryDefaultUILanguage( &ui_language );
-    return get_dummy_preferred_ui_language( flags, ui_language, count, buffer, size );
+    if (flags & ~(MUI_LANGUAGE_NAME | MUI_LANGUAGE_ID | merge | MUI_THREAD_LANGUAGES | MUI_CONSOLE_FILTER | MUI_COMPLEX_SCRIPT_FILTER)) return STATUS_INVALID_PARAMETER;
+    if ((flags & MUI_LANGUAGE_NAME) && (flags & MUI_LANGUAGE_ID)) return STATUS_INVALID_PARAMETER;
+    if ((flags & MUI_THREAD_LANGUAGES) && (flags & merge)) return STATUS_INVALID_PARAMETER;
+    if (*size && !buffer) return STATUS_INVALID_PARAMETER;
+
+    list.count = 0;
+    if (flags & MUI_THREAD_LANGUAGES) merge_languages( &list, NtCurrentTeb()->PreferredLanguages, L"", FALSE );
+    else
+    {
+        WCHAR user[LOCALE_NAME_MAX_LENGTH];
+        UNICODE_STRING str;
+
+        str.Buffer = user;
+        str.MaximumLength = sizeof(user);
+        NtQueryDefaultUILanguage( &lang );
+        if (RtlLcidToLocaleName( lang, &str, 2, FALSE )) user[0] = 0;
+        merge_languages( &list, NtCurrentTeb()->PreferredLanguages, user, parents );
+        RtlAcquireSRWLockShared( &ui_languages_lock );
+        merge_languages( &list, process_languages, user, parents );
+        RtlReleaseSRWLockShared( &ui_languages_lock );
+        merge_language( &list, user, TRUE );
+        if (!(flags & MUI_MERGE_SYSTEM_FALLBACK) || (flags & MUI_MERGE_USER_FALLBACK)) merge_system_languages( &list, parents );
+    }
+    return give_ui_languages( flags, &list, count, buffer, size );
 }
 
 
@@ -286,14 +436,18 @@ NTSTATUS WINAPI RtlGetThreadPreferredUILanguages( DWORD flags, ULONG *count, WCH
 NTSTATUS WINAPI RtlGetUserPreferredUILanguages( DWORD flags, ULONG unknown, ULONG *count,
                                                 WCHAR *buffer, ULONG *size )
 {
-    LANGID ui_language;
+    struct merged_languages list;
+    LANGID lang;
 
     if (flags & ~(MUI_LANGUAGE_NAME | MUI_LANGUAGE_ID)) return STATUS_INVALID_PARAMETER;
     if ((flags & MUI_LANGUAGE_NAME) && (flags & MUI_LANGUAGE_ID)) return STATUS_INVALID_PARAMETER;
     if (*size && !buffer) return STATUS_INVALID_PARAMETER;
 
-    NtQueryDefaultUILanguage( &ui_language );
-    return get_dummy_preferred_ui_language( flags, ui_language, count, buffer, size );
+    list.count = 0;
+    NtQueryDefaultUILanguage( &lang );
+    merge_langid( &list, lang, FALSE );
+    merge_system_languages( &list, FALSE );
+    return give_ui_languages( flags, &list, count, buffer, size );
 }
 
 
@@ -302,8 +456,13 @@ NTSTATUS WINAPI RtlGetUserPreferredUILanguages( DWORD flags, ULONG unknown, ULON
  */
 NTSTATUS WINAPI RtlSetProcessPreferredUILanguages( DWORD flags, PCZZWSTR buffer, ULONG *count )
 {
-    FIXME( "%lu, %p, %p\n", flags, buffer, count );
-    return STATUS_SUCCESS;
+    NTSTATUS status;
+
+    TRACE( "%lx, %p, %p\n", flags, buffer, count );
+    RtlAcquireSRWLockExclusive( &ui_languages_lock );
+    status = set_ui_languages( flags, buffer, count, &process_languages );
+    RtlReleaseSRWLockExclusive( &ui_languages_lock );
+    return status;
 }
 
 
@@ -312,8 +471,8 @@ NTSTATUS WINAPI RtlSetProcessPreferredUILanguages( DWORD flags, PCZZWSTR buffer,
  */
 NTSTATUS WINAPI RtlSetThreadPreferredUILanguages( DWORD flags, PCZZWSTR buffer, ULONG *count )
 {
-    FIXME( "%lu, %p, %p\n", flags, buffer, count );
-    return STATUS_SUCCESS;
+    TRACE( "%lx, %p, %p\n", flags, buffer, count );
+    return set_ui_languages( flags, buffer, count, (struct ui_languages **)&NtCurrentTeb()->PreferredLanguages );
 }
 
 

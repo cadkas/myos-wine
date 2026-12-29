@@ -119,7 +119,7 @@
 @ stdcall LdrShutdownProcess()
 @ stdcall LdrShutdownThread()
 @ extern LdrSystemDllInitBlock
-@ stub LdrUnloadAlternateResourceModule
+@ stdcall LdrUnloadAlternateResourceModule(ptr)
 @ stdcall LdrUnloadDll(ptr)
 @ stdcall LdrUnlockLoaderLock(long long)
 @ stdcall LdrUnregisterDllNotification(ptr)
@@ -1743,6 +1743,10 @@
 ##################
 # MyOS: folders of the packages that a program has joined (kernelbase AddPackageDependency)
 @ stdcall myos_set_package_path(wstr wstr)
+# MyOS: resources in language files (kernelbase EnumResource...)
+@ stdcall myos_mui_languages(ptr ptr long)
+@ stdcall myos_mui_listed(ptr wstr long)
+@ stdcall myos_mui_module(ptr long ptr)
 
 # Wine extensions
 #

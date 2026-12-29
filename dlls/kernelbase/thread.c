@@ -386,9 +386,16 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetThreadTimes( HANDLE thread, LPFILETIME creation
  */
 LANGID WINAPI DECLSPEC_HOTPATCH GetThreadUILanguage(void)
 {
+    WCHAR names[2 * LOCALE_NAME_MAX_LENGTH * 8];
+    ULONG count, size = ARRAY_SIZE(names);
     LANGID lang;
 
-    FIXME(": stub, returning default language.\n");
+    /* MyOS (0261): what the thread, the program or the user prefers */
+    if (!RtlGetThreadPreferredUILanguages( MUI_LANGUAGE_NAME, &count, names, &size ) && count)
+    {
+        LCID lcid = LocaleNameToLCID( names, LOCALE_ALLOW_NEUTRAL_NAMES );
+        if (lcid) return LANGIDFROMLCID( lcid );
+    }
     NtQueryDefaultUILanguage( &lang );
     return lang;
 }
@@ -659,10 +666,14 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetThreadStackGuarantee( ULONG *size )
  */
 LANGID WINAPI DECLSPEC_HOTPATCH SetThreadUILanguage( LANGID langid )
 {
-    TRACE( "(0x%04x) stub - returning success\n", langid );
+    WCHAR id[8];
+    ULONG count;
 
-    if (!langid) langid = GetThreadUILanguage();
-    return langid;
+    TRACE( "(0x%04x)\n", langid );
+
+    if (!langid) return GetThreadUILanguage();
+    swprintf( id, ARRAY_SIZE(id), L"%04x%c", langid, 0 );       /* MyOS (0261) */
+    return RtlSetThreadPreferredUILanguages( MUI_LANGUAGE_ID, id, &count ) ? 0 : langid;
 }
 
 
