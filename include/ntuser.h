@@ -979,6 +979,10 @@ W32KAPI HANDLE  WINAPI NtUserRemoveProp( HWND hwnd, const WCHAR *str );
 W32KAPI BOOL    WINAPI NtUserReplyMessage( LRESULT result );
 W32KAPI INT     WINAPI NtUserScheduleDispatchNotification( HWND hwnd );
 W32KAPI HANDLE  WINAPI NtUserInitThreadCoreMessagingIocp2( HWND hwnd, UINT *index );
+W32KAPI NTSTATUS WINAPI NtCreateCompositionInputSink( const void *description, HANDLE *handle );
+W32KAPI NTSTATUS WINAPI NtCloseCompositionInputSink( HANDLE handle );
+W32KAPI NTSTATUS WINAPI NtQueryCompositionInputSinkLuid( HANDLE handle, LUID *luid );
+W32KAPI BOOL    WINAPI NtUserGetPointerInputTransform( UINT32 id, UINT32 count, INPUT_TRANSFORM *transform );
 W32KAPI BOOL    WINAPI NtUserDrainThreadCoreMessagingCompletions2( HWND hwnd );
 W32KAPI BOOL    WINAPI NtUserScrollDC( HDC hdc, INT dx, INT dy, const RECT *scroll, const RECT *clip,
                                        HRGN ret_update_rgn, RECT *update_rect );

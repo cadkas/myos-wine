@@ -752,24 +752,52 @@ BOOL WINAPI GetPointerDeviceProperties( HANDLE device, UINT32 *count,
 
 BOOL WINAPI GetPointerDeviceRects( HANDLE device, RECT *device_rect, RECT *display_rect )
 {
-    FIXME( "device %p, device_rect %p, display_rect %p stub!\n",
-           device, device_rect, display_rect );
-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-    return FALSE;
+    UINT dpi;
+
+    TRACE( "device %p, device_rect %p, display_rect %p\n", device, device_rect, display_rect );
+
+    if (device != INVALID_HANDLE_VALUE)     /* the mouse: its device is the screen */
+    {
+        SetLastError( ERROR_INVALID_HANDLE );
+        return FALSE;
+    }
+    if (!device_rect || !display_rect)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    dpi = GetDpiForSystem();
+    SetRect( display_rect, 0, 0, GetSystemMetrics( SM_CXSCREEN ), GetSystemMetrics( SM_CYSCREEN ) );
+    SetRect( device_rect, 0, 0, MulDiv( display_rect->right, 2540, dpi ), MulDiv( display_rect->bottom, 2540, dpi ) );
+    return TRUE;
 }
 
 BOOL WINAPI GetPointerPenInfo( UINT32 id, POINTER_PEN_INFO *info )
 {
-    FIXME( "id %u, info %p stub!\n", id, info );
-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-    return FALSE;
+    UINT32 entries = 1, pointers = 1;
+
+    TRACE( "id %u, info %p\n", id, info );
+
+    if (!info)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    return NtUserGetPointerInfoList( id, PT_PEN, 0, 0, sizeof(*info), &entries, &pointers, info );
 }
 
 BOOL WINAPI GetPointerTouchInfo( UINT32 id, POINTER_TOUCH_INFO *info )
 {
-    FIXME( "id %u, info %p stub!\n", id, info );
-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-    return FALSE;
+    UINT32 entries = 1, pointers = 1;
+
+    TRACE( "id %u, info %p\n", id, info );
+
+    if (!info)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    return NtUserGetPointerInfoList( id, PT_TOUCH, 0, 0, sizeof(*info), &entries, &pointers, info );
 }
 
 BOOL WINAPI GetRawPointerDeviceData( UINT32 id, UINT32 hist_count, UINT32 prop_count,
@@ -783,9 +811,8 @@ BOOL WINAPI GetRawPointerDeviceData( UINT32 id, UINT32 hist_count, UINT32 prop_c
 
 BOOL WINAPI GetPointerTouchInfoHistory( UINT32 id, UINT32 *count, POINTER_TOUCH_INFO *info )
 {
-    FIXME( "id %u, count %p, info %p stub!\n", id, count, info );
-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-    return FALSE;
+    TRACE( "id %u, count %p, info %p\n", id, count, info );
+    return GetPointerFrameTouchInfo( id, count, info );     /* one entry, the last one */
 }
 
 

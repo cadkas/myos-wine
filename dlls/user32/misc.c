@@ -568,11 +568,11 @@ LRESULT WINAPI PackTouchHitTestingProximityEvaluation(const TOUCH_HIT_TESTING_IN
  */
 BOOL WINAPI GetPointerType(UINT32 id, POINTER_INPUT_TYPE *type)
 {
-    FIXME("(%d %p): stub\n", id, type);
+    TRACE( "id %u, type %p\n", id, type );
 
-    if(!id || !type)
+    if (id != 1 || !type)       /* 1 is the mouse, always; there are no other pointers yet */
     {
-        SetLastError(ERROR_INVALID_PARAMETER);
+        SetLastError( ERROR_INVALID_PARAMETER );
         return FALSE;
     }
 
@@ -582,10 +582,16 @@ BOOL WINAPI GetPointerType(UINT32 id, POINTER_INPUT_TYPE *type)
 
 BOOL WINAPI GetPointerInfo(UINT32 id, POINTER_INFO *info)
 {
-    FIXME("(%d %p): stub\n", id, info);
+    UINT32 entries = 1, pointers = 1;
 
-    SetLastError(ERROR_INVALID_PARAMETER);
-    return FALSE;
+    TRACE( "id %u, info %p\n", id, info );
+
+    if (!info)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    return NtUserGetPointerInfoList( id, PT_POINTER, 0, 0, sizeof(*info), &entries, &pointers, info );
 }
 
 /* A frame of pointers: the ones that moved at the same time.  There is one pointer here, and no history: a frame is that
@@ -676,12 +682,7 @@ BOOL WINAPI GetPointerFrameTouchInfoHistory( UINT32 id, UINT32 *entries, UINT32 
  */
 BOOL WINAPI GetPointerInputTransform( UINT32 id, UINT32 count, INPUT_TRANSFORM *transform )
 {
-    POINTER_INFO info;
-
-    TRACE( "(%u,%u,%p)\n", id, count, transform );
-    if (!count || !transform || !GetPointerInfo( id, &info )) SetLastError( ERROR_INVALID_PARAMETER );
-    else SetLastError( ERROR_NO_DATA );
-    return FALSE;
+    return NtUserGetPointerInputTransform( id, count, transform );
 }
 
 /**********************************************************************
@@ -873,5 +874,46 @@ BOOL WINAPI CalculatePopupWindowPosition(const POINT *anchor, const SIZE *size, 
     }
 
     *position = r;
+    return TRUE;
+}
+
+/* the scale programs of an awareness see the screen with; there is one screen, so all of it has the same */
+static UINT context_dpi( DPI_AWARENESS_CONTEXT context )
+{
+    UINT dpi = GetDpiFromDpiAwarenessContext( context );
+    DPI_AWARENESS_CONTEXT old;
+
+    if (dpi) return dpi;
+    old = SetThreadDpiAwarenessContext( DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 );
+    dpi = GetDpiForSystem();
+    SetThreadDpiAwarenessContext( old );
+    return dpi;
+}
+
+/**********************************************************************
+ *           TransformPoint   (USER32.2557)
+ *
+ * MyOS (0241): a place on the screen, from the coordinates of one awareness into those of another.  Asked for by the
+ * title bar of the Windows App SDK for every movement of the mouse.
+ */
+BOOL WINAPI TransformPoint( POINT *point, DPI_AWARENESS_CONTEXT to, DPI_AWARENESS_CONTEXT from )
+{
+    UINT dpi_to, dpi_from;
+
+    TRACE( "%p %p %p\n", point, to, from );
+
+    if (!point || GetAwarenessFromDpiAwarenessContext( to ) == DPI_AWARENESS_INVALID
+            || GetAwarenessFromDpiAwarenessContext( from ) == DPI_AWARENESS_INVALID)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    dpi_to = context_dpi( to );
+    dpi_from = context_dpi( from );
+    if (dpi_to != dpi_from && dpi_from)
+    {
+        point->x = MulDiv( point->x, dpi_to, dpi_from );
+        point->y = MulDiv( point->y, dpi_to, dpi_from );
+    }
     return TRUE;
 }

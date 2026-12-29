@@ -2131,6 +2131,26 @@ INT SYSCALL_API NtUserScheduleDispatchNotification( HWND hwnd )
     SYSCALL_FUNC( NtUserScheduleDispatchNotification );
 }
 
+NTSTATUS SYSCALL_API NtCreateCompositionInputSink( const void *description, HANDLE *handle )
+{
+    SYSCALL_FUNC( NtCreateCompositionInputSink );
+}
+
+NTSTATUS SYSCALL_API NtCloseCompositionInputSink( HANDLE handle )
+{
+    SYSCALL_FUNC( NtCloseCompositionInputSink );
+}
+
+NTSTATUS SYSCALL_API NtQueryCompositionInputSinkLuid( HANDLE handle, LUID *luid )
+{
+    SYSCALL_FUNC( NtQueryCompositionInputSinkLuid );
+}
+
+BOOL SYSCALL_API NtUserGetPointerInputTransform( UINT32 id, UINT32 count, INPUT_TRANSFORM *transform )
+{
+    SYSCALL_FUNC( NtUserGetPointerInputTransform );
+}
+
 HANDLE SYSCALL_API NtUserInitThreadCoreMessagingIocp2( HWND hwnd, UINT *index )
 {
     SYSCALL_FUNC( NtUserInitThreadCoreMessagingIocp2 );

@@ -2874,3 +2874,42 @@ BOOL WINAPI NtUserDrainThreadCoreMessagingCompletions2( HWND hwnd )
     RtlSetLastWin32Error( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
 }
+
+/**********************************************************************
+ *       NtCreateCompositionInputSink    (win32u.@)
+ *
+ * (MyOS: its own win32u has the real ones, wine/win32u_myos/inputsink.h)
+ */
+NTSTATUS WINAPI NtCreateCompositionInputSink( const void *description, HANDLE *handle )
+{
+    FIXME( "description %p handle %p stub!\n", description, handle );
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/**********************************************************************
+ *       NtCloseCompositionInputSink    (win32u.@)
+ */
+NTSTATUS WINAPI NtCloseCompositionInputSink( HANDLE handle )
+{
+    FIXME( "handle %p stub!\n", handle );
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/**********************************************************************
+ *       NtQueryCompositionInputSinkLuid    (win32u.@)
+ */
+NTSTATUS WINAPI NtQueryCompositionInputSinkLuid( HANDLE handle, LUID *luid )
+{
+    FIXME( "handle %p luid %p stub!\n", handle, luid );
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/**********************************************************************
+ *       NtUserGetPointerInputTransform    (win32u.@)
+ */
+BOOL WINAPI NtUserGetPointerInputTransform( UINT32 id, UINT32 count, INPUT_TRANSFORM *transform )
+{
+    FIXME( "id %u count %u transform %p stub!\n", id, count, transform );
+    RtlSetLastWin32Error( ERROR_NO_DATA );
+    return FALSE;
+}

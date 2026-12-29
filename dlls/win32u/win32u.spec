@@ -1,6 +1,6 @@
 @ extern -arch=win32 Wow64Transition __wine_syscall_dispatcher
 @ stub -syscall NtBindCompositionSurface
-@ stub -syscall NtCloseCompositionInputSink
+@ stdcall -syscall NtCloseCompositionInputSink(ptr)
 @ stub -syscall NtCompositionInputThread
 @ stub -syscall NtCompositionSetDropTarget
 @ stub -syscall NtCompositorNotifyExitWindows
@@ -8,7 +8,7 @@
 @ stub -syscall NtCompositorUpdateLastInputTime
 @ stub -syscall NtConfigureInputSpace
 @ stub -syscall NtConfirmCompositionSurfaceIndependentFlipEntry
-@ stub -syscall NtCreateCompositionInputSink
+@ stdcall -syscall NtCreateCompositionInputSink(ptr ptr)
 @ stub -syscall NtCreateCompositionSurfaceHandle
 @ stub -syscall NtCreateImplicitCompositionInputSink
 @ stub -syscall NtDCompositionAddCrossDeviceVisualChild
@@ -740,7 +740,7 @@
 @ stub -syscall NtQueryCompositionInputIsImplicit
 @ stub -syscall NtQueryCompositionInputQueueAndTransform
 @ stub -syscall NtQueryCompositionInputSink
-@ stub -syscall NtQueryCompositionInputSinkLuid
+@ stdcall -syscall NtQueryCompositionInputSinkLuid(ptr ptr)
 @ stub -syscall NtQueryCompositionInputSinkViewId
 @ stub -syscall NtQueryCompositionSurfaceBinding
 @ stub -syscall NtQueryCompositionSurfaceFrameRate
@@ -1070,7 +1070,7 @@
 @ stub -syscall NtUserGetPointerDevices
 @ stub -syscall NtUserGetPointerFrameTimes
 @ stdcall -syscall NtUserGetPointerInfoList(long long long long long ptr ptr ptr)
-@ stub -syscall NtUserGetPointerInputTransform
+@ stdcall -syscall NtUserGetPointerInputTransform(long long ptr)
 @ stub -syscall NtUserGetPointerProprietaryId
 @ stub -syscall NtUserGetPointerType
 @ stub -syscall NtUserGetPrecisionTouchPadConfiguration

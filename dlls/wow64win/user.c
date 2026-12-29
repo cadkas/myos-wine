@@ -2850,7 +2850,91 @@ NTSTATUS WINAPI wow64_NtUserGetPointerInfoList( UINT *args )
     void *pointer_count = get_ptr( &args );
     void *pointer_info = get_ptr( &args );
 
-    return NtUserGetPointerInfoList( id, type, unk0, unk1, size, entry_count, pointer_count, pointer_info );
+    struct
+    {
+        POINTER_INPUT_TYPE pointerType;
+        UINT32 pointerId;
+        UINT32 frameId;
+        POINTER_FLAGS pointerFlags;
+        ULONG sourceDevice;
+        ULONG hwndTarget;
+        POINT ptPixelLocation;
+        POINT ptHimetricLocation;
+        POINT ptPixelLocationRaw;
+        POINT ptHimetricLocationRaw;
+        DWORD dwTime;
+        UINT32 historyCount;
+        INT32 InputData;
+        DWORD dwKeyStates;
+        UINT64 DECLSPEC_ALIGN(8) PerformanceCount;
+        POINTER_BUTTON_CHANGE_TYPE ButtonChangeType;
+    } *info32 = pointer_info;
+    POINTER_INFO info;
+
+    if (!pointer_info)
+        return NtUserGetPointerInfoList( id, type, unk0, unk1, sizeof(info), entry_count, pointer_count, NULL );
+    if (size < sizeof(*info32)) return NtUserGetPointerInfoList( id, type, unk0, unk1, 0, entry_count, pointer_count, &info );
+    if (!NtUserGetPointerInfoList( id, type, unk0, unk1, sizeof(info), entry_count, pointer_count, &info )) return FALSE;
+
+    memset( info32, 0, size );      /* (what a pen or a finger says besides) */
+    info32->pointerType = info.pointerType;
+    info32->pointerId = info.pointerId;
+    info32->frameId = info.frameId;
+    info32->pointerFlags = info.pointerFlags;
+    info32->sourceDevice = HandleToUlong( info.sourceDevice );
+    info32->hwndTarget = HandleToUlong( info.hwndTarget );
+    info32->ptPixelLocation = info.ptPixelLocation;
+    info32->ptHimetricLocation = info.ptHimetricLocation;
+    info32->ptPixelLocationRaw = info.ptPixelLocationRaw;
+    info32->ptHimetricLocationRaw = info.ptHimetricLocationRaw;
+    info32->dwTime = info.dwTime;
+    info32->historyCount = info.historyCount;
+    info32->InputData = info.InputData;
+    info32->dwKeyStates = info.dwKeyStates;
+    info32->PerformanceCount = info.PerformanceCount;
+    info32->ButtonChangeType = info.ButtonChangeType;
+    return TRUE;
+}
+
+NTSTATUS WINAPI wow64_NtUserGetPointerInputTransform( UINT *args )
+{
+    UINT id = get_ulong( &args );
+    UINT count = get_ulong( &args );
+    INPUT_TRANSFORM *transform = get_ptr( &args );
+
+    return NtUserGetPointerInputTransform( id, count, transform );
+}
+
+NTSTATUS WINAPI wow64_NtCreateCompositionInputSink( UINT *args )
+{
+    struct { ULONG size; struct { UINT type; ULONG hwnd; } mouse; } *desc32 = get_ptr( &args );
+    ULONG *handle32 = get_ptr( &args );
+    struct { SIZE_T size; struct { UINT type; HWND hwnd; } mouse; } desc;
+    HANDLE handle = 0;
+    NTSTATUS status;
+
+    if (!desc32 || !handle32 || desc32->size < sizeof(*desc32)) return STATUS_INVALID_PARAMETER;
+    desc.size = sizeof(desc);
+    desc.mouse.type = desc32->mouse.type;
+    desc.mouse.hwnd = LongToHandle( desc32->mouse.hwnd );
+    status = NtCreateCompositionInputSink( &desc, &handle );
+    *handle32 = HandleToUlong( handle );
+    return status;
+}
+
+NTSTATUS WINAPI wow64_NtCloseCompositionInputSink( UINT *args )
+{
+    HANDLE handle = get_handle( &args );
+
+    return NtCloseCompositionInputSink( handle );
+}
+
+NTSTATUS WINAPI wow64_NtQueryCompositionInputSinkLuid( UINT *args )
+{
+    HANDLE handle = get_handle( &args );
+    LUID *luid = get_ptr( &args );
+
+    return NtQueryCompositionInputSinkLuid( handle, luid );
 }
 
 NTSTATUS WINAPI wow64_NtUserGetPriorityClipboardFormat( UINT *args )
