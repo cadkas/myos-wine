@@ -841,15 +841,27 @@ HRESULT WINAPI PathCchRemoveFileSpec(WCHAR *path, SIZE_T size)
 
 HRESULT WINAPI PathCchRenameExtension(WCHAR *path, SIZE_T size, const WCHAR *extension)
 {
+    const WCHAR *next, *old;
+    SIZE_T len;
     HRESULT hr;
 
     TRACE("%s %Iu %s\n", wine_dbgstr_w(path), size, wine_dbgstr_w(extension));
 
-    hr = PathCchRemoveExtension(path, size);
-    if (FAILED(hr)) return hr;
-
-    hr = PathCchAddExtension(path, size, extension);
-    return FAILED(hr) ? hr : S_OK;
+    /* MyOS (0258): not PathCchRemoveExtension and PathCchAddExtension: "Company.Program.exe" has an extension again when the first one is gone
+     * (measured on Windows 11: build/apptest/apps/pathext.c) */
+    if (!path || !size || size > PATHCCH_MAX_CCH || !extension) return E_INVALIDARG;
+    for (next = extension; *next; next++)
+        if ((*next == '.' && next > extension) || *next == ' ' || *next == '\\') return E_INVALIDARG;
+    if (FAILED(hr = PathCchFindExtension(path, size, &old))) return hr;
+    len = old - path;
+    if (*extension == '.') extension++;
+    if (*extension)
+    {
+        if (len < size - 1) path[len++] = '.';
+        while (*extension && len < size - 1) path[len++] = *extension++;
+    }
+    path[len] = 0;
+    return *extension ? STRSAFE_E_INSUFFICIENT_BUFFER : S_OK;
 }
 
 HRESULT WINAPI PathCchSkipRoot(const WCHAR *path, const WCHAR **root_end)
