@@ -141,6 +141,26 @@ struct d2d_vs_cb
     struct d2d_vec4 transform_rty;
 };
 
+/* MyOS (0235): interfaces of Microsoft's composition engine, private.c */
+struct d2d_private_iface
+{
+    const void *vtbl;
+};
+extern const GUID d2d_private_factory_id, d2d_private_device_id, d2d_private_context_id;
+
+/* MyOS (0235): what is drawn between PushLayer and PopLayer goes into a picture of its own */
+struct d2d_pushed_layer
+{
+    struct d2d_bitmap *bitmap, *below;
+    size_t clip_count;
+    D2D1_RECT_F bounds;
+    ID2D1Geometry *mask;
+    D2D1_MATRIX_3X2_F mask_transform, transform;
+    D2D1_ANTIALIAS_MODE antialias_mode;
+    ID2D1Brush *opacity_brush;
+    float opacity;
+};
+
 struct d2d_device_context_ops
 {
     HRESULT (*device_context_present)(IUnknown *outer_unknown);
@@ -221,7 +241,15 @@ struct d2d_device_context
     struct d2d_clip_stack clip_stack;
 
     struct d2d_indexed_objects vertex_buffers;
+
+    struct d2d_private_iface private_iface;
+    struct d2d_pushed_layer *layers;
+    size_t layers_size, layer_count;
 };
+
+typedef HRESULT (STDMETHODCALLTYPE *d2d_custom_render)(void *object);
+void d2d_device_context_draw_custom(struct d2d_device_context *context, d2d_custom_render render, void *object);
+void d2d_private_init_context(struct d2d_device_context *context);
 
 HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,
         const struct d2d_device_context_ops *ops, const D2D1_RENDER_TARGET_PROPERTIES *desc,
@@ -662,7 +690,12 @@ struct d2d_device
     ID3D10Blob *precompiled_shape_ps;
 
     struct d2d_indexed_objects shaders;
+
+    struct d2d_private_iface private_iface;
+    UINT64 max_texture_memory;
 };
+
+void d2d_private_init_device(struct d2d_device *device);
 
 struct d2d_device *unsafe_impl_from_ID2D1Device(ID2D1Device1 *iface);
 HRESULT d2d_device_add_indexed_object(struct d2d_indexed_objects *objects, const GUID *id,
@@ -745,7 +778,13 @@ struct d2d_factory
 
     CRITICAL_SECTION cs;
     D2D1_FACTORY_TYPE factory_type;
+
+    struct d2d_private_iface private_iface;
 };
+
+void d2d_private_init_factory(struct d2d_factory *factory);
+HRESULT d2d_geometry_combine(D2D1_COMBINE_MODE mode, ID2D1Geometry *first, const D2D1_MATRIX_3X2_F *first_transform,
+        ID2D1Geometry *second, const D2D1_MATRIX_3X2_F *second_transform, float tolerance, ID2D1SimplifiedGeometrySink *sink);
 
 static inline struct d2d_factory *unsafe_impl_from_ID2D1Factory(ID2D1Factory *iface)
 {

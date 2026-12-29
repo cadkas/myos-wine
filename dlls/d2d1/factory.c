@@ -129,6 +129,12 @@ static HRESULT STDMETHODCALLTYPE d2d_factory_QueryInterface(ID2D1Factory7 *iface
         *out = &factory->ID2D1Multithread_iface;
         return S_OK;
     }
+    else if (IsEqualGUID(iid, &d2d_private_factory_id))
+    {
+        ID2D1Factory7_AddRef(iface);
+        *out = &factory->private_iface;
+        return S_OK;
+    }
 
     WARN("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(iid));
 
@@ -1364,6 +1370,7 @@ static void d2d_factory_init(struct d2d_factory *factory, D2D1_FACTORY_TYPE fact
             &d2d_factory_multithread_noop_vtbl : &d2d_factory_multithread_vtbl;
     factory->factory_type = factory_type;
     factory->refcount = 1;
+    d2d_private_init_factory(factory);
     d2d_factory_reload_sysmetrics(factory);
     list_init(&factory->effects);
     InitializeCriticalSection(&factory->cs);

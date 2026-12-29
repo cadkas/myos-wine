@@ -9,6 +9,7 @@ SOURCES = \
 	bitmap.c \
 	bitmap_render_target.c \
 	brush.c \
+	combine.c \
 	command_list.c \
 	dc_render_target.c \
 	device.c \
@@ -18,6 +19,7 @@ SOURCES = \
 	hwnd_render_target.c \
 	layer.c \
 	mesh.c \
+	private.c \
 	state_block.c \
 	stroke.c \
 	wic_render_target.c
