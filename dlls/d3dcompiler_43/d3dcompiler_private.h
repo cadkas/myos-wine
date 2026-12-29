@@ -536,4 +536,6 @@ void SlDeleteShader(struct bwriter_shader *shader);
 #define TAG_XNAP MAKE_TAG('X', 'N', 'A', 'P')
 #define TAG_XNAS MAKE_TAG('X', 'N', 'A', 'S')
 
+HRESULT hresult_from_vkd3d_result(int vkd3d_result);
+
 #endif /* __WINE_D3DCOMPILER_PRIVATE_H */

@@ -27,7 +27,7 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(d3dcompiler);
 
-static HRESULT hresult_from_vkd3d_result(int vkd3d_result)
+HRESULT hresult_from_vkd3d_result(int vkd3d_result)
 {
     switch (vkd3d_result)
     {
@@ -487,10 +487,4 @@ end:
     free(source);
     CloseHandle(file);
     return hr;
-}
-
-HRESULT WINAPI D3DLoadModule(const void *data, SIZE_T size, ID3D11Module **module)
-{
-    FIXME("data %p, size %Iu, module %p stub!\n", data, size, module);
-    return E_NOTIMPL;
 }
