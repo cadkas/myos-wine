@@ -1,7 +1,11 @@
 MODULE    = dcomp.dll
+IMPORTS   = user32 gdi32 advapi32
+DELAYIMPORTS = combase
 
 EXTRADLLFLAGS = -Wb,--prefer-native
 
 
 SOURCES = \
-	device.c
+	compositor.c \
+	device.c \
+	tree.c

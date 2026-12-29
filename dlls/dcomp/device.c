@@ -19,7 +19,6 @@
 #include <stdlib.h>
 
 #define COBJMACROS
-#define INITGUID
 #include "windef.h"
 #include "winbase.h"
 #include "winuser.h"
@@ -27,6 +26,8 @@
 #include "dxgi.h"
 #include "dcomp.h"
 #include "wine/debug.h"
+
+#include "dcomp_private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
 
@@ -40,9 +41,12 @@ WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
  * software compositor (viz::SoftwareOutputDeviceWinSwapChain; every WebView2 frame).
  *
  * Not here: child visuals, offsets, transforms, clips, effects, animations, surfaces - their
- * setters succeed and do nothing, their creators fail with E_NOTIMPL.  The version 2 / 3 devices
- * (IDCompositionDesktopDevice, the visual tree of a GPU compositor) are not offered: a program
- * that asks for them must take its path without DirectComposition. */
+ * setters succeed and do nothing, their creators fail with E_NOTIMPL.
+ *
+ * The devices of version 2 / 3 with a tree of visuals are in tree.c.  They are given to Microsoft's
+ * own libraries only (the Windows App SDK: WinUI 3), which cannot do without: browsers would send
+ * every picture through them instead of the faster way they take now.  MYOS_DCOMP=1 in the
+ * environment gives them to everybody, MYOS_DCOMP=0 to nobody. */
 
 static const GUID WINE_DXGI_COMPOSITION_TARGET_WINDOW =
         {0xa1c6e2f0, 0x5d3b, 0x4f6e, {0x9a, 0x27, 0x4d, 0x59, 0x4f, 0x53, 0x00, 0x01}};
@@ -556,18 +560,58 @@ HRESULT WINAPI DCompositionCreateDevice(IDXGIDevice *dxgi_device, REFIID iid, vo
     return hr;
 }
 
+/* may the code that calls have a device with a tree? */
+static BOOL is_web_view_browser(void)
+{
+    /* the browser of a WebView2 control (msedgewebview2.exe without --type=): it hands its window over to the program with the
+     * control in a tree; its helpers and the browsers themselves draw into windows */
+    const WCHAR *line = GetCommandLineW();
+
+    return wcsstr(line, L"--embedded-browser-webview=1") && !wcsstr(line, L"--type=");
+}
+
+static BOOL may_have_tree(const void *caller)
+{
+    WCHAR path[MAX_PATH], *name;
+    HMODULE module;
+
+    if (GetEnvironmentVariableW(L"MYOS_DCOMP", path, ARRAY_SIZE(path)))
+        return path[0] != '0';
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            caller, &module) || !GetModuleFileNameW(module, path, ARRAY_SIZE(path)))
+        return FALSE;
+    path[ARRAY_SIZE(path) - 1] = 0;
+    name = wcsrchr(path, '\\');
+    name = name ? name + 1 : path;
+    return !wcsicmp(name, L"dwmcorei.dll") || !wcsicmp(name, L"dcompi.dll") || !wcsnicmp(name, L"Microsoft.", 10)
+            || !wcsicmp(name, L"EmbeddedBrowserWebView.dll")
+            || (!wcsicmp(name, L"msedge.dll") && is_web_view_browser());
+}
+
+static HRESULT create_tree_device(IUnknown *rendering_device, unsigned int version, REFIID iid, void **device,
+        const void *caller)
+{
+    if (!device) return E_INVALIDARG;
+    *device = NULL;
+    TRACE("device of version %u for %p: %d.\n", version, caller, may_have_tree(caller));
+    if (!may_have_tree(caller))
+    {
+        FIXME("%p, %s, %p: only Microsoft's own libraries get this device.\n", rendering_device, debugstr_guid(iid), device);
+        return E_NOTIMPL;
+    }
+    return tree_device_create(rendering_device, version, iid, device);
+}
+
 HRESULT WINAPI DCompositionCreateDevice2(IUnknown *rendering_device, REFIID iid, void **device)
 {
-    FIXME("%p, %s, %p: the version 2 device is not implemented.\n", rendering_device, debugstr_guid(iid), device);
+    TRACE("%p, %s, %p.\n", rendering_device, debugstr_guid(iid), device);
 
-    if (device) *device = NULL;
-    return E_NOTIMPL;
+    return create_tree_device(rendering_device, 2, iid, device, __builtin_return_address(0));
 }
 
 HRESULT WINAPI DCompositionCreateDevice3(IUnknown *rendering_device, REFIID iid, void **device)
 {
-    FIXME("%p, %s, %p: the version 3 device is not implemented.\n", rendering_device, debugstr_guid(iid), device);
+    TRACE("%p, %s, %p.\n", rendering_device, debugstr_guid(iid), device);
 
-    if (device) *device = NULL;
-    return E_NOTIMPL;
+    return create_tree_device(rendering_device, 3, iid, device, __builtin_return_address(0));
 }
