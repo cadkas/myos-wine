@@ -1809,13 +1809,13 @@ static inline DWORD validate_proc_thread_attribute( DWORD_PTR attr, SIZE_T size 
         if (size != sizeof(ULONG)) return ERROR_BAD_LENGTH;
         break;
     case PROC_THREAD_ATTRIBUTE_HANDLE_LIST:
-        if ((size / sizeof(HANDLE)) * sizeof(HANDLE) != size) return ERROR_BAD_LENGTH;
+        if (!size || size % sizeof(HANDLE)) return ERROR_BAD_LENGTH;
         break;
     case PROC_THREAD_ATTRIBUTE_IDEAL_PROCESSOR:
         if (size != sizeof(PROCESSOR_NUMBER)) return ERROR_BAD_LENGTH;
         break;
     case PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY:
-       if (size != sizeof(DWORD) && size != sizeof(DWORD64)) return ERROR_BAD_LENGTH;
+       if (size != sizeof(DWORD)) return ERROR_BAD_LENGTH;
        break;
     case PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY:
         if (size != sizeof(DWORD) && size != sizeof(DWORD64) && size != sizeof(DWORD64) * 2)
@@ -1825,13 +1825,28 @@ static inline DWORD validate_proc_thread_attribute( DWORD_PTR attr, SIZE_T size 
        if (size != sizeof(HPCON)) return ERROR_BAD_LENGTH;
        break;
     case PROC_THREAD_ATTRIBUTE_JOB_LIST:
-        if ((size / sizeof(HANDLE)) * sizeof(HANDLE) != size) return ERROR_BAD_LENGTH;
+        if (!size || size % sizeof(HANDLE)) return ERROR_BAD_LENGTH;
         break;
     case PROC_THREAD_ATTRIBUTE_MACHINE_TYPE:
         if (size != sizeof(USHORT)) return ERROR_BAD_LENGTH;
         break;
     case PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY:
         if (size != sizeof(GROUP_AFFINITY)) return ERROR_BAD_LENGTH;
+        break;
+    /* taken as on Windows 11 and without a meaning here (MyOS): the node a process prefers, whether the children of
+     * a packaged program belong to the package (Microsoft's AppInstance.Restart), what is noted of refused actions,
+     * parts of the kernel that are switched off for it.  Security capabilities, protection levels and the like stay
+     * refused: their caller relies on them. */
+    case PROC_THREAD_ATTRIBUTE_INPUT | 4:   /* PREFERRED_NODE */
+        if (size != sizeof(USHORT)) return ERROR_BAD_LENGTH;
+        break;
+    case PROC_THREAD_ATTRIBUTE_INPUT | 18:  /* DESKTOP_APP_POLICY */
+    case PROC_THREAD_ATTRIBUTE_INPUT | 26:  /* COMPONENT_FILTER */
+        if (size != sizeof(DWORD)) return ERROR_BAD_LENGTH;
+        break;
+    case PROC_THREAD_ATTRIBUTE_INPUT | 24:  /* MITIGATION_AUDIT_POLICY */
+        if (size != sizeof(DWORD) && size != sizeof(DWORD64) && size != sizeof(DWORD64) * 2)
+            return ERROR_BAD_LENGTH;
         break;
     default:
         FIXME( "Unhandled attribute %Iu\n", attr & PROC_THREAD_ATTRIBUTE_NUMBER );
@@ -1853,6 +1868,11 @@ BOOL WINAPI DECLSPEC_HOTPATCH UpdateProcThreadAttribute( struct _PROC_THREAD_ATT
 
     TRACE( "(%p %lx %08Ix %p %Id %p %p)\n", list, flags, attr, value, size, prev_ret, size_ret );
 
+    if (flags)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
     if (list->count >= list->size)
     {
         SetLastError( ERROR_GEN_FAILURE );
