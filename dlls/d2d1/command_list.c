@@ -472,15 +472,21 @@ static HRESULT STDMETHODCALLTYPE d2d_command_list_Close(ID2D1CommandList *iface)
 {
     struct d2d_command_list *command_list = impl_from_ID2D1CommandList(iface);
 
-    FIXME("iface %p stub.\n", iface);
+    TRACE("iface %p.\n", iface);
 
-    if (command_list->state != D2D_COMMAND_LIST_STATE_OPEN)
-        return D2DERR_WRONG_STATE;
+    if (command_list->context)
+        d2d_device_context_command_list_closed(command_list->context);
+
+    if (command_list->state == D2D_COMMAND_LIST_STATE_ERROR)
+        return FAILED(command_list->error) ? command_list->error : D2DERR_WRONG_STATE;
+    /* MyOS (0263): an empty one can be closed, too. */
+    if (command_list->state == D2D_COMMAND_LIST_STATE_CLOSED)
+    {
+        command_list->state = D2D_COMMAND_LIST_STATE_ERROR;
+        return command_list->error = D2DERR_WRONG_STATE;
+    }
 
     command_list->state = D2D_COMMAND_LIST_STATE_CLOSED;
-
-    /* FIXME: reset as a target */
-
     return S_OK;
 }
 
@@ -675,9 +681,11 @@ void d2d_command_list_set_transform(struct d2d_command_list *command_list,
 void d2d_command_list_begin_draw(struct d2d_command_list *command_list,
         const struct d2d_device_context *context)
 {
-    if (command_list->state != D2D_COMMAND_LIST_STATE_INITIAL)
+    /* MyOS (0263): it may be begun several times, until it is closed. */
+    if (command_list->state != D2D_COMMAND_LIST_STATE_INITIAL && command_list->state != D2D_COMMAND_LIST_STATE_OPEN)
     {
         command_list->state = D2D_COMMAND_LIST_STATE_ERROR;
+        command_list->error = D2DERR_WRONG_STATE;
         return;
     }
 
@@ -744,6 +752,7 @@ void d2d_command_list_clear(struct d2d_command_list *command_list, const D2D1_CO
 {
     struct d2d_command_clear *command;
 
+    command_list->clears = TRUE;    /* MyOS (0263) */
     command = d2d_command_list_require_space(command_list, sizeof(*command));
     command->c.op = D2D_COMMAND_CLEAR;
     if (color) command->color = *color;

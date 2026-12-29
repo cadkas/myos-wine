@@ -1078,39 +1078,75 @@ static BOOL d2d_figure_add_original_bezier_controls(struct d2d_figure *figure, s
     return TRUE;
 }
 
+/* MyOS (0263): a cubic Bézier is drawn as quadratic ones.  A single one misses a quarter of a circle by 2.3 % of the radius;
+ * the error falls with the third power of the number of pieces (it is sqrt(3) / 36 of the third difference). */
+static unsigned int d2d_bezier_get_piece_count(const D2D1_POINT_2F *p0, const D2D1_BEZIER_SEGMENT *b)
+{
+    float dx = b->point3.x - 3.0f * b->point2.x + 3.0f * b->point1.x - p0->x;
+    float dy = b->point3.y - 3.0f * b->point2.y + 3.0f * b->point1.y - p0->y;
+    float size, error = sqrtf(dx * dx + dy * dy) * 0.0481f;
+
+    size = max(fabsf(b->point3.x - p0->x), fabsf(b->point3.y - p0->y));
+    size = max(size, max(fabsf(b->point1.x - p0->x), fabsf(b->point1.y - p0->y)));
+    size = max(size, max(fabsf(b->point2.x - p0->x), fabsf(b->point2.y - p0->y)));
+    if (!(error > size * 0.0005f))
+        return 1;
+    error = ceilf(cbrtf(error / (size * 0.0005f)));
+    return error < 16.0f ? error : 16;
+}
+
+static bool d2d_figure_add_bezier_piece(struct d2d_figure *figure, const D2D1_BEZIER_SEGMENT *bezier)
+{
+    const D2D1_POINT_2F *start = &figure->vertices[figure->vertex_count - 1];
+    D2D1_RECT_F bezier_bounds;
+    D2D1_POINT_2F p;
+
+    if (!d2d_figure_add_original_bezier_controls(figure, 1, &bezier->point1)
+            || !d2d_figure_add_original_bezier_controls(figure, 1, &bezier->point2))
+        return false;
+
+    p.x = (bezier->point1.x + bezier->point2.x) * 0.75f - (start->x + bezier->point3.x) * 0.25f;
+    p.y = (bezier->point1.y + bezier->point2.y) * 0.75f - (start->y + bezier->point3.y) * 0.25f;
+    figure->vertex_types[figure->vertex_count - 1] = D2D_VERTEX_TYPE_BEZIER;
+
+    d2d_rect_get_bezier_bounds(&bezier_bounds, start, &p, &bezier->point3);
+
+    if (!d2d_figure_add_bezier_controls(figure, 1, &p))
+        return false;
+    if (!d2d_figure_add_vertex(figure, bezier->point3))
+        return false;
+
+    d2d_rect_union(&figure->bounds, &bezier_bounds);
+    return true;
+}
+
 static bool d2d_figure_add_beziers(struct d2d_figure *figure, const D2D1_BEZIER_SEGMENT *beziers,
         UINT32 count)
 {
-    D2D1_POINT_2F p;
-    unsigned int i;
+    D2D1_BEZIER_SEGMENT rest, piece;
+    D2D1_POINT_2F p0, q;
+    unsigned int i, n;
+    float t;
 
     for (i = 0; i < count; ++i)
     {
-        D2D1_RECT_F bezier_bounds;
-
-        if (!d2d_figure_add_original_bezier_controls(figure, 1, &beziers[i].point1)
-                || !d2d_figure_add_original_bezier_controls(figure, 1, &beziers[i].point2))
+        rest = beziers[i];
+        for (n = d2d_bezier_get_piece_count(&figure->vertices[figure->vertex_count - 1], &rest); n > 1; --n)
         {
-            return false;
+            /* The first piece of the rest, as de Casteljau cuts it off. */
+            t = 1.0f / n;
+            p0 = figure->vertices[figure->vertex_count - 1];
+            d2d_point_lerp(&piece.point1, &p0, &rest.point1, t);
+            d2d_point_lerp(&q, &rest.point1, &rest.point2, t);
+            d2d_point_lerp(&rest.point2, &rest.point2, &rest.point3, t);
+            d2d_point_lerp(&piece.point2, &piece.point1, &q, t);
+            d2d_point_lerp(&rest.point1, &q, &rest.point2, t);
+            d2d_point_lerp(&piece.point3, &piece.point2, &rest.point1, t);
+            if (!d2d_figure_add_bezier_piece(figure, &piece))
+                return false;
         }
-
-        /* FIXME: This tries to approximate a cubic Bézier with a quadratic one. */
-        p.x = (beziers[i].point1.x + beziers[i].point2.x) * 0.75f;
-        p.y = (beziers[i].point1.y + beziers[i].point2.y) * 0.75f;
-        p.x -= (figure->vertices[figure->vertex_count - 1].x + beziers[i].point3.x) * 0.25f;
-        p.y -= (figure->vertices[figure->vertex_count - 1].y + beziers[i].point3.y) * 0.25f;
-        figure->vertex_types[figure->vertex_count - 1] = D2D_VERTEX_TYPE_BEZIER;
-
-        d2d_rect_get_bezier_bounds(&bezier_bounds, &figure->vertices[figure->vertex_count - 1],
-                &p, &beziers[i].point3);
-
-        if (!d2d_figure_add_bezier_controls(figure, 1, &p))
+        if (!d2d_figure_add_bezier_piece(figure, &rest))
             return false;
-
-        if (!d2d_figure_add_vertex(figure, beziers[i].point3))
-            return false;
-
-        d2d_rect_union(&figure->bounds, &bezier_bounds);
     }
 
     return true;
@@ -4145,10 +4181,10 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_GetBounds(ID2D1PathGeometry1 
 static HRESULT STDMETHODCALLTYPE d2d_path_geometry_GetWidenedBounds(ID2D1PathGeometry1 *iface, float stroke_width,
         ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform, float tolerance, D2D1_RECT_F *bounds)
 {
-    FIXME("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p stub!\n",
+    TRACE("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p.\n",
             iface, stroke_width, stroke_style, transform, tolerance, bounds);
 
-    return E_NOTIMPL;
+    return d2d_geometry_get_widened_bounds((ID2D1Geometry *)iface, stroke_width, stroke_style, transform, tolerance, bounds);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_path_geometry_StrokeContainsPoint(ID2D1PathGeometry1 *iface,
@@ -4559,9 +4595,9 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_ComputeArea(ID2D1PathGeometry
 static HRESULT STDMETHODCALLTYPE d2d_path_geometry_ComputeLength(ID2D1PathGeometry1 *iface,
         const D2D1_MATRIX_3X2_F *transform, float tolerance, float *length)
 {
-    FIXME("iface %p, transform %p, tolerance %.8e, length %p stub!\n", iface, transform, tolerance, length);
+    TRACE("iface %p, transform %p, tolerance %.8e, length %p.\n", iface, transform, tolerance, length);
 
-    return E_NOTIMPL;
+    return d2d_geometry_compute_length((ID2D1Geometry *)iface, transform, tolerance, length);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_path_geometry_ComputePointAtLength(ID2D1PathGeometry1 *iface, float length,
@@ -4916,19 +4952,23 @@ static void STDMETHODCALLTYPE d2d_ellipse_geometry_GetFactory(ID2D1EllipseGeomet
 static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_GetBounds(ID2D1EllipseGeometry *iface,
         const D2D1_MATRIX_3X2_F *transform, D2D1_RECT_F *bounds)
 {
-    FIXME("iface %p, transform %p, bounds %p stub!\n", iface, transform, bounds);
+    struct d2d_geometry *geometry = impl_from_ID2D1EllipseGeometry(iface);
+    const D2D1_ELLIPSE *e = &geometry->u.ellipse.ellipse;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, transform %p, bounds %p.\n", iface, transform, bounds);
+
+    d2d_ellipses_get_bounds(&e->point, 1, fabsf(e->radiusX), fabsf(e->radiusY), transform, bounds);
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_GetWidenedBounds(ID2D1EllipseGeometry *iface,
         float stroke_width, ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, D2D1_RECT_F *bounds)
 {
-    FIXME("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p stub!\n",
+    TRACE("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p.\n",
             iface, stroke_width, stroke_style, transform, tolerance, bounds);
 
-    return E_NOTIMPL;
+    return d2d_geometry_get_widened_bounds((ID2D1Geometry *)iface, stroke_width, stroke_style, transform, tolerance, bounds);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_StrokeContainsPoint(ID2D1EllipseGeometry *iface,
@@ -5074,9 +5114,9 @@ static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_ComputeArea(ID2D1EllipseGe
 static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_ComputeLength(ID2D1EllipseGeometry *iface,
         const D2D1_MATRIX_3X2_F *transform, float tolerance, float *length)
 {
-    FIXME("iface %p, transform %p, tolerance %.8e, length %p stub!\n", iface, transform, tolerance, length);
+    TRACE("iface %p, transform %p, tolerance %.8e, length %p.\n", iface, transform, tolerance, length);
 
-    return E_NOTIMPL;
+    return d2d_geometry_compute_length((ID2D1Geometry *)iface, transform, tolerance, length);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_ComputePointAtLength(ID2D1EllipseGeometry *iface,
@@ -5331,10 +5371,10 @@ static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_GetWidenedBounds(ID2D1Re
         float stroke_width, ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, D2D1_RECT_F *bounds)
 {
-    FIXME("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p stub!\n",
+    TRACE("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p.\n",
             iface, stroke_width, stroke_style, transform, tolerance, bounds);
 
-    return E_NOTIMPL;
+    return d2d_geometry_get_widened_bounds((ID2D1Geometry *)iface, stroke_width, stroke_style, transform, tolerance, bounds);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_StrokeContainsPoint(ID2D1RectangleGeometry *iface,
@@ -5544,9 +5584,9 @@ static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_ComputeArea(ID2D1Rectang
 static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_ComputeLength(ID2D1RectangleGeometry *iface,
         const D2D1_MATRIX_3X2_F *transform, float tolerance, float *length)
 {
-    FIXME("iface %p, transform %p, tolerance %.8e, length %p stub!\n", iface, transform, tolerance, length);
+    TRACE("iface %p, transform %p, tolerance %.8e, length %p.\n", iface, transform, tolerance, length);
 
-    return E_NOTIMPL;
+    return d2d_geometry_compute_length((ID2D1Geometry *)iface, transform, tolerance, length);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_ComputePointAtLength(ID2D1RectangleGeometry *iface,
@@ -5773,19 +5813,27 @@ static void STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_GetFactory(ID2D1Rou
 static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_GetBounds(ID2D1RoundedRectangleGeometry *iface,
         const D2D1_MATRIX_3X2_F *transform, D2D1_RECT_F *bounds)
 {
-    FIXME("iface %p, transform %p, bounds %p stub!\n", iface, transform, bounds);
+    struct d2d_geometry *geometry = impl_from_ID2D1RoundedRectangleGeometry(iface);
+    const D2D1_ROUNDED_RECT *r = &geometry->u.rounded_rectangle.rounded_rect;
+    float left = min(r->rect.left, r->rect.right), right = max(r->rect.left, r->rect.right);
+    float top = min(r->rect.top, r->rect.bottom), bottom = max(r->rect.top, r->rect.bottom);
+    float rx = min(fabsf(r->radiusX), (right - left) / 2.0f), ry = min(fabsf(r->radiusY), (bottom - top) / 2.0f);
+    D2D1_POINT_2F centres[4] = {{left + rx, top + ry}, {right - rx, top + ry}, {right - rx, bottom - ry}, {left + rx, bottom - ry}};
 
-    return E_NOTIMPL;
+    TRACE("iface %p, transform %p, bounds %p.\n", iface, transform, bounds);
+
+    d2d_ellipses_get_bounds(centres, ARRAY_SIZE(centres), rx, ry, transform, bounds);
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_GetWidenedBounds(ID2D1RoundedRectangleGeometry *iface,
         float stroke_width, ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, D2D1_RECT_F *bounds)
 {
-    FIXME("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p stub!\n",
+    TRACE("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p.\n",
             iface, stroke_width, stroke_style, transform, tolerance, bounds);
 
-    return E_NOTIMPL;
+    return d2d_geometry_get_widened_bounds((ID2D1Geometry *)iface, stroke_width, stroke_style, transform, tolerance, bounds);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_StrokeContainsPoint(
@@ -5838,6 +5886,7 @@ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_Simplify(ID2D1Ro
     const D2D1_ROUNDED_RECT *r = &geometry->u.rounded_rectangle.rounded_rect;
     struct d2d_figure figure = { 0 };
     D2D1_BEZIER_SEGMENT segments[4];
+    float left, top, right, bottom, rx, ry;
     D2D1_POINT_2F start_point, p;
     D2D1_ELLIPSE ellipse;
     bool ret;
@@ -5846,30 +5895,35 @@ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_Simplify(ID2D1Ro
             iface, option, transform, tolerance, sink);
 
     d2d_point_set(&ellipse.point, 0.0f, 0.0f);
-    ellipse.radiusX = r->radiusX;
-    ellipse.radiusY = r->radiusY;
+    /* MyOS (0263): the corners lay outside of it whenever its top was above its bottom. */
+    left = min(r->rect.left, r->rect.right);
+    right = max(r->rect.left, r->rect.right);
+    top = min(r->rect.top, r->rect.bottom);
+    bottom = max(r->rect.top, r->rect.bottom);
+    ellipse.radiusX = rx = min(fabsf(r->radiusX), (right - left) / 2.0f);
+    ellipse.radiusY = ry = min(fabsf(r->radiusY), (bottom - top) / 2.0f);
 
     d2d_ellipse_to_segments(&ellipse, &start_point, segments);
 
-    d2d_point_set(&p, r->rect.left + r->radiusX, r->rect.bottom + r->radiusY);
+    d2d_point_set(&p, left + rx, top + ry);
     d2d_point_translate(&start_point, p.x, p.y);
     d2d_bezier_segment_translate(&segments[0], p.x, p.y);
-    d2d_point_set(&p, r->rect.right - r->radiusX, r->rect.bottom + r->radiusY);
+    d2d_point_set(&p, right - rx, top + ry);
     d2d_bezier_segment_translate(&segments[1], p.x, p.y);
-    d2d_point_set(&p, r->rect.right - r->radiusX, r->rect.top - r->radiusY);
+    d2d_point_set(&p, right - rx, bottom - ry);
     d2d_bezier_segment_translate(&segments[2], p.x, p.y);
-    d2d_point_set(&p, r->rect.left + r->radiusX, r->rect.top - r->radiusY);
+    d2d_point_set(&p, left + rx, bottom - ry);
     d2d_bezier_segment_translate(&segments[3], p.x, p.y);
 
     ret = d2d_figure_begin(&figure, start_point, D2D1_FIGURE_BEGIN_FILLED);
     ret = ret && d2d_figure_add_beziers(&figure, &segments[0], 1);
-    d2d_point_set(&p, r->rect.right - r->radiusX, r->rect.bottom);
+    d2d_point_set(&p, right - rx, top);
     ret = ret && d2d_figure_add_lines(&figure, &p, 1);
     ret = ret && d2d_figure_add_beziers(&figure, &segments[1], 1);
-    d2d_point_set(&p, r->rect.right, r->rect.top - r->radiusY);
+    d2d_point_set(&p, right, bottom - ry);
     ret = ret && d2d_figure_add_lines(&figure, &p, 1);
     ret = ret && d2d_figure_add_beziers(&figure, &segments[2], 1);
-    d2d_point_set(&p, r->rect.left + r->radiusX, r->rect.top);
+    d2d_point_set(&p, left + rx, bottom);
     ret = ret && d2d_figure_add_lines(&figure, &p, 1);
     ret = ret && d2d_figure_add_beziers(&figure, &segments[3], 1);
     if (!ret)
@@ -5927,9 +5981,9 @@ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_ComputeArea(ID2D
 static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_ComputeLength(ID2D1RoundedRectangleGeometry *iface,
         const D2D1_MATRIX_3X2_F *transform, float tolerance, float *length)
 {
-    FIXME("iface %p, transform %p, tolerance %.8e, length %p stub!\n", iface, transform, tolerance, length);
+    TRACE("iface %p, transform %p, tolerance %.8e, length %p.\n", iface, transform, tolerance, length);
 
-    return E_NOTIMPL;
+    return d2d_geometry_compute_length((ID2D1Geometry *)iface, transform, tolerance, length);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_ComputePointAtLength(
@@ -6213,10 +6267,10 @@ static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_GetWidenedBounds(ID2D1
         float stroke_width, ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, D2D1_RECT_F *bounds)
 {
-    FIXME("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p stub!\n",
+    TRACE("iface %p, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, bounds %p.\n",
             iface, stroke_width, stroke_style, transform, tolerance, bounds);
 
-    return E_NOTIMPL;
+    return d2d_geometry_get_widened_bounds((ID2D1Geometry *)iface, stroke_width, stroke_style, transform, tolerance, bounds);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_StrokeContainsPoint(ID2D1TransformedGeometry *iface,
@@ -6334,9 +6388,9 @@ static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_ComputeArea(ID2D1Trans
 static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_ComputeLength(ID2D1TransformedGeometry *iface,
         const D2D1_MATRIX_3X2_F *transform, float tolerance, float *length)
 {
-    FIXME("iface %p, transform %p, tolerance %.8e, length %p stub!\n", iface, transform, tolerance, length);
+    TRACE("iface %p, transform %p, tolerance %.8e, length %p.\n", iface, transform, tolerance, length);
 
-    return E_NOTIMPL;
+    return d2d_geometry_compute_length((ID2D1Geometry *)iface, transform, tolerance, length);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_ComputePointAtLength(ID2D1TransformedGeometry *iface,

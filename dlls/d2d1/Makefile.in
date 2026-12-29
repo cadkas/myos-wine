@@ -19,7 +19,9 @@ SOURCES = \
 	hwnd_render_target.c \
 	layer.c \
 	mesh.c \
+	outline.c \
 	private.c \
+	replay.c \
 	state_block.c \
 	stroke.c \
 	wic_render_target.c

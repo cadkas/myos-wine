@@ -23,6 +23,7 @@
 #include "wine/list.h"
 
 #include <assert.h>
+#include <float.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -161,6 +162,16 @@ struct d2d_pushed_layer
     float opacity;
 };
 
+/* MyOS (0263): clips and layers belong to the target they were begun on.  Whoever draws on another one in between finds
+ * them again on coming back (measured on Windows 11). */
+struct d2d_target_stack
+{
+    ID2D1Image *target;
+    struct d2d_clip_stack clip_stack;
+    struct d2d_pushed_layer *layers;
+    size_t layers_size, layer_count;
+};
+
 struct d2d_device_context_ops
 {
     HRESULT (*device_context_present)(IUnknown *outer_unknown);
@@ -245,6 +256,11 @@ struct d2d_device_context
     struct d2d_private_iface private_iface;
     struct d2d_pushed_layer *layers;
     size_t layers_size, layer_count;
+
+    /* MyOS (0263) */
+    struct d2d_target_stack *stacks;
+    size_t stacks_size, stack_count;
+    BOOL drawing;
 };
 
 typedef HRESULT (STDMETHODCALLTYPE *d2d_custom_render)(void *object);
@@ -928,8 +944,24 @@ struct d2d_command_list
     size_t objects_count;
     size_t objects_capacity;
     IUnknown **objects;
+
+    /* MyOS (0263) */
+    struct d2d_device_context *context;     /* whose target it is */
+    BOOL clears;
+    HRESULT error;
 };
 
+void d2d_device_context_command_list_closed(struct d2d_device_context *context);
+HRESULT d2d_command_list_play(struct d2d_command_list *command_list, struct d2d_device_context *context,
+        const D2D1_MATRIX_3X2_F *world);
+HRESULT d2d_command_list_get_bounds(struct d2d_command_list *command_list, struct d2d_device_context *context,
+        const D2D1_MATRIX_3X2_F *world, D2D1_RECT_F *bounds);
+HRESULT d2d_geometry_get_widened_bounds(ID2D1Geometry *geometry, float stroke_width, ID2D1StrokeStyle *stroke_style,
+        const D2D1_MATRIX_3X2_F *transform, float tolerance, D2D1_RECT_F *bounds);
+HRESULT d2d_geometry_compute_length(ID2D1Geometry *geometry, const D2D1_MATRIX_3X2_F *transform, float tolerance,
+        float *length);
+void d2d_ellipses_get_bounds(const D2D1_POINT_2F *centres, unsigned int count, float rx, float ry,
+        const D2D1_MATRIX_3X2_F *transform, D2D1_RECT_F *bounds);
 HRESULT d2d_command_list_create(ID2D1Factory *factory, struct d2d_command_list **command_list);
 struct d2d_command_list *unsafe_impl_from_ID2D1CommandList(ID2D1CommandList *iface);
 void d2d_command_list_begin_draw(struct d2d_command_list *command_list, const struct d2d_device_context *context);

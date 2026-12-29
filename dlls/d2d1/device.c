@@ -228,6 +228,8 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
 static void d2d_device_context_set_error(struct d2d_device_context *context, HRESULT code)
 {
     WARN("code %#lx.\n", code);
+    if (FAILED(context->error.code))    /* MyOS (0263): the first one counts. */
+        return;
     context->error.code = code;
     context->error.tag1 = context->drawing_state.tag1;
     context->error.tag2 = context->drawing_state.tag2;
@@ -242,6 +244,30 @@ static void d2d_pushed_layer_free(struct d2d_pushed_layer *l)
     if (l->opacity_brush)
         ID2D1Brush_Release(l->opacity_brush);
     memset(l, 0, sizeof(*l));
+}
+
+/* MyOS (0263): nothing is open any more, on no target */
+static void d2d_device_context_forget_stacks(struct d2d_device_context *context)
+{
+    while (context->layer_count)
+    {
+        struct d2d_pushed_layer *l = &context->layers[--context->layer_count];
+
+        if (l->below)
+            context->target.bitmap = l->below;
+        d2d_pushed_layer_free(l);
+    }
+    context->clip_stack.count = 0;
+    while (context->stack_count)
+    {
+        struct d2d_target_stack *s = &context->stacks[--context->stack_count];
+
+        while (s->layer_count)
+            d2d_pushed_layer_free(&s->layers[--s->layer_count]);
+        free(s->layers);
+        d2d_clip_stack_cleanup(&s->clip_stack);
+        ID2D1Image_Release(s->target);
+    }
 }
 
 /* MyOS (0235): the composition engine draws with Direct3D between Direct2D's pictures.  Its function finds the target, the
@@ -365,8 +391,8 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
     {
         unsigned int i, j, k;
 
-        while (context->layer_count)
-            d2d_pushed_layer_free(&context->layers[--context->layer_count]);
+        d2d_device_context_forget_stacks(context);
+        free(context->stacks);
         free(context->layers);
         d2d_clip_stack_cleanup(&context->clip_stack);
         IDWriteRenderingParams_Release(context->default_text_rendering_params);
@@ -1963,7 +1989,7 @@ static void d2d_device_context_push_layer(struct d2d_device_context *context, co
 
     if (FAILED(context->error.code))
         return;
-    if (context->target.type != D2D_TARGET_BITMAP)
+    if (context->target.type == D2D_TARGET_UNKNOWN)
     {
         d2d_device_context_set_error(context, D2DERR_WRONG_STATE);
         return;
@@ -1988,6 +2014,8 @@ static void d2d_device_context_push_layer(struct d2d_device_context *context, co
     }
     if (!d2d_clip_stack_push(&context->clip_stack, &bounds))
         WARN("Failed to push clip rect.\n");
+    if (context->target.type == D2D_TARGET_COMMAND_LIST)    /* MyOS (0263): only noted. */
+        return;
 
     memset(&desc, 0, sizeof(desc));
     desc.pixelFormat.format = context->target.bitmap->format.format;
@@ -2085,9 +2113,17 @@ static void d2d_device_context_pop_layer(struct d2d_device_context *context)
 {
     struct d2d_pushed_layer l;
 
-    if (!context->layer_count)
+    /* MyOS (0263): the last thing begun on this target has to be a layer. */
+    if (context->target.type == D2D_TARGET_UNKNOWN)
     {
-        d2d_device_context_set_error(context, D2DERR_POP_CALL_DID_NOT_MATCH_PUSH);
+        d2d_device_context_set_error(context, D2DERR_WRONG_STATE);
+        return;
+    }
+    if (!context->layer_count
+            || context->clip_stack.count > context->layers[context->layer_count - 1].clip_count + 1)
+    {
+        d2d_device_context_set_error(context, context->clip_stack.count
+                ? D2DERR_POP_CALL_DID_NOT_MATCH_PUSH : D2DERR_PUSH_POP_UNBALANCED);
         return;
     }
     l = context->layers[--context->layer_count];
@@ -2112,8 +2148,7 @@ static void STDMETHODCALLTYPE d2d_device_context_PushLayer(ID2D1DeviceContext6 *
     parameters.layerOptions = D2D1_LAYER_OPTIONS1_NONE;
     if (context->target.type == D2D_TARGET_COMMAND_LIST)
         d2d_command_list_push_layer(context->target.command_list, context, &parameters);
-    else
-        d2d_device_context_push_layer(context, &parameters);
+    d2d_device_context_push_layer(context, &parameters);
 }
 
 static void STDMETHODCALLTYPE d2d_device_context_PopLayer(ID2D1DeviceContext6 *iface)
@@ -2124,8 +2159,7 @@ static void STDMETHODCALLTYPE d2d_device_context_PopLayer(ID2D1DeviceContext6 *i
 
     if (context->target.type == D2D_TARGET_COMMAND_LIST)
         d2d_command_list_pop_layer(context->target.command_list);
-    else
-        d2d_device_context_pop_layer(context);
+    d2d_device_context_pop_layer(context);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_Flush(ID2D1DeviceContext6 *iface, D2D1_TAG *tag1, D2D1_TAG *tag2)
@@ -2237,7 +2271,14 @@ static void STDMETHODCALLTYPE d2d_device_context_PopAxisAlignedClip(ID2D1DeviceC
     if (context->target.type == D2D_TARGET_COMMAND_LIST)
         d2d_command_list_pop_clip(context->target.command_list);
 
-    d2d_clip_stack_pop(&context->clip_stack);
+    /* MyOS (0263): the last thing begun on this target has to be a clip. */
+    if (!context->clip_stack.count)
+        d2d_device_context_set_error(context, D2DERR_PUSH_POP_UNBALANCED);
+    else if (context->layer_count && context->clip_stack.count
+            <= context->layers[context->layer_count - 1].clip_count + 1)
+        d2d_device_context_set_error(context, D2DERR_POP_CALL_DID_NOT_MATCH_PUSH);
+    else
+        d2d_clip_stack_pop(&context->clip_stack);
 }
 
 static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *iface, const D2D1_COLOR_F *colour)
@@ -2335,6 +2376,7 @@ static void STDMETHODCALLTYPE d2d_device_context_BeginDraw(ID2D1DeviceContext6 *
     if (context->target.type == D2D_TARGET_COMMAND_LIST)
         d2d_command_list_begin_draw(context->target.command_list, context);
 
+    context->drawing = TRUE;    /* MyOS (0263) */
     memset(&context->error, 0, sizeof(context->error));
 }
 
@@ -2346,10 +2388,25 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_EndDraw(ID2D1DeviceContext6 
 
     TRACE("iface %p, tag1 %p, tag2 %p.\n", iface, tag1, tag2);
 
+    /* MyOS (0263): whatever is still open is an error, on every target. */
+    context->drawing = FALSE;
+    if (context->clip_stack.count || context->layer_count || context->stack_count)
+    {
+        d2d_device_context_set_error(context, D2DERR_PUSH_POP_UNBALANCED);
+        d2d_device_context_forget_stacks(context);
+    }
     if (context->target.type == D2D_TARGET_COMMAND_LIST)
     {
-        FIXME("Unimplemented for command list target.\n");
-        return E_NOTIMPL;
+        if (tag1)
+            *tag1 = context->error.tag1;
+        if (tag2)
+            *tag2 = context->error.tag2;
+        if (FAILED(context->error.code))
+        {
+            context->target.command_list->state = D2D_COMMAND_LIST_STATE_ERROR;
+            context->target.command_list->error = context->error.code;
+        }
+        return context->error.code;
     }
 
     if (tag1)
@@ -2700,6 +2757,7 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_GetImageLocalBounds(ID2D1Dev
         ID2D1Image *image, D2D1_RECT_F *local_bounds)
 {
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+    ID2D1CommandList *command_list;
     D2D_SIZE_U pixel_size;
     ID2D1Bitmap *bitmap;
     D2D_SIZE_F size;
@@ -2732,6 +2790,14 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_GetImageLocalBounds(ID2D1Dev
 
         return S_OK;
     }
+    else if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1CommandList, (void **)&command_list)))
+    {
+        HRESULT hr;
+
+        hr = d2d_command_list_get_bounds(unsafe_impl_from_ID2D1CommandList(command_list), context, NULL, local_bounds);
+        ID2D1CommandList_Release(command_list);
+        return hr;
+    }
     else
     {
         FIXME("Unable to get local bounds of image %p.\n", image);
@@ -2743,9 +2809,34 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_GetImageLocalBounds(ID2D1Dev
 static HRESULT STDMETHODCALLTYPE d2d_device_context_GetImageWorldBounds(ID2D1DeviceContext6 *iface,
         ID2D1Image *image, D2D1_RECT_F *world_bounds)
 {
-    FIXME("iface %p, image %p, world_bounds %p stub!\n", iface, image, world_bounds);
+    /* MyOS (0263) */
+    struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+    ID2D1CommandList *command_list;
+    D2D1_RECT_F r;
+    D2D1_POINT_2F p;
+    unsigned int i;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, image %p, world_bounds %p.\n", iface, image, world_bounds);
+
+    if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1CommandList, (void **)&command_list)))
+    {
+        hr = d2d_command_list_get_bounds(unsafe_impl_from_ID2D1CommandList(command_list), context,
+                &context->drawing_state.transform, world_bounds);
+        ID2D1CommandList_Release(command_list);
+        return hr;
+    }
+    if (FAILED(hr = ID2D1DeviceContext6_GetImageLocalBounds(iface, image, &r)))
+        return hr;
+    for (i = 0; i < 4; ++i)
+    {
+        d2d_point_transform(&p, &context->drawing_state.transform, i & 1 ? r.right : r.left, i & 2 ? r.bottom : r.top);
+        if (!i)
+            d2d_rect_set(world_bounds, p.x, p.y, p.x, p.y);
+        else
+            d2d_rect_expand(world_bounds, &p);
+    }
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_GetGlyphRunWorldBounds(ID2D1DeviceContext6 *iface,
@@ -2815,20 +2906,72 @@ static void STDMETHODCALLTYPE d2d_device_context_GetDevice(ID2D1DeviceContext6 *
     ID2D1Device_AddRef(*device);
 }
 
+/* MyOS (0263): clips and layers of the target that goes, until it comes back or EndDraw */
+static void d2d_device_context_keep_stack(struct d2d_device_context *context)
+{
+    struct d2d_clip_stack empty;
+    struct d2d_target_stack *s;
+
+    if (!d2d_array_reserve((void **)&context->stacks, &context->stacks_size, context->stack_count + 1,
+            sizeof(*context->stacks)) || !d2d_clip_stack_init(&empty))
+    {
+        while (context->layer_count)
+            d2d_pushed_layer_free(&context->layers[--context->layer_count]);
+        context->clip_stack.count = 0;
+        d2d_device_context_set_error(context, E_OUTOFMEMORY);
+        return;
+    }
+    s = &context->stacks[context->stack_count++];
+    ID2D1Image_AddRef(s->target = context->target.object);
+    s->clip_stack = context->clip_stack;
+    s->layers = context->layers;
+    s->layers_size = context->layers_size;
+    s->layer_count = context->layer_count;
+    context->clip_stack = empty;
+    context->layers = NULL;
+    context->layers_size = context->layer_count = 0;
+}
+
+/* ... and here it is again */
+static void d2d_device_context_find_stack(struct d2d_device_context *context)
+{
+    struct d2d_target_stack *s;
+    size_t i, j;
+
+    for (i = 0; i < context->stack_count; ++i)
+    {
+        s = &context->stacks[i];
+        if (s->target != context->target.object)
+            continue;
+        d2d_clip_stack_cleanup(&context->clip_stack);
+        free(context->layers);
+        context->clip_stack = s->clip_stack;
+        context->layers = s->layers;
+        context->layers_size = s->layers_size;
+        context->layer_count = s->layer_count;
+        for (j = context->layer_count; j; --j)
+        {
+            if (!context->layers[j - 1].bitmap)
+                continue;
+            context->target.bitmap = context->layers[j - 1].bitmap;
+            break;
+        }
+        ID2D1Image_Release(s->target);
+        memmove(s, s + 1, (--context->stack_count - i) * sizeof(*s));
+        return;
+    }
+}
+
 static void d2d_device_context_reset_target(struct d2d_device_context *context)
 {
     if (!context->target.object)
         return;
 
-    /* Layers belong to the target they were begun on. */
-    while (context->layer_count)
-    {
-        struct d2d_pushed_layer *l = &context->layers[--context->layer_count];
-
-        if (context->clip_stack.count > l->clip_count)
-            context->clip_stack.count = l->clip_count;
-        d2d_pushed_layer_free(l);
-    }
+    /* MyOS (0263): it may come back. */
+    if (context->clip_stack.count || context->layer_count)
+        d2d_device_context_keep_stack(context);
+    if (context->target.type == D2D_TARGET_COMMAND_LIST)
+        context->target.command_list->context = NULL;
 
     IUnknown_Release(context->target.object);
     memset(&context->target, 0, sizeof(context->target));
@@ -2879,6 +3022,7 @@ static void STDMETHODCALLTYPE d2d_device_context_SetTarget(ID2D1DeviceContext6 *
         context->target.bitmap = bitmap_impl;
         context->target.object = target;
         context->target.type = D2D_TARGET_BITMAP;
+        d2d_device_context_find_stack(context);
 
         memset(&blend_desc, 0, sizeof(blend_desc));
         blend_desc.IndependentBlendEnable = FALSE;
@@ -2902,11 +3046,23 @@ static void STDMETHODCALLTYPE d2d_device_context_SetTarget(ID2D1DeviceContext6 *
         context->target.command_list = command_list_impl;
         context->target.object = target;
         context->target.type = D2D_TARGET_COMMAND_LIST;
+        command_list_impl->context = context;
+        if (context->drawing)
+            d2d_command_list_begin_draw(command_list_impl, context);
+        d2d_device_context_find_stack(context);
     }
     else
     {
         WARN("Unsupported target type.\n");
     }
+}
+
+/* MyOS (0263): a command list that is closed is no target any more */
+void d2d_device_context_command_list_closed(struct d2d_device_context *context)
+{
+    d2d_device_context_reset_target(context);
+    if (context->drawing)
+        d2d_device_context_set_error(context, D2DERR_WRONG_STATE);
 }
 
 static void STDMETHODCALLTYPE d2d_device_context_GetTarget(ID2D1DeviceContext6 *iface, ID2D1Image **target)
@@ -2999,11 +3155,68 @@ static void STDMETHODCALLTYPE d2d_device_context_ID2D1DeviceContext_DrawGlyphRun
     d2d_device_context_draw_glyph_run(context, baseline_origin, glyph_run, glyph_run_desc, brush, measuring_mode);
 }
 
+/* MyOS (0263): what was recorded is played; one part of it comes to lie at the offset */
+static void d2d_device_context_draw_command_list(struct d2d_device_context *context,
+        struct d2d_command_list *command_list, const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect)
+{
+    D2D1_MATRIX_3X2_F world = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
+    ID2D1DeviceContext6 *iface = &context->ID2D1DeviceContext6_iface;
+    D2D1_DRAWING_STATE_DESCRIPTION1 state = context->drawing_state;
+    IDWriteRenderingParams *params;
+    HRESULT hr;
+
+    if (command_list->state != D2D_COMMAND_LIST_STATE_CLOSED)
+    {
+        d2d_device_context_set_error(context, FAILED(command_list->error) ? command_list->error : D2DERR_WRONG_STATE);
+        return;
+    }
+
+    if ((params = context->text_rendering_params))
+        IDWriteRenderingParams_AddRef(params);
+    if (offset)
+    {
+        world._31 = offset->x;
+        world._32 = offset->y;
+    }
+    if (rect)
+    {
+        world._31 -= rect->left;
+        world._32 -= rect->top;
+    }
+    d2d_matrix_multiply(&world, &context->drawing_state.transform);
+    context->drawing_state.transform = world;
+    if (rect)
+        ID2D1DeviceContext6_PushAxisAlignedClip(iface, rect, context->drawing_state.antialiasMode);
+    if (command_list->clears)       /* Clear means the list, not what lies below. */
+    {
+        D2D1_LAYER_PARAMETERS1 parameters = {{-FLT_MAX, -FLT_MAX, FLT_MAX, FLT_MAX}, NULL,
+                D2D1_ANTIALIAS_MODE_ALIASED, {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}}, 1.0f, NULL, D2D1_LAYER_OPTIONS1_NONE};
+
+        d2d_device_context_push_layer(context, &parameters);
+    }
+
+    hr = d2d_command_list_play(command_list, context, &world);
+
+    context->drawing_state = state;
+    context->drawing_state.transform = world;
+    if (command_list->clears)
+        d2d_device_context_pop_layer(context);
+    if (rect)
+        ID2D1DeviceContext6_PopAxisAlignedClip(iface);
+    context->drawing_state = state;
+    if (context->text_rendering_params)
+        IDWriteRenderingParams_Release(context->text_rendering_params);
+    context->text_rendering_params = params;
+    if (FAILED(hr))
+        d2d_device_context_set_error(context, hr);
+}
+
 static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *iface, ID2D1Image *image,
         const D2D1_POINT_2F *target_offset, const D2D1_RECT_F *image_rect, D2D1_INTERPOLATION_MODE interpolation_mode,
         D2D1_COMPOSITE_MODE composite_mode)
 {
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+    ID2D1CommandList *command_list;
     ID2D1Bitmap *bitmap;
 
     TRACE("iface %p, image %p, target_offset %s, image_rect %s, interpolation_mode %#x, composite_mode %#x.\n",
@@ -3034,6 +3247,14 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *
         d2d_device_context_draw_bitmap(context, bitmap, NULL, 1.0f, interpolation_mode, image_rect, target_offset, NULL);
 
         ID2D1Bitmap_Release(bitmap);
+        return;
+    }
+
+    if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1CommandList, (void **)&command_list)))
+    {
+        d2d_device_context_draw_command_list(context, unsafe_impl_from_ID2D1CommandList(command_list), target_offset,
+                image_rect);
+        ID2D1CommandList_Release(command_list);
         return;
     }
 
@@ -3088,8 +3309,7 @@ static void STDMETHODCALLTYPE d2d_device_context_ID2D1DeviceContext_PushLayer(ID
 
     if (context->target.type == D2D_TARGET_COMMAND_LIST)
         d2d_command_list_push_layer(context->target.command_list, context, layer_parameters);
-    else
-        d2d_device_context_push_layer(context, layer_parameters);
+    d2d_device_context_push_layer(context, layer_parameters);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_InvalidateEffectInputRectangle(ID2D1DeviceContext6 *iface,

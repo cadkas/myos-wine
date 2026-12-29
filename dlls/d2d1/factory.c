@@ -1407,13 +1407,28 @@ HRESULT WINAPI D2D1CreateFactory(D2D1_FACTORY_TYPE factory_type, REFIID iid,
 
 void WINAPI D2D1MakeRotateMatrix(float angle, D2D1_POINT_2F center, D2D1_MATRIX_3X2_F *matrix)
 {
-    float theta, sin_theta, cos_theta;
+    static const float quarter[4] = {0.0f, 1.0f, 0.0f, -1.0f};
+    float sin_theta, cos_theta;
+    double theta;
 
     TRACE("angle %.8e, center %s, matrix %p.\n", angle, debug_d2d_point_2f(&center), matrix);
 
-    theta = angle * (M_PI / 180.0f);
-    sin_theta = sinf(theta);
-    cos_theta = cosf(theta);
+    /* MyOS (0263): quarters of a turn are exact on Windows. */
+    theta = fmod(angle, 360.0);
+    if (theta < 0.0)
+        theta += 360.0;
+    if (!fmod(theta, 90.0))
+    {
+        unsigned int i = (unsigned int)(theta / 90.0) & 3;
+
+        sin_theta = quarter[i];
+        cos_theta = quarter[(i + 1) & 3];
+    }
+    else
+    {
+        sin_theta = sin(theta * M_PI / 180.0);
+        cos_theta = cos(theta * M_PI / 180.0);
+    }
 
     /* translate(center) * rotate(theta) * translate(-center) */
     matrix->_11 = cos_theta;
