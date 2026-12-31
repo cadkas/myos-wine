@@ -2202,11 +2202,22 @@ NTSTATUS WINAPI LdrGetProcedureAddress(HMODULE module, const ANSI_STRING *name,
  * Create a random security cookie for buffer overflow protection. Make
  * sure it does not accidentally match the default cookie value.
  */
-static void set_security_cookie( ULONG_PTR *cookie )
+static void set_security_cookie( ULONG_PTR *cookie, BOOL writable )
 {
     static ULONG seed;
+    void *page = cookie;
+    SIZE_T size = sizeof(*cookie);
+    ULONG old = 0;
 
     TRACE( "initializing security cookie %p\n", cookie );
+
+    if (*cookie != DEFAULT_SECURITY_COOKIE_16 && *cookie != DEFAULT_SECURITY_COOKIE_32
+#ifdef DEFAULT_SECURITY_COOKIE_64
+        && *cookie != DEFAULT_SECURITY_COOKIE_64
+#endif
+        ) return;
+    /* MyOS (0307): .NET Native has it in a read-only section; Windows gives it a value there, too */
+    if (!writable && NtProtectVirtualMemory( NtCurrentProcess(), &page, &size, PAGE_READWRITE, &old )) return;
 
     if (!seed) seed = NtGetTickCount() ^ GetCurrentProcessId();
     for (;;)
@@ -2226,6 +2237,7 @@ static void set_security_cookie( ULONG_PTR *cookie )
         else
             break;
     }
+    if (!writable) NtProtectVirtualMemory( NtCurrentProcess(), &page, &size, old, &old );
 }
 
 
@@ -2245,7 +2257,8 @@ static void update_load_config( void *module )
         cfg->SecurityCookie > (ULONG_PTR)module &&
         cfg->SecurityCookie < (ULONG_PTR)module + nt->OptionalHeader.SizeOfImage)
     {
-        set_security_cookie( (ULONG_PTR *)cfg->SecurityCookie );
+        const IMAGE_SECTION_HEADER *sec = RtlImageRvaToSection( nt, module, cfg->SecurityCookie - (ULONG_PTR)module );
+        set_security_cookie( (ULONG_PTR *)cfg->SecurityCookie, sec && (sec->Characteristics & IMAGE_SCN_MEM_WRITE) );
     }
 #ifdef __arm64ec__
     if (size > offsetof( IMAGE_LOAD_CONFIG_DIRECTORY, CHPEMetadataPointer ) &&
@@ -4022,6 +4035,8 @@ void* WINAPI LdrResolveDelayLoadedAPI( void* base, const IMAGE_DELAYLOAD_DESCRIP
                                        PDELAYLOAD_FAILURE_SYSTEM_ROUTINE syshook,
                                        IMAGE_THUNK_DATA* addr, ULONG flags )
 {
+    const IMAGE_NT_HEADERS *nt = RtlImageNtHeader( base );
+    const IMAGE_IMPORT_BY_NAME *iibn = NULL;
     IMAGE_THUNK_DATA *pIAT, *pINT;
     DELAYLOAD_INFO delayinfo;
     UNICODE_STRING mod;
@@ -4030,14 +4045,21 @@ void* WINAPI LdrResolveDelayLoadedAPI( void* base, const IMAGE_DELAYLOAD_DESCRIP
     NTSTATUS nts;
     FARPROC fp;
     INT_PTR id;
+    WORD ordinal = 0;
 
     TRACE( "(%p, %p, %p, %p, %p, 0x%08lx)\n", base, desc, dllhook, syshook, addr, flags );
+
+    /* MyOS (0307, measured: build/apptest/apps/delayapi.c): what is no longer a place in the library itself was found already */
+    fp = (FARPROC)(ULONG_PTR)addr->u1.Function;
+    if (fp && nt && (ULONG_PTR)fp - (ULONG_PTR)base >= nt->OptionalHeader.SizeOfImage) return fp;
 
     phmod = get_rva(base, desc->ModuleHandleRVA);
     pIAT = get_rva(base, desc->ImportAddressTableRVA);
     pINT = get_rva(base, desc->ImportNameTableRVA);
     name = get_rva(base, desc->DllNameRVA);
     id = addr - pIAT;
+    if (IMAGE_SNAP_BY_ORDINAL(pINT[id].u1.Ordinal)) ordinal = LOWORD(pINT[id].u1.Ordinal);
+    else iibn = get_rva(base, pINT[id].u1.AddressOfData);
 
     if (!*phmod)
     {
@@ -4051,16 +4073,14 @@ void* WINAPI LdrResolveDelayLoadedAPI( void* base, const IMAGE_DELAYLOAD_DESCRIP
         if (nts) goto fail;
     }
 
-    if (IMAGE_SNAP_BY_ORDINAL(pINT[id].u1.Ordinal))
-        nts = LdrGetProcedureAddress(*phmod, NULL, LOWORD(pINT[id].u1.Ordinal), (void**)&fp);
-    else
+    if (iibn)
     {
-        const IMAGE_IMPORT_BY_NAME* iibn = get_rva(base, pINT[id].u1.AddressOfData);
         ANSI_STRING fnc;
 
         RtlInitAnsiString(&fnc, (char*)iibn->Name);
         nts = LdrGetProcedureAddress(*phmod, &fnc, 0, (void**)&fp);
     }
+    else if ((nts = LdrGetProcedureAddress(*phmod, NULL, ordinal, (void**)&fp))) nts = STATUS_ORDINAL_NOT_FOUND;
     if (!nts)
     {
         pIAT[id].u1.Function = (ULONG_PTR)fp;
@@ -4072,25 +4092,18 @@ fail:
     delayinfo.DelayloadDescriptor = desc;
     delayinfo.ThunkAddress = addr;
     delayinfo.TargetDllName = name;
-    delayinfo.TargetApiDescriptor.ImportDescribedByName = !IMAGE_SNAP_BY_ORDINAL(pINT[id].u1.Ordinal);
-    delayinfo.TargetApiDescriptor.Description.Ordinal = LOWORD(pINT[id].u1.Ordinal);
+    delayinfo.TargetApiDescriptor.ImportDescribedByName = iibn != NULL;
+    if (iibn) delayinfo.TargetApiDescriptor.Description.Name = (const char *)iibn->Name;
+    else delayinfo.TargetApiDescriptor.Description.Ordinal = ordinal;
     delayinfo.TargetModuleBase = *phmod;
     delayinfo.Unused = NULL;
-    delayinfo.LastError = nts;
+    delayinfo.LastError = RtlNtStatusToDosError( nts );
 
-    if (dllhook)
-        return dllhook(4, &delayinfo);
-
-    if (IMAGE_SNAP_BY_ORDINAL(pINT[id].u1.Ordinal))
-    {
-        DWORD_PTR ord = LOWORD(pINT[id].u1.Ordinal);
-        return syshook(name, (const char *)ord);
-    }
-    else
-    {
-        const IMAGE_IMPORT_BY_NAME* iibn = get_rva(base, pINT[id].u1.AddressOfData);
-        return syshook(name, (const char *)iibn->Name);
-    }
+    /* the library's own hook first, then the system's (it raises ERROR_DELAY_LOAD_FAILED) */
+    fp = dllhook ? dllhook(4, &delayinfo) : NULL;
+    if (!fp && syshook) fp = syshook(name, iibn ? (const char *)iibn->Name : (const char *)(DWORD_PTR)ordinal);
+    if (fp && !iibn && *phmod) pIAT[id].u1.Function = (ULONG_PTR)fp;
+    return fp;
 }
 
 /******************************************************************
