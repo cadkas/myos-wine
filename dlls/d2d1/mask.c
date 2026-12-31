@@ -49,11 +49,37 @@ struct d2d_shape
     D2D1_LINE_JOIN join;
     D2D1_CAP_STYLE start_cap, end_cap, dash_cap;
     D2D1_MATRIX_3X2_F transform;
+
+    /* MyOS (0284): only one point is asked for, no edge is kept */
+    BOOL ask, near_edge;
+    D2D1_POINT_2F point;
+    float reach;                        /* so far from an edge still counts */
+    int crossings, turns;               /* of a line from the point to the right */
 };
 
 static inline struct d2d_shape *impl_from_ID2D1SimplifiedGeometrySink(ID2D1SimplifiedGeometrySink *iface)
 {
     return CONTAINING_RECORD(iface, struct d2d_shape, ID2D1SimplifiedGeometrySink_iface);
+}
+
+static void d2d_shape_ask_edge(struct d2d_shape *s, const D2D1_POINT_2F *a, const D2D1_POINT_2F *b)
+{
+    float ax = a->x - s->point.x, ay = a->y - s->point.y, bx = b->x - s->point.x, by = b->y - s->point.y;
+    float dx = bx - ax, dy = by - ay, length = dx * dx + dy * dy, t;
+
+    if ((ay <= 0.0f) != (by <= 0.0f) && ax - ay * dx / dy > 0.0f)
+    {
+        ++s->crossings;
+        s->turns += dy > 0.0f ? 1 : -1;
+    }
+    if (!s->near_edge)
+    {
+        t = length > 0.0f ? -(ax * dx + ay * dy) / length : 0.0f;
+        t = max(0.0f, min(1.0f, t));
+        ax += t * dx;
+        ay += t * dy;
+        s->near_edge = ax * ax + ay * ay <= s->reach * s->reach;
+    }
 }
 
 static void d2d_shape_add_edge(struct d2d_shape *s, const D2D1_POINT_2F *a, const D2D1_POINT_2F *b)
@@ -62,6 +88,11 @@ static void d2d_shape_add_edge(struct d2d_shape *s, const D2D1_POINT_2F *a, cons
 
     if (!isfinite(a->x) || !isfinite(a->y) || !isfinite(b->x) || !isfinite(b->y))
         return;
+    if (s->ask)
+    {
+        d2d_shape_ask_edge(s, a, b);
+        return;
+    }
     s->left = min(s->left, min(a->x, b->x));
     s->right = max(s->right, max(a->x, b->x));
     s->top = min(s->top, min(a->y, b->y));
@@ -701,56 +732,112 @@ HRESULT d2d_mask_create_fill(ID2D1Geometry *geometry, const D2D1_MATRIX_3X2_F *t
     return hr;
 }
 
-HRESULT d2d_mask_create_stroke(ID2D1Geometry *geometry, float width, const struct d2d_stroke_style *style,
-        const D2D1_MATRIX_3X2_F *transform, float unit, BOOL smooth, const RECT *clip, struct d2d_mask *mask)
+/* What of the figure is under the pen; UNIT: length of a device independent unit for pens that do not grow with the drawing */
+static HRESULT d2d_shape_add_stroke(struct d2d_shape *s, ID2D1Geometry *geometry, float width, const struct d2d_stroke_style *style,
+        const D2D1_MATRIX_3X2_F *transform, float unit)
 {
     static const D2D1_MATRIX_3X2_F identity = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
     static float pattern[][6] = {{0}, {2.0f, 2.0f}, {0.0f, 2.0f}, {2.0f, 2.0f, 0.0f, 2.0f}, {2.0f, 2.0f, 0.0f, 2.0f, 0.0f, 2.0f}};
     static const unsigned int pattern_count[] = {0, 2, 2, 4, 6};
     float scale = sqrtf(fabsf(transform->_11 * transform->_22 - transform->_12 * transform->_21));
-    struct d2d_shape s;
     BOOL after = FALSE;
     unsigned int i;
-    HRESULT hr;
 
-    mask->bits = NULL;
-    d2d_shape_init(&s);
-    s.pen = TRUE;
-    s.miter_limit = 10.0f;
-    s.half = fabsf(width) / 2.0f;
-    s.transform = *transform;
+    s->pen = TRUE;
+    s->miter_limit = 10.0f;
+    s->half = fabsf(width) / 2.0f;
+    s->transform = *transform;
     if (style)
     {
-        s.join = style->desc.lineJoin;
-        s.start_cap = style->desc.startCap;
-        s.end_cap = style->desc.endCap;
-        s.dash_cap = style->desc.dashCap;
-        s.miter_limit = max(style->desc.miterLimit, 1.0f);
-        s.dash_offset = style->desc.dashOffset;
+        s->join = style->desc.lineJoin;
+        s->start_cap = style->desc.startCap;
+        s->end_cap = style->desc.endCap;
+        s->dash_cap = style->desc.dashCap;
+        s->miter_limit = max(style->desc.miterLimit, 1.0f);
+        s->dash_offset = style->desc.dashOffset;
         if (style->desc.dashStyle == D2D1_DASH_STYLE_CUSTOM)
         {
-            s.dashes = style->dashes;
-            s.dash_count = style->dash_count;
+            s->dashes = style->dashes;
+            s->dash_count = style->dash_count;
         }
         else if (style->desc.dashStyle < ARRAY_SIZE(pattern))
         {
-            s.dashes = pattern[style->desc.dashStyle];
-            s.dash_count = pattern_count[style->desc.dashStyle];
+            s->dashes = pattern[style->desc.dashStyle];
+            s->dash_count = pattern_count[style->desc.dashStyle];
         }
-        for (i = 0; i < s.dash_count; ++i)
-            if (!(s.dashes[i] >= 0.0f))
-                s.dash_count = 0;
+        for (i = 0; i < s->dash_count; ++i)
+            if (!(s->dashes[i] >= 0.0f))
+                s->dash_count = 0;
         /* A pen that does not grow with the drawing, or always is one pixel wide */
         if (style->desc.transformType != D2D1_STROKE_TRANSFORM_TYPE_NORMAL)
         {
             after = TRUE;
-            s.transform = identity;
-            s.half = style->desc.transformType == D2D1_STROKE_TRANSFORM_TYPE_HAIRLINE ? 0.5f : s.half * unit;
+            s->transform = identity;
+            s->half = style->desc.transformType == D2D1_STROKE_TRANSFORM_TYPE_HAIRLINE ? 0.5f : s->half * unit;
         }
     }
-    if (SUCCEEDED(hr = ID2D1Geometry_Simplify(geometry, D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES, after ? transform : NULL,
-            after || !(scale > 0.0f) ? 0.025f : 0.025f / scale, &s.ID2D1SimplifiedGeometrySink_iface)))
+    return ID2D1Geometry_Simplify(geometry, D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES, after ? transform : NULL,
+            after || !(scale > 0.0f) ? 0.025f : 0.025f / scale, &s->ID2D1SimplifiedGeometrySink_iface);
+}
+
+HRESULT d2d_mask_create_stroke(ID2D1Geometry *geometry, float width, const struct d2d_stroke_style *style,
+        const D2D1_MATRIX_3X2_F *transform, float unit, BOOL smooth, const RECT *clip, struct d2d_mask *mask)
+{
+    struct d2d_shape s;
+    HRESULT hr;
+
+    mask->bits = NULL;
+    d2d_shape_init(&s);
+    if (SUCCEEDED(hr = d2d_shape_add_stroke(&s, geometry, width, style, transform, unit)))
         hr = d2d_shape_get_mask(&s, smooth, clip, mask);
+    d2d_shape_cleanup(&s);
+    return hr;
+}
+
+/* MyOS (0284): FillContainsPoint and StrokeContainsPoint of every kind of geometry (measured on Windows 11: build/apptest/apps/d2dhit.cpp).  Curves become
+ * chords that are at most TOLERANCE away, a point that is at most so far beside counts, too, in the space the transform leads to; one that is not above 0
+ * means a quarter. */
+HRESULT d2d_geometry_fill_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform,
+        float tolerance, BOOL *contains)
+{
+    struct d2d_shape s;
+    HRESULT hr;
+
+    if (!(tolerance > 0.0f)) tolerance = D2D1_DEFAULT_FLATTENING_TOLERANCE;
+    d2d_shape_init(&s);
+    s.ask = TRUE;
+    s.point = point;
+    s.reach = tolerance;
+    if (SUCCEEDED(hr = ID2D1Geometry_Simplify(geometry, D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES, transform, tolerance,
+            &s.ID2D1SimplifiedGeometrySink_iface)) && SUCCEEDED(hr = s.hr))
+        *contains = s.near_edge || (s.winding ? s.turns != 0 : s.crossings & 1);
+    d2d_shape_cleanup(&s);
+    return hr;
+}
+
+/* SIMPLE: a rectangle or a circle; Windows works them out exactly, with a line of no width and a tolerance of nothing, too */
+HRESULT d2d_geometry_stroke_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point, float width, ID2D1StrokeStyle *style,
+        const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL simple, D2D1_LINE_JOIN join, BOOL *contains)
+{
+    static const D2D1_MATRIX_3X2_F identity = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
+    struct d2d_shape s;
+    HRESULT hr;
+
+    if (!transform) transform = &identity;
+    if (!simple && (width == 0.0f || transform->_11 * transform->_22 == transform->_12 * transform->_21))
+    {
+        *contains = FALSE;
+        return S_OK;
+    }
+    if (!(tolerance > 0.0f) && !(simple && tolerance == 0.0f)) tolerance = D2D1_DEFAULT_FLATTENING_TOLERANCE;
+    d2d_shape_init(&s);
+    s.ask = TRUE;
+    s.point = point;
+    s.reach = tolerance;
+    s.join = join;
+    if (SUCCEEDED(hr = d2d_shape_add_stroke(&s, geometry, width, unsafe_impl_from_ID2D1StrokeStyle(style), transform, 1.0f))
+            && SUCCEEDED(hr = s.hr))
+        *contains = s.near_edge || s.turns != 0;
     d2d_shape_cleanup(&s);
     return hr;
 }

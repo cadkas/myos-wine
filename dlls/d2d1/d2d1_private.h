@@ -926,6 +926,11 @@ HRESULT d2d_mask_create_fill(ID2D1Geometry *geometry, const D2D1_MATRIX_3X2_F *t
 HRESULT d2d_mask_create_stroke(ID2D1Geometry *geometry, float width, const struct d2d_stroke_style *style,
         const D2D1_MATRIX_3X2_F *transform, float unit, BOOL smooth, const RECT *clip, struct d2d_mask *mask);
 void d2d_mask_free(struct d2d_mask *mask);
+/* MyOS (0284) */
+HRESULT d2d_geometry_fill_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform,
+        float tolerance, BOOL *contains);
+HRESULT d2d_geometry_stroke_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point, float width, ID2D1StrokeStyle *style,
+        const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL simple, D2D1_LINE_JOIN join, BOOL *contains);
 
 /* MyOS (0264): effect_draw.c */
 struct d2d_effect *d2d_effect_from_image(ID2D1Image *image);

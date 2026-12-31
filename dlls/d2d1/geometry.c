@@ -4216,109 +4216,20 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_StrokeContainsPoint(ID2D1Path
         D2D1_POINT_2F point, float stroke_width, ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, BOOL *contains)
 {
-    struct d2d_geometry *geometry = impl_from_ID2D1PathGeometry1(iface);
-    enum d2d_vertex_type type = D2D_VERTEX_TYPE_NONE;
-    unsigned int i, j, bezier_idx;
-    D2D1_BEZIER_SEGMENT b;
-    D2D1_POINT_2F p, p1;
-
     TRACE("iface %p, point %s, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), stroke_width, stroke_style, transform, tolerance, contains);
 
-    if (stroke_style)
-        FIXME("Ignoring stroke style %p.\n", stroke_style);
-
-    if (!transform)
-        transform = &identity;
-
-    if (tolerance <= 0.0f)
-        tolerance = D2D1_DEFAULT_FLATTENING_TOLERANCE;
-
-    *contains = FALSE;
-    for (i = 0; i < geometry->u.path.figure_count; ++i)
-    {
-        const struct d2d_figure *figure = &geometry->u.path.figures[i];
-
-        for (j = 0; j < figure->vertex_count; ++j)
-        {
-            if (figure->vertex_types[j] == D2D_VERTEX_TYPE_NONE)
-                continue;
-
-            p = figure->vertices[j];
-            type = figure->vertex_types[j];
-            break;
-        }
-
-        for (bezier_idx = 0, ++j; j < figure->vertex_count; ++j)
-        {
-            enum d2d_vertex_type next_type;
-
-            if ((next_type = figure->vertex_types[j]) == D2D_VERTEX_TYPE_NONE
-                    || d2d_vertex_type_is_split_bezier(next_type))
-                continue;
-
-            switch (type)
-            {
-                case D2D_VERTEX_TYPE_LINE:
-                    p1 = figure->vertices[j];
-                    *contains = d2d_point_on_line_segment(&point, &p, &p1, transform, stroke_width * 0.5f, tolerance);
-                    p = p1;
-                    break;
-
-                case D2D_VERTEX_TYPE_BEZIER:
-                    b.point1 = figure->original_bezier_controls[bezier_idx++];
-                    b.point2 = figure->original_bezier_controls[bezier_idx++];
-                    b.point3 = figure->vertices[j];
-                    *contains = d2d_point_on_bezier_segment(&point, &p, &b, transform, stroke_width, tolerance);
-                    p = b.point3;
-                    break;
-
-                default:
-                    FIXME("Unhandled vertex type %#x.\n", type);
-                    p = figure->vertices[j];
-                    break;
-            }
-            if (*contains)
-                return S_OK;
-            type = next_type;
-        }
-
-        if (type == D2D_VERTEX_TYPE_LINE)
-        {
-            p1 = figure->vertices[0];
-            if (figure->flags & D2D_FIGURE_FLAG_CLOSED)
-                *contains = d2d_point_on_line_segment(&point, &p, &p1, transform, stroke_width * 0.5f, tolerance);
-        }
-
-        if (*contains)
-            return S_OK;
-    }
-
-    return S_OK;
+    return d2d_geometry_stroke_contains((ID2D1Geometry *)iface, point, stroke_width, stroke_style, transform, tolerance,
+            FALSE, D2D1_LINE_JOIN_MITER, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_path_geometry_FillContainsPoint(ID2D1PathGeometry1 *iface,
         D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
-    struct d2d_geometry *geometry = impl_from_ID2D1PathGeometry1(iface);
-    D2D1_MATRIX_3X2_F g_i;
-
     TRACE("iface %p, point %s, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
-    if (transform)
-    {
-        if (!d2d_matrix_invert(&g_i, transform))
-            return D2DERR_UNSUPPORTED_OPERATION;
-        d2d_point_transform(&point, &g_i, point.x, point.y);
-    }
-
-    d2d_geometry_prepare_fill(geometry);
-    *contains = !!d2d_path_geometry_point_inside(geometry, &point, FALSE);
-
-    TRACE("-> %#x.\n", *contains);
-
-    return S_OK;
+    return d2d_geometry_fill_contains((ID2D1Geometry *)iface, point, transform, tolerance, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_path_geometry_CompareWithGeometry(ID2D1PathGeometry1 *iface,
@@ -5003,19 +4914,22 @@ static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_StrokeContainsPoint(ID2D1E
         D2D1_POINT_2F point, float stroke_width, ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, BOOL *contains)
 {
-    FIXME("iface %p, point %s, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, contains %p stub!\n",
+    const struct d2d_geometry *geometry = impl_from_ID2D1EllipseGeometry(iface);
+
+    TRACE("iface %p, point %s, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), stroke_width, stroke_style, transform, tolerance, contains);
 
-    return E_NOTIMPL;
+    return d2d_geometry_stroke_contains((ID2D1Geometry *)iface, point, stroke_width, stroke_style, transform, tolerance,
+            geometry->u.ellipse.ellipse.radiusX == geometry->u.ellipse.ellipse.radiusY, D2D1_LINE_JOIN_ROUND, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_FillContainsPoint(ID2D1EllipseGeometry *iface,
         D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
-    FIXME("iface %p, point %s, transform %p, tolerance %.8e, contains %p stub!\n",
+    TRACE("iface %p, point %s, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
-    return E_NOTIMPL;
+    return d2d_geometry_fill_contains((ID2D1Geometry *)iface, point, transform, tolerance, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_CompareWithGeometry(ID2D1EllipseGeometry *iface,
@@ -5409,105 +5323,20 @@ static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_StrokeContainsPoint(ID2D
         D2D1_POINT_2F point, float stroke_width, ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, BOOL *contains)
 {
-    const struct d2d_geometry *geometry = impl_from_ID2D1RectangleGeometry(iface);
-    const D2D1_RECT_F *rect = &geometry->u.rectangle.rect;
-    unsigned int i;
-    struct
-    {
-        D2D1_POINT_2F s, e;
-    }
-    segments[4];
-
     TRACE("iface %p, point %s, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), stroke_width, stroke_style, transform, tolerance, contains);
 
-    if (stroke_style)
-        FIXME("Ignoring stroke style %p.\n", stroke_style);
-
-    tolerance = fabsf(tolerance);
-
-    if (!transform)
-    {
-        D2D1_POINT_2F d, s;
-
-        s.x = rect->right - rect->left;
-        s.y = rect->bottom - rect->top;
-        d.x = fabsf((rect->right + rect->left) * 0.5f - point.x);
-        d.y = fabsf((rect->bottom + rect->top) * 0.5f - point.y);
-
-        /* Inside test. */
-        if (d.x <= (s.x - stroke_width) * 0.5f - tolerance && d.y <= (s.y - stroke_width) * 0.5f - tolerance)
-        {
-            *contains = FALSE;
-            return S_OK;
-        }
-
-        if (tolerance == 0.0f)
-        {
-            *contains = d.x < (s.x + stroke_width) * 0.5f && d.y < (s.y + stroke_width) * 0.5f;
-        }
-        else
-        {
-            d.x = max(d.x - (s.x + stroke_width) * 0.5f, 0.0f);
-            d.y = max(d.y - (s.y + stroke_width) * 0.5f, 0.0f);
-
-            *contains = d2d_point_dot(&d, &d) < tolerance * tolerance;
-        }
-
-        return S_OK;
-    }
-
-    stroke_width *= 0.5f;
-
-    d2d_point_set(&segments[0].s, rect->left - stroke_width, rect->bottom);
-    d2d_point_set(&segments[0].e, rect->right + stroke_width, rect->bottom);
-    d2d_point_set(&segments[1].s, rect->right, rect->bottom + stroke_width);
-    d2d_point_set(&segments[1].e, rect->right, rect->top - stroke_width);
-    d2d_point_set(&segments[2].s, rect->right + stroke_width, rect->top);
-    d2d_point_set(&segments[2].e, rect->left - stroke_width, rect->top);
-    d2d_point_set(&segments[3].s, rect->left, rect->top - stroke_width);
-    d2d_point_set(&segments[3].e, rect->left, rect->bottom + stroke_width);
-
-    *contains = FALSE;
-    for (i = 0; i < ARRAY_SIZE(segments); ++i)
-    {
-        if (d2d_point_on_line_segment(&point, &segments[i].s, &segments[i].e, transform, stroke_width, tolerance))
-        {
-            *contains = TRUE;
-            break;
-        }
-    }
-
-    return S_OK;
+    return d2d_geometry_stroke_contains((ID2D1Geometry *)iface, point, stroke_width, stroke_style, transform, tolerance,
+            TRUE, D2D1_LINE_JOIN_MITER, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_FillContainsPoint(ID2D1RectangleGeometry *iface,
         D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
-    struct d2d_geometry *geometry = impl_from_ID2D1RectangleGeometry(iface);
-    D2D1_RECT_F *rect = &geometry->u.rectangle.rect;
-    float dx, dy;
-
     TRACE("iface %p, point %s, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
-    if (transform)
-    {
-        D2D1_MATRIX_3X2_F g_i;
-
-        if (!d2d_matrix_invert(&g_i, transform))
-            return D2DERR_UNSUPPORTED_OPERATION;
-        d2d_point_transform(&point, &g_i, point.x, point.y);
-    }
-
-    if (tolerance == 0.0f)
-        tolerance = D2D1_DEFAULT_FLATTENING_TOLERANCE;
-
-    dx = max(fabsf((rect->right  + rect->left) / 2.0f - point.x) - (rect->right  - rect->left) / 2.0f, 0.0f);
-    dy = max(fabsf((rect->bottom + rect->top)  / 2.0f - point.y) - (rect->bottom - rect->top)  / 2.0f, 0.0f);
-
-    *contains = tolerance * tolerance > (dx * dx + dy * dy);
-    return S_OK;
+    return d2d_geometry_fill_contains((ID2D1Geometry *)iface, point, transform, tolerance, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_CompareWithGeometry(ID2D1RectangleGeometry *iface,
@@ -5868,19 +5697,22 @@ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_StrokeContainsPo
         ID2D1RoundedRectangleGeometry *iface, D2D1_POINT_2F point, float stroke_width,
         ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
-    FIXME("iface %p, point %s, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, contains %p stub!\n",
+    const struct d2d_geometry *geometry = impl_from_ID2D1RoundedRectangleGeometry(iface);
+
+    TRACE("iface %p, point %s, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), stroke_width, stroke_style, transform, tolerance, contains);
 
-    return E_NOTIMPL;
+    return d2d_geometry_stroke_contains((ID2D1Geometry *)iface, point, stroke_width, stroke_style, transform, tolerance,
+            !geometry->u.rounded_rectangle.rounded_rect.radiusX || !geometry->u.rounded_rectangle.rounded_rect.radiusY, D2D1_LINE_JOIN_ROUND, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_FillContainsPoint(ID2D1RoundedRectangleGeometry *iface,
         D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
-    FIXME("iface %p, point %s, transform %p, tolerance %.8e, contains %p stub!\n",
+    TRACE("iface %p, point %s, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
-    return E_NOTIMPL;
+    return d2d_geometry_fill_contains((ID2D1Geometry *)iface, point, transform, tolerance, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_CompareWithGeometry(
@@ -6305,38 +6137,20 @@ static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_StrokeContainsPoint(ID
         D2D1_POINT_2F point, float stroke_width, ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, BOOL *contains)
 {
-    struct d2d_geometry *geometry = impl_from_ID2D1TransformedGeometry(iface);
-    D2D1_MATRIX_3X2_F g;
-
     TRACE("iface %p, point %s, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), stroke_width, stroke_style, transform, tolerance, contains);
 
-    g = geometry->u.transformed.transform;
-    stroke_width /= g.m11;
-    if (transform)
-        d2d_matrix_multiply(&g, transform);
-
-    if (tolerance <= 0.0f)
-        tolerance = D2D1_DEFAULT_FLATTENING_TOLERANCE;
-
-    return ID2D1Geometry_StrokeContainsPoint(geometry->u.transformed.src_geometry, point, stroke_width, stroke_style,
-            &g, tolerance, contains);
+    return d2d_geometry_stroke_contains((ID2D1Geometry *)iface, point, stroke_width, stroke_style, transform, tolerance,
+            FALSE, D2D1_LINE_JOIN_MITER, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_FillContainsPoint(ID2D1TransformedGeometry *iface,
         D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
-    struct d2d_geometry *geometry = impl_from_ID2D1TransformedGeometry(iface);
-    D2D1_MATRIX_3X2_F g;
-
     TRACE("iface %p, point %s, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
-    g = geometry->u.transformed.transform;
-    if (transform)
-        d2d_matrix_multiply(&g, transform);
-
-    return ID2D1Geometry_FillContainsPoint(geometry->u.transformed.src_geometry, point, &g, tolerance, contains);
+    return d2d_geometry_fill_contains((ID2D1Geometry *)iface, point, transform, tolerance, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_CompareWithGeometry(ID2D1TransformedGeometry *iface,
@@ -6622,24 +6436,20 @@ static HRESULT STDMETHODCALLTYPE d2d_geometry_group_StrokeContainsPoint(ID2D1Geo
         D2D1_POINT_2F point, float stroke_width, ID2D1StrokeStyle *stroke_style, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, BOOL *contains)
 {
-    struct d2d_geometry *geometry = impl_from_ID2D1GeometryGroup(iface);
-
     TRACE("iface %p, point %s, stroke_width %.8e, stroke_style %p, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), stroke_width, stroke_style, transform, tolerance, contains);
 
-    return ID2D1PathGeometry_StrokeContainsPoint(geometry->u.group.path, point, stroke_width,
-            stroke_style, transform, tolerance, contains);
+    return d2d_geometry_stroke_contains((ID2D1Geometry *)iface, point, stroke_width, stroke_style, transform, tolerance,
+            FALSE, D2D1_LINE_JOIN_MITER, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_geometry_group_FillContainsPoint(ID2D1GeometryGroup *iface,
         D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
-    struct d2d_geometry *geometry = impl_from_ID2D1GeometryGroup(iface);
-
     TRACE("iface %p, point %s, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
-    return ID2D1PathGeometry_FillContainsPoint(geometry->u.group.path, point, transform, tolerance, contains);
+    return d2d_geometry_fill_contains((ID2D1Geometry *)iface, point, transform, tolerance, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_geometry_group_CompareWithGeometry(ID2D1GeometryGroup *iface,
