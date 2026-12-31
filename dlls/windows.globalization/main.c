@@ -233,8 +233,11 @@ static HRESULT STDMETHODCALLTYPE hstring_vector_GetIids(IVectorView_HSTRING *ifa
 static HRESULT STDMETHODCALLTYPE hstring_vector_GetRuntimeClassName(IVectorView_HSTRING *iface,
         HSTRING *class_name)
 {
-    FIXME("iface %p, class_name %p stub!\n", iface, class_name);
-    return E_NOTIMPL;
+    static const WCHAR name[] = L"Windows.Foundation.Collections.IVectorView`1<String>";    /* MyOS (0336) */
+
+    TRACE("iface %p, class_name %p.\n", iface, class_name);
+
+    return WindowsCreateString(name, ARRAY_SIZE(name) - 1, class_name);
 }
 
 static HRESULT STDMETHODCALLTYPE hstring_vector_GetTrustLevel(IVectorView_HSTRING *iface,
@@ -725,25 +728,64 @@ static HRESULT STDMETHODCALLTYPE globalization_preferences_GetTrustLevel(
     return E_NOTIMPL;
 }
 
+/* MyOS (0336): what the user has set under "Region", in the words of Windows.Globalization (measured on Windows 11) */
+static HRESULT one_string(const WCHAR *text, IVectorView_HSTRING **out)
+{
+    HSTRING str;
+    HRESULT hr;
+
+    *out = NULL;
+    if (FAILED(hr = WindowsCreateString(text, wcslen(text), &str))) return hr;
+    if (FAILED(hr = hstring_vector_create(&str, 1, out))) WindowsDeleteString(str);
+    return hr;
+}
+
 static HRESULT STDMETHODCALLTYPE globalization_preferences_get_Calendars(
         IGlobalizationPreferencesStatics *iface, IVectorView_HSTRING **out)
 {
-    FIXME("iface %p, out %p stub!\n", iface, out);
-    return hstring_vector_create(NULL, 0, out);
+    static const struct { DWORD id; const WCHAR *name; } calendars[] =
+    {
+        {CAL_JAPAN, L"JapaneseCalendar"}, {CAL_TAIWAN, L"TaiwanCalendar"}, {CAL_KOREA, L"KoreanCalendar"},
+        {CAL_HIJRI, L"HijriCalendar"}, {CAL_THAI, L"ThaiCalendar"}, {CAL_HEBREW, L"HebrewCalendar"},
+        {CAL_PERSIAN, L"PersianCalendar"}, {CAL_UMALQURA, L"UmAlQuraCalendar"},
+    };
+    DWORD id = CAL_GREGORIAN, i;
+
+    TRACE("iface %p, out %p.\n", iface, out);
+
+    GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_ICALENDARTYPE | LOCALE_RETURN_NUMBER, (WCHAR *)&id, sizeof(id) / sizeof(WCHAR));
+    for (i = 0; i < ARRAY_SIZE(calendars); i++) if (calendars[i].id == id) return one_string(calendars[i].name, out);
+    return one_string(L"GregorianCalendar", out);
 }
 
 static HRESULT STDMETHODCALLTYPE globalization_preferences_get_Clocks(
         IGlobalizationPreferencesStatics *iface, IVectorView_HSTRING **out)
 {
-    FIXME("iface %p, out %p stub!\n", iface, out);
-    return hstring_vector_create(NULL, 0, out);
+    WCHAR format[80], *p;
+    BOOL quoted = FALSE, half = FALSE;
+
+    TRACE("iface %p, out %p.\n", iface, out);
+
+    if (!GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_STIMEFORMAT, format, ARRAY_SIZE(format))) format[0] = 0;
+    for (p = format; *p; p++)
+    {
+        if (*p == '\'') quoted = !quoted;
+        else if (!quoted && *p == 'h') half = TRUE;
+    }
+    return one_string(half ? L"12HourClock" : L"24HourClock", out);
 }
 
 static HRESULT STDMETHODCALLTYPE globalization_preferences_get_Currencies(
         IGlobalizationPreferencesStatics *iface, IVectorView_HSTRING **out)
 {
-    FIXME("iface %p, out %p stub!\n", iface, out);
-    return hstring_vector_create(NULL, 0, out);
+    WCHAR currency[16];
+
+    TRACE("iface %p, out %p.\n", iface, out);
+
+    if (!GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SINTLSYMBOL, currency, ARRAY_SIZE(currency)))
+        return hstring_vector_create(NULL, 0, out);
+    currency[3] = 0;
+    return one_string(currency, out);
 }
 
 static HRESULT STDMETHODCALLTYPE globalization_preferences_get_Languages(
@@ -784,8 +826,14 @@ static HRESULT STDMETHODCALLTYPE globalization_preferences_get_HomeGeographicReg
 static HRESULT STDMETHODCALLTYPE globalization_preferences_get_WeekStartsOn(
         IGlobalizationPreferencesStatics *iface, enum DayOfWeek* out)
 {
-    FIXME("iface %p, out %p stub!\n", iface, out);
-    return E_NOTIMPL;
+    DWORD day = 0;
+
+    TRACE("iface %p, out %p.\n", iface, out);
+
+    /* there Monday is 0, here Sunday */
+    GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_IFIRSTDAYOFWEEK | LOCALE_RETURN_NUMBER, (WCHAR *)&day, sizeof(day) / sizeof(WCHAR));
+    *out = (day + 1) % 7;
+    return S_OK;
 }
 
 static const struct IGlobalizationPreferencesStaticsVtbl globalization_preferences_vtbl =

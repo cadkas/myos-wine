@@ -17,6 +17,7 @@
  */
 
 #include <stdarg.h>
+#define COBJMACROS
 #include <stdlib.h>
 #include <wchar.h>
 
@@ -24,7 +25,14 @@
 #include "winbase.h"
 #include "winnls.h"
 #include "winstring.h"
+#include "initguid.h"
+#include "roapi.h"
 #include "appmodel.h"
+#define WIDL_using_Windows_Foundation
+#define WIDL_using_Windows_Foundation_Collections
+#include "windows.foundation.h"
+#define WIDL_using_Windows_Globalization
+#include "windows.globalization.h"
 
 #include "wine/debug.h"
 
@@ -81,6 +89,43 @@ HRESULT WINAPI GetUserLanguages(WCHAR delim, HSTRING *langs)
     return hr;
 }
 
+/* MyOS (0336): those of the user's languages the program's package has texts in, or what it has if there is none */
+static HRESULT get_package_languages(WCHAR delim, HSTRING *langs)
+{
+    static const WCHAR class_name[] = L"Windows.Globalization.ApplicationLanguages";
+    IApplicationLanguagesStatics *statics;
+    IVectorView_HSTRING *list = NULL;
+    UINT32 count = 0, i, len, size = 0;
+    WCHAR *text = NULL, *p;
+    HSTRING_HEADER header;
+    const WCHAR *lang;
+    HSTRING str;
+    HRESULT hr;
+
+    if (FAILED(hr = WindowsCreateStringReference(class_name, ARRAY_SIZE(class_name) - 1, &header, &str))) return hr;
+    if (FAILED(hr = RoGetActivationFactory(str, &IID_IApplicationLanguagesStatics, (void **)&statics))) return hr;
+    hr = IApplicationLanguagesStatics_get_Languages(statics, &list);
+    if (SUCCEEDED(hr) && list) hr = IVectorView_HSTRING_get_Size(list, &count);
+    for (i = 0; SUCCEEDED(hr) && i < count; i++)
+    {
+        if (FAILED(IVectorView_HSTRING_GetAt(list, i, &str))) continue;
+        lang = WindowsGetStringRawBuffer(str, &len);
+        if (len && (p = realloc(text, (size + len + 1) * sizeof(WCHAR))))
+        {
+            text = p;
+            if (size) text[size++] = delim;
+            memcpy(text + size, lang, len * sizeof(WCHAR));
+            size += len;
+        }
+        WindowsDeleteString(str);
+    }
+    if (SUCCEEDED(hr)) hr = size ? WindowsCreateString(text, size, langs) : E_FAIL;
+    free(text);
+    if (list) IVectorView_HSTRING_Release(list);
+    IApplicationLanguagesStatics_Release(statics);
+    return hr;
+}
+
 /* MyOS (0231): of a program that comes from a package; others have none */
 HRESULT WINAPI GetApplicationLanguages(HSTRING app, WCHAR delim, HSTRING *langs)
 {
@@ -91,6 +136,7 @@ HRESULT WINAPI GetApplicationLanguages(HSTRING app, WCHAR delim, HSTRING *langs)
     if (!langs) return E_POINTER;
     *langs = NULL;
     if (GetCurrentPackageFullName(&len, NULL) != ERROR_INSUFFICIENT_BUFFER) return HRESULT_FROM_WIN32(APPMODEL_ERROR_NO_PACKAGE);
+    if (SUCCEEDED(get_package_languages(delim, langs))) return S_OK;
     return GetUserLanguages(delim, langs);
 }
 
