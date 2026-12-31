@@ -160,7 +160,8 @@ static void d2d_clip_stack_pop(struct d2d_clip_stack *stack)
 /* MyOS (0236): a picture several draw into may let us into a part of it only; d3d11 notes that with the texture (SetGuardRect) */
 static const GUID d3d11_guard_rect = {0x4d594f53, 0x6a72, 0x4e1d, {0x9a, 0x11, 0x47, 0x75, 0x61, 0x72, 0x64, 0x01}};
 
-static void d2d_device_context_get_scissor(const struct d2d_device_context *render_target, D3D11_RECT *scissor_rect)
+/* custom: for the composition engine's own drawing with Direct3D */
+static void d2d_device_context_get_scissor(const struct d2d_device_context *render_target, BOOL custom, D3D11_RECT *scissor_rect)
 {
     if (render_target->clip_stack.count)
     {
@@ -180,6 +181,17 @@ static void d2d_device_context_get_scissor(const struct d2d_device_context *rend
         scissor_rect->bottom = render_target->pixel_size.height;
     }
 
+    if (render_target->own_clip.set)
+    {
+        const D2D1_RECT_F *clip_rect = &render_target->own_clip.rect;
+        BOOL outwards = custom && render_target->own_clip.smooth;    /* the engine does the smooth edges itself then */
+
+        scissor_rect->left = max(scissor_rect->left, outwards ? floorf(clip_rect->left) : ceilf(clip_rect->left - 0.5f));
+        scissor_rect->top = max(scissor_rect->top, outwards ? floorf(clip_rect->top) : ceilf(clip_rect->top - 0.5f));
+        scissor_rect->right = min(scissor_rect->right, ceilf(clip_rect->right - (outwards ? 0.0f : 0.5f)));
+        scissor_rect->bottom = min(scissor_rect->bottom, ceilf(clip_rect->bottom - (outwards ? 0.0f : 0.5f)));
+    }
+
     if (render_target->target.type == D2D_TARGET_BITMAP && render_target->target.bitmap->resource)
     {
         UINT size;
@@ -193,10 +205,13 @@ static void d2d_device_context_get_scissor(const struct d2d_device_context *rend
             scissor_rect->top = max(scissor_rect->top, r.top);
             scissor_rect->right = min(scissor_rect->right, r.right);
             scissor_rect->bottom = min(scissor_rect->bottom, r.bottom);
-            if (scissor_rect->left >= scissor_rect->right || scissor_rect->top >= scissor_rect->bottom)
-                memset(scissor_rect, 0, sizeof(*scissor_rect));
         }
     }
+
+    /* MyOS (0335): two clips that have nothing in common leave nothing, not a rectangle that is turned round (whoever takes that one leaves the last one as it is: icons
+     * of a list that scrolls stood outside of the list). */
+    if (scissor_rect->left >= scissor_rect->right || scissor_rect->top >= scissor_rect->bottom)
+        memset(scissor_rect, 0, sizeof(*scissor_rect));
 }
 
 static void d2d_device_context_draw(struct d2d_device_context *render_target, enum d2d_shape_type shape_type,
@@ -235,7 +250,7 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
     ID3D11DeviceContext1_PSSetConstantBuffers(context, 0, 1, &ps_cb);
     ID3D11DeviceContext1_PSSetShader(context, render_target->ps, NULL, 0);
     ID3D11DeviceContext1_RSSetViewports(context, 1, &vp);
-    d2d_device_context_get_scissor(render_target, &scissor_rect);
+    d2d_device_context_get_scissor(render_target, FALSE, &scissor_rect);
     ID3D11DeviceContext1_RSSetScissorRects(context, 1, &scissor_rect);
     ID3D11DeviceContext1_RSSetState(context, render_target->rs);
     ID3D11DeviceContext1_OMSetRenderTargets(context, 1, &render_target->target.bitmap->rtv, NULL);
@@ -340,7 +355,7 @@ void d2d_device_context_draw_custom(struct d2d_device_context *context, d2d_cust
     vp.Height = context->pixel_size.height;
     vp.MinDepth = 0.0f;
     vp.MaxDepth = 1.0f;
-    d2d_device_context_get_scissor(context, &scissor_rect);
+    d2d_device_context_get_scissor(context, TRUE, &scissor_rect);
 
     if (context->cs)
         EnterCriticalSection(context->cs);
@@ -1375,7 +1390,7 @@ static void d2d_device_context_get_pixel_transform(const struct d2d_device_conte
 
     *m = context->drawing_state.transform;
     d2d_matrix_multiply(m, &scale);
-    d2d_device_context_get_scissor(context, &scissor);
+    d2d_device_context_get_scissor(context, FALSE, &scissor);
     clip->left = max(scissor.left, 0);
     clip->top = max(scissor.top, 0);
     clip->right = min(scissor.right, (LONG)context->pixel_size.width);
@@ -2324,6 +2339,38 @@ static void STDMETHODCALLTYPE d2d_device_context_GetTags(ID2D1DeviceContext6 *if
     *tag2 = render_target->drawing_state.tag2;
 }
 
+/* MyOS (0335): the transformation of this moment counts, and no rectangle is empty because its sides are the wrong way round. */
+void d2d_device_context_set_own_clip(struct d2d_device_context *context, const D2D1_RECT_F *rect, D2D1_ANTIALIAS_MODE mode)
+{
+    static const float far_away = 4194304.0f;
+    D2D1_RECT_F *clip = &context->own_clip.rect;
+    float x_scale, y_scale;
+    D2D1_POINT_2F point;
+    unsigned int i;
+
+    if (!(context->own_clip.set = !!rect))
+        return;
+
+    context->own_clip.smooth = mode != D2D1_ANTIALIAS_MODE_ALIASED;
+    x_scale = context->desc.dpiX / 96.0f;
+    y_scale = context->desc.dpiY / 96.0f;
+    for (i = 0; i < 4; ++i)
+    {
+        d2d_point_transform(&point, &context->drawing_state.transform, (i & 1 ? rect->right : rect->left) * x_scale,
+                (i & 2 ? rect->bottom : rect->top) * y_scale);
+        if (!i)
+            d2d_rect_set(clip, point.x, point.y, point.x, point.y);
+        else
+            d2d_rect_expand(clip, &point);
+    }
+    if (!(clip->left <= clip->right && clip->top <= clip->bottom))    /* infinite sides: nothing */
+        d2d_rect_set(clip, 0.0f, 0.0f, 0.0f, 0.0f);
+    clip->left = max(min(clip->left, far_away), -far_away);
+    clip->top = max(min(clip->top, far_away), -far_away);
+    clip->right = max(min(clip->right, far_away), -far_away);
+    clip->bottom = max(min(clip->bottom, far_away), -far_away);
+}
+
 /* MyOS (0235): what is drawn between PushLayer and PopLayer goes into a picture of its own, which is then laid over what
  * was there: cut by the mask, as strong as the opacity and the opacity brush say. */
 static void d2d_device_context_push_layer(struct d2d_device_context *context, const D2D1_LAYER_PARAMETERS1 *parameters)
@@ -2508,7 +2555,13 @@ static void d2d_device_context_pop_layer(struct d2d_device_context *context)
     if (l.below)
         context->target.bitmap = l.below;
     if (l.bitmap && SUCCEEDED(context->error.code))
+    {
+        BOOL own_clip = context->own_clip.set;    /* MyOS (0335): that one does not hold for the layer itself */
+
+        context->own_clip.set = FALSE;
         d2d_device_context_draw_layer(context, &l);
+        context->own_clip.set = own_clip;
+    }
     d2d_pushed_layer_free(&l);
 }
 
@@ -3656,7 +3709,7 @@ static void d2d_device_context_draw_effect(struct d2d_device_context *context, s
     /* Which part of it is seen: the target, seen from the effect */
     if (!d2d_matrix_invert(&back, &context->drawing_state.transform))
         return;
-    d2d_device_context_get_scissor(context, &scissor);
+    d2d_device_context_get_scissor(context, FALSE, &scissor);
     for (i = 0; i < 4; ++i)
     {
         d2d_point_transform(&p, &back, (i & 1 ? scissor.right : scissor.left) / dpi,

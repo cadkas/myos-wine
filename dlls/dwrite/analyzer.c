@@ -21,6 +21,7 @@
 
 #define COBJMACROS
 
+#include <float.h>
 #include <math.h>
 
 #include "dwrite_private.h"
@@ -2203,22 +2204,266 @@ static HRESULT WINAPI dwritetextanalyzer1_GetTextComplexity(IDWriteTextAnalyzer2
     return hr;
 }
 
+/* MyOS (0335): where a line may become wider or narrower, as Windows 11 does it (measured: build/apptest/apps/dwjust.cpp).  WinUI asks for every text with a letter spacing
+ * and draws nothing more in the window when there is no answer. */
+enum justification_kind
+{
+    JUSTIFY_NOWHERE,        /* letters that are connected, marks, blanks of a fixed width */
+    JUSTIFY_LETTER,         /* separate letters, signs and all digits: when the blanks are not enough */
+    JUSTIFY_BLOCK,          /* characters that stand in a grid: together with the blanks */
+    JUSTIFY_WIDE_BLANK,     /* U+3000 only becomes narrower */
+    JUSTIFY_BLANK,
+};
+
+static enum justification_kind get_justification_kind(UINT32 ch)
+{
+    const DWRITE_SCRIPT_PROPERTIES *props = &dwritescripts_properties[get_char_script(ch)].props;
+
+    if ((ch >= 0x09 && ch <= 0x0d) || ch == 0x20 || ch == 0x85 || ch == 0xa0 || ch == 0x1680 || ch == 0x2028 || ch == 0x2029 || ch == 0x202f || ch == 0x205f)
+        return JUSTIFY_BLANK;
+    if (ch == 0x3000)
+        return JUSTIFY_WIDE_BLANK;
+    if (ch >= 0x2000 && ch <= 0x200a)
+        return JUSTIFY_NOWHERE;
+    switch (get_table_entry_32(wine_linebreak_table, ch))
+    {
+        case b_NU:
+        case b_PR:
+        case b_PO:
+            return JUSTIFY_LETTER;
+    }
+    if (props->isBlockWriting || props->isDistributedWithinCluster)
+        return JUSTIFY_BLOCK;
+    return props->isDiscreteWriting ? JUSTIFY_LETTER : JUSTIFY_NOWHERE;
+}
+
+/* The width of a character's glyph. The font may be missing, and it may not have the character. */
+static BOOL get_justification_width(IDWriteFontFace *face, FLOAT em_size, UINT32 ch, UINT16 *glyph, FLOAT *width)
+{
+    DWRITE_GLYPH_METRICS glyph_metrics = { 0 };
+    DWRITE_FONT_METRICS metrics;
+
+    *glyph = 0;
+    *width = 0.0f;
+    if (!face || FAILED(IDWriteFontFace_GetGlyphIndices(face, &ch, 1, glyph)))
+        return FALSE;
+    IDWriteFontFace_GetMetrics(face, &metrics);
+    if (metrics.designUnitsPerEm && SUCCEEDED(IDWriteFontFace_GetDesignGlyphMetrics(face, glyph, 1, &glyph_metrics, FALSE)))
+        *width = glyph_metrics.advanceWidth * em_size / metrics.designUnitsPerEm;
+    return *glyph != 0;
+}
+
+/* Arabic words become wider at one place, where the connecting stroke gets longer. This is the rank of a letter: from the seventh on
+ * the stroke is behind it, otherwise before it. */
+static unsigned int get_kashida_rank(unsigned int justification)
+{
+    switch (justification)
+    {
+        case SCRIPT_JUSTIFY_ARABIC_BA: return 1;
+        case SCRIPT_JUSTIFY_ARABIC_NORMAL: return 2;
+        case SCRIPT_JUSTIFY_ARABIC_RA: return 3;
+        case SCRIPT_JUSTIFY_ARABIC_BARA: return 4;
+        case SCRIPT_JUSTIFY_ARABIC_ALEF: return 5;
+        case SCRIPT_JUSTIFY_ARABIC_HA: return 6;
+        case SCRIPT_JUSTIFY_ARABIC_SEEN:
+        case SCRIPT_JUSTIFY_ARABIC_SEEN_M: return 7;
+        case SCRIPT_JUSTIFY_ARABIC_KASHIDA: return 8;
+        default: return 0;
+    }
+}
+
 static HRESULT WINAPI dwritetextanalyzer1_GetJustificationOpportunities(IDWriteTextAnalyzer2 *iface,
     IDWriteFontFace *face, FLOAT font_em_size, DWRITE_SCRIPT_ANALYSIS sa, UINT32 length, UINT32 glyph_count,
     const WCHAR *text, const UINT16 *clustermap, const DWRITE_SHAPING_GLYPH_PROPERTIES *prop, DWRITE_JUSTIFICATION_OPPORTUNITY *jo)
 {
-    FIXME("(%p %.2f %u %u %u %s %p %p %p): stub\n", face, font_em_size, sa.script, length, glyph_count,
-        debugstr_wn(text, length), clustermap, prop, jo);
-    return E_NOTIMPL;
+    const DWRITE_SCRIPT_PROPERTIES *props = &dwritescripts_properties[sa.script <= Script_LastId ? sa.script : Script_Unknown].props;
+    unsigned int pos, next, first, last, i, rank, best = 0;
+    FLOAT blank, stroke;
+    UINT16 glyph;
+
+    TRACE("%p, %.2f, %u, %u, %u, %s, %p, %p, %p.\n", face, font_em_size, sa.script, length, glyph_count,
+            debugstr_wn(text, length), clustermap, prop, jo);
+
+    if (!face)
+        blank = font_em_size / 4.0f;
+    else
+        get_justification_width(face, font_em_size, ' ', &glyph, &blank);
+    memset(jo, 0, glyph_count * sizeof(*jo));
+
+    for (pos = 0; pos < length; pos = next)
+    {
+        enum justification_kind kind;
+        UINT32 ch = text[pos];
+
+        if (IS_HIGH_SURROGATE(text[pos]) && pos + 1 < length && IS_LOW_SURROGATE(text[pos + 1]))
+            ch = 0x10000 + ((text[pos] - 0xd800) << 10) + (text[pos + 1] - 0xdc00);
+        kind = get_justification_kind(ch);
+
+        for (next = pos + 1; next < length && clustermap[next] == clustermap[pos]; ++next)
+            ;
+        first = clustermap[pos];
+        last = min(next < length ? clustermap[next] : glyph_count, glyph_count);
+
+        for (i = first; i < last; ++i)
+        {
+            DWRITE_JUSTIFICATION_OPPORTUNITY *o = &jo[i];
+            enum justification_kind k = kind;
+
+            if (prop[i].justification == SCRIPT_JUSTIFY_BLANK || prop[i].justification == SCRIPT_JUSTIFY_ARABIC_BLANK)
+                k = JUSTIFY_BLANK;
+            else if (prop[i].justification != SCRIPT_JUSTIFY_NONE && prop[i].justification != SCRIPT_JUSTIFY_CHARACTER)
+                continue;
+
+            o->applyToLeadingEdge = i == first && k != JUSTIFY_BLANK && k != JUSTIFY_WIDE_BLANK && !(ch >= 0x2000 && ch <= 0x200a);
+            o->applyToTrailingEdge = i == last - 1;
+            if (k == JUSTIFY_NOWHERE)
+                continue;
+
+            o->compressionPriority = 2;
+            o->compressionMaximum = font_em_size / 32.0f;
+            if (k == JUSTIFY_WIDE_BLANK)
+            {
+                o->compressionMaximum = font_em_size / 4.0f;
+                continue;
+            }
+            if (k == JUSTIFY_LETTER)
+            {
+                o->expansionPriority = 3;
+                o->expansionMaximum = font_em_size / 8.0f;
+                continue;
+            }
+            o->expansionPriority = 2;
+            o->allowResidualExpansion = 1;
+            o->expansionMaximum = font_em_size / 4.0f;
+            if (k == JUSTIFY_BLANK)
+            {
+                o->expansionMaximum = font_em_size / 2.0f;
+                o->compressionMaximum = min(blank / 2.0f, font_em_size / 4.0f);
+            }
+        }
+    }
+
+    if (!get_justification_width(face, font_em_size, props->justificationCharacter, &glyph, &stroke))
+        return S_OK;
+    for (i = 0, first = 0; i <= glyph_count; ++i)
+    {
+        if (i < glyph_count && prop[i].justification != SCRIPT_JUSTIFY_ARABIC_BLANK)
+        {
+            if ((rank = get_kashida_rank(prop[i].justification)) && rank >= best)
+            {
+                best = rank;
+                first = i;
+            }
+            continue;
+        }
+        if (best >= 7 || (best && first))
+        {
+            DWRITE_JUSTIFICATION_OPPORTUNITY *o;
+
+            if (best < 7)
+                --first;
+            while (first && !prop[first].isClusterStart)
+                --first;
+            o = &jo[first];
+            o->expansionMinimum = prop[first].justification == SCRIPT_JUSTIFY_ARABIC_KASHIDA ? 0.0f : stroke;
+            o->expansionMaximum = FLT_MAX;
+            o->expansionPriority = 1;
+            o->applyToLeadingEdge = 0;
+            o->applyToTrailingEdge = 1;
+        }
+        best = 0;
+    }
+
+    return S_OK;
 }
 
 static HRESULT WINAPI dwritetextanalyzer1_JustifyGlyphAdvances(IDWriteTextAnalyzer2 *iface,
     FLOAT width, UINT32 glyph_count, const DWRITE_JUSTIFICATION_OPPORTUNITY *jo, const FLOAT *advances,
     const DWRITE_GLYPH_OFFSET *offsets, FLOAT *justifiedadvances, DWRITE_GLYPH_OFFSET *justifiedoffsets)
 {
-    FIXME("(%.2f %u %p %p %p %p %p): stub\n", width, glyph_count, jo, advances, offsets, justifiedadvances,
-        justifiedoffsets);
-    return E_NOTIMPL;
+    unsigned int i, edges, priority, next;
+    double rest = width;
+    BOOL wider;
+
+    TRACE("%.2f, %u, %p, %p, %p, %p, %p.\n", width, glyph_count, jo, advances, offsets, justifiedadvances, justifiedoffsets);
+
+    if (width < 0.0f)
+        return E_INVALIDARG;
+    for (i = 0; i < glyph_count; ++i)
+        rest -= advances[i];
+    wider = rest > 0.0;
+    rest = fabs(rest);
+    memmove(justifiedadvances, advances, glyph_count * sizeof(*advances));
+    memmove(justifiedoffsets, offsets, glyph_count * sizeof(*offsets));
+
+#define PRIORITY(o) (wider ? (o)->expansionPriority : (o)->compressionPriority)
+#define MOST(o) (wider ? (o)->expansionMaximum : (o)->compressionMaximum)
+#define EDGES(o) ((o)->applyToLeadingEdge + (o)->applyToTrailingEdge)
+#define ADD(i, amount) do { FLOAT a = wider ? (amount) : -(amount); justifiedadvances[i] += a * EDGES(&jo[i]); if (jo[i].applyToLeadingEdge) justifiedoffsets[i].advanceOffset += a; } while (0)
+
+    /* A small number is an early one, zero takes no part. Everybody of a number gets the same share of what it may take at most; who would get less than its least gets nothing. */
+    for (priority = 1; priority && rest > 0.0; priority = next)
+    {
+        double limited = 0.0, share, unlimited_most = 0.0, given = 0.0;
+        unsigned int unlimited = 0;
+
+        for (i = 0, edges = 0, next = 0; i < glyph_count; ++i)
+        {
+            if (PRIORITY(&jo[i]) > priority && (!next || PRIORITY(&jo[i]) < next))
+                next = PRIORITY(&jo[i]);
+            if (PRIORITY(&jo[i]) != priority)
+                continue;
+            edges += EDGES(&jo[i]);
+            if (MOST(&jo[i]) == FLT_MAX)
+                unlimited += EDGES(&jo[i]);
+            else
+                limited += (double)MOST(&jo[i]) * EDGES(&jo[i]);
+        }
+        if (!edges)
+            continue;
+        /* Who has no limit counts with the average, and takes what the others leave. */
+        if (unlimited)
+            unlimited_most = rest / edges;
+        share = limited + unlimited * unlimited_most;
+        if (share <= 0.0)
+            continue;
+        if (share <= rest)
+        {
+            if (unlimited)
+                unlimited_most = (rest - limited) / unlimited;
+            share = 1.0;
+        }
+        else
+            share = rest / share;
+
+        for (i = 0; i < glyph_count; ++i)
+        {
+            double amount = share * (MOST(&jo[i]) == FLT_MAX ? unlimited_most : MOST(&jo[i]));
+
+            if (PRIORITY(&jo[i]) != priority || !EDGES(&jo[i]) || (wider && (FLOAT)amount < jo[i].expansionMinimum))
+                continue;
+            if (!wider)
+                amount = min(amount, advances[i] / EDGES(&jo[i]));      /* nobody gives more than it had */
+            ADD(i, amount);
+            given += amount * EDGES(&jo[i]);
+        }
+        rest -= given;
+    }
+
+#define REST(o) (wider ? (o)->allowResidualExpansion : (o)->allowResidualCompression)
+    for (i = 0, edges = 0; i < glyph_count; ++i)
+        if (REST(&jo[i]))
+            edges += EDGES(&jo[i]);
+    for (i = 0; i < glyph_count && edges && rest > 0.0; ++i)
+        if (REST(&jo[i]) && EDGES(&jo[i]))
+            ADD(i, wider ? rest / edges : min(rest / edges, advances[i] / EDGES(&jo[i])));
+#undef REST
+#undef ADD
+#undef EDGES
+#undef MOST
+#undef PRIORITY
+
+    return S_OK;
 }
 
 static HRESULT WINAPI dwritetextanalyzer1_GetJustifiedGlyphs(IDWriteTextAnalyzer2 *iface,
@@ -2228,10 +2473,57 @@ static HRESULT WINAPI dwritetextanalyzer1_GetJustifiedGlyphs(IDWriteTextAnalyzer
     const DWRITE_SHAPING_GLYPH_PROPERTIES *prop, UINT32 *actual_count, UINT16 *modified_clustermap,
     UINT16 *modified_indices, FLOAT *modified_advances, DWRITE_GLYPH_OFFSET *modified_offsets)
 {
-    FIXME("(%p %.2f %u %u %u %u %p %p %p %p %p %p %p %p %p %p %p): stub\n", face, font_em_size, sa.script,
-        length, glyph_count, max_glyphcount, clustermap, indices, advances, justifiedadvances, justifiedoffsets,
-        prop, actual_count, modified_clustermap, modified_indices, modified_advances, modified_offsets);
-    return E_NOTIMPL;
+    const DWRITE_SCRIPT_PROPERTIES *props = &dwritescripts_properties[sa.script <= Script_LastId ? sa.script : Script_Unknown].props;
+    unsigned int i, j, k, pass, count, pos = 0;
+    FLOAT width = 0.0f;
+    UINT16 stroke = 0;
+
+    TRACE("%p, %.2f, %u, %u, %u, %u, %p, %p, %p, %p, %p, %p, %p, %p, %p, %p, %p.\n", face, font_em_size, sa.script,
+            length, glyph_count, max_glyphcount, clustermap, indices, advances, justifiedadvances, justifiedoffsets,
+            prop, actual_count, modified_clustermap, modified_indices, modified_advances, modified_offsets);
+
+    /* Where an arabic letter became wider connecting strokes fill the gap: they have no width of their own and lie over it from its front to its end. */
+    if (props->justificationCharacter == 0x640 && !get_justification_width(face, font_em_size, 0x640, &stroke, &width))
+        stroke = 0;
+
+    for (pass = 0; pass < 2; ++pass)
+    {
+        for (i = 0, j = 0; i < glyph_count; ++i)
+        {
+            FLOAT more = justifiedadvances[i] - advances[i];
+
+            count = 0;
+            if (stroke && width > 0.0f && more > 0.0f)
+            {
+                unsigned int own = prop[i].justification, following = i + 1 < glyph_count ? prop[i + 1].justification : SCRIPT_JUSTIFY_NONE;
+
+                if (own == SCRIPT_JUSTIFY_BLANK || own >= SCRIPT_JUSTIFY_ARABIC_NORMAL || following == SCRIPT_JUSTIFY_ARABIC_NORMAL
+                        || (following >= SCRIPT_JUSTIFY_ARABIC_ALEF && following <= SCRIPT_JUSTIFY_ARABIC_BARA))
+                    count = min(ceilf(more / width), 0xffff);
+            }
+            if (pass)
+            {
+                for (; pos < length && clustermap[pos] <= i; ++pos)
+                    modified_clustermap[pos] = j;
+                modified_indices[j] = indices[i];
+                modified_advances[j] = justifiedadvances[i];
+                modified_offsets[j] = justifiedoffsets[i];
+                for (k = 0; k < count; ++k)
+                {
+                    modified_indices[j + 1 + k] = stroke;
+                    modified_advances[j + 1 + k] = 0.0f;
+                    modified_offsets[j + 1 + k].advanceOffset = -max(more - k * width, width);
+                    modified_offsets[j + 1 + k].ascenderOffset = justifiedoffsets[i].ascenderOffset;
+                }
+            }
+            j += 1 + count;
+        }
+        *actual_count = j;
+        if (j > max_glyphcount)
+            return E_NOT_SUFFICIENT_BUFFER;
+    }
+
+    return S_OK;
 }
 
 static HRESULT WINAPI dwritetextanalyzer2_GetGlyphOrientationTransform(IDWriteTextAnalyzer2 *iface,

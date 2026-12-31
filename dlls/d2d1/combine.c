@@ -22,7 +22,11 @@
  * one cuts the plane into bands; inside a band no two lines cross, so walking through it from left to right tells which
  * parts belong to the result.  The borders of those parts, and the pieces of the cuts that have the result on one side
  * only, are the new outline; they are put together to closed figures at the end.  All points lie on a fine grid, so equal
- * points are equal to the last bit. */
+ * points are equal to the last bit.
+ *
+ * MyOS (0335): curves come out as curves, the whole of them or what is left (measured on Windows 11: build/apptest/apps/d2doutl.cpp).  Every corner of the lines a
+ * curve was cut into knows its curve and the place on it.  Where the new outline goes from one of them to the next one of the same curve it is a piece of that
+ * curve; only close to a crossing it is a line. */
 
 #include "d2d1_private.h"
 
@@ -40,6 +44,23 @@ struct line
     unsigned int shape;             /* 0 or 1 */
 };
 
+#define NO_CURVE (~0u)
+
+struct corner
+{
+    double x, y;                    /* on the grid */
+    D2D1_POINT_2F p;                /* as it came */
+    double t;                       /* the place on the curve */
+    unsigned int curve;             /* NO_CURVE: an end of straight lines */
+    int next;                       /* another one at the same place, -1 = none */
+};
+
+struct curve
+{
+    D2D1_POINT_2F p[4];
+    unsigned int first, count;      /* its corners: count + 1 of them, one after the other */
+};
+
 struct outline_sink
 {
     ID2D1SimplifiedGeometrySink ID2D1SimplifiedGeometrySink_iface;
@@ -51,6 +72,12 @@ struct outline_sink
     BOOL filled, failed;
     double grid;
     double start_x, start_y, x, y;
+    float tolerance;
+    D2D1_POINT_2F at;
+    struct corner *corners;
+    size_t corner_size, corner_count;
+    struct curve *curves;
+    size_t curve_size, curve_count;
 };
 
 static struct outline_sink *impl_from_sink(ID2D1SimplifiedGeometrySink *iface)
@@ -84,6 +111,40 @@ static void outline_line_to(struct outline_sink *o, double x, double y)
     }
     o->x = x;
     o->y = y;
+}
+
+static void add_corner(struct outline_sink *o, const D2D1_POINT_2F *p, double t, unsigned int curve)
+{
+    struct corner *c;
+
+    if (!o->filled)
+        return;
+    if (!d2d_array_reserve((void **)&o->corners, &o->corner_size, o->corner_count + 1, sizeof(*o->corners)))
+    {
+        o->failed = TRUE;
+        return;
+    }
+    c = &o->corners[o->corner_count++];
+    c->x = on_grid(o, p->x);
+    c->y = on_grid(o, p->y);
+    c->p = *p;
+    c->t = t;
+    c->curve = curve;
+    c->next = -1;
+}
+
+static void outline_curve_to(struct outline_sink *o, const D2D1_POINT_2F p[4], unsigned int curve)
+{
+    D2D1_POINT_2F points[D2D_BEZIER_LINES + 1];
+    double places[D2D_BEZIER_LINES + 1];
+    unsigned int n = d2d_bezier_flatten(p, o->tolerance, points, places), i;
+
+    for (i = 0; i <= n; ++i)
+    {
+        add_corner(o, &points[i], places[i], curve);
+        if (i)
+            outline_line_to(o, on_grid(o, points[i].x), on_grid(o, points[i].y));
+    }
 }
 
 static HRESULT STDMETHODCALLTYPE outline_sink_QueryInterface(ID2D1SimplifiedGeometrySink *iface, REFIID iid, void **out)
@@ -127,6 +188,8 @@ static void STDMETHODCALLTYPE outline_sink_BeginFigure(ID2D1SimplifiedGeometrySi
     o->filled = begin == D2D1_FIGURE_BEGIN_FILLED;
     o->x = o->start_x = on_grid(o, start.x);
     o->y = o->start_y = on_grid(o, start.y);
+    o->at = start;
+    add_corner(o, &start, 0.0, NO_CURVE);
 }
 
 static void STDMETHODCALLTYPE outline_sink_AddLines(ID2D1SimplifiedGeometrySink *iface, const D2D1_POINT_2F *points,
@@ -136,27 +199,42 @@ static void STDMETHODCALLTYPE outline_sink_AddLines(ID2D1SimplifiedGeometrySink 
     UINT32 i;
 
     for (i = 0; i < count; ++i)
+    {
         outline_line_to(o, on_grid(o, points[i].x), on_grid(o, points[i].y));
+        add_corner(o, &points[i], 0.0, NO_CURVE);
+        o->at = points[i];
+    }
 }
 
 static void STDMETHODCALLTYPE outline_sink_AddBeziers(ID2D1SimplifiedGeometrySink *iface,
         const D2D1_BEZIER_SEGMENT *beziers, UINT32 count)
 {
     struct outline_sink *o = impl_from_sink(iface);
-    UINT32 i, j;
+    struct curve *c;
+    UINT32 i;
 
-    /* A shape that was asked for lines has none; if one comes all the same it is cut into pieces here. */
     for (i = 0; i < count; ++i)
     {
-        double x = o->x, y = o->y;
-
-        for (j = 1; j <= 16; ++j)
+        if (o->filled)
         {
-            double t = j / 16.0, u = 1.0 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
-
-            outline_line_to(o, on_grid(o, a * x + b * beziers[i].point1.x + c * beziers[i].point2.x + d * beziers[i].point3.x),
-                    on_grid(o, a * y + b * beziers[i].point1.y + c * beziers[i].point2.y + d * beziers[i].point3.y));
+            if (!d2d_array_reserve((void **)&o->curves, &o->curve_size, o->curve_count + 1, sizeof(*o->curves)))
+            {
+                o->failed = TRUE;
+                return;
+            }
+            c = &o->curves[o->curve_count];
+            c->p[0] = o->at;
+            c->p[1] = beziers[i].point1;
+            c->p[2] = beziers[i].point2;
+            c->p[3] = beziers[i].point3;
+            c->first = o->corner_count;
+            outline_curve_to(o, c->p, o->curve_count);
+            if (o->failed)
+                return;
+            c->count = o->corner_count - c->first - 1;
+            ++o->curve_count;
         }
+        o->at = beziers[i].point3;
     }
 }
 
@@ -406,82 +484,342 @@ done:
 
 struct point { double x, y; };
 
-/* Points between two others on (nearly) the same line are left out. */
-static size_t straighten(struct point *p, size_t n, double most)
+struct piece
 {
-    size_t from = 0, i, k, m = 0;
+    BOOL line;                      /* up to b.point3 */
+    D2D1_BEZIER_SEGMENT b;
+};
 
-    if (n < 4)
-        return n;
-    /* Begin at a corner: the point furthest to the left (the lowest of them). */
-    for (i = 1; i < n; ++i)
-        if (p[i].x < p[from].x || (p[i].x == p[from].x && p[i].y < p[from].y))
-            from = i;
-    if (from)
-    {
-        struct point *t = malloc(n * sizeof(*t));
+struct figure
+{
+    D2D1_POINT_2F start;
+    size_t first, count;
+};
 
-        if (!t)
-            return n;
-        for (i = 0; i < n; ++i)
-            t[i] = p[(from + i) % n];
-        memcpy(p, t, n * sizeof(*t));
-        free(t);
-    }
+struct pieces
+{
+    struct piece *p;
+    size_t size, count;
+    struct figure *figures;
+    size_t figure_size, figure_count;
+    BOOL failed;
+};
 
-    from = 0;
-    m = 1;
-    while (from < n)
-    {
-        size_t last = from + 1;
+struct places                       /* the corners by where they are */
+{
+    int *first;
+    size_t buckets;
+    double grid;
+};
 
-        for (i = from + 2; i <= n; ++i)
-        {
-            const struct point *a = &p[from], *b = i < n ? &p[i] : &p[0];
-            double dx = b->x - a->x, dy = b->y - a->y, length = sqrt(dx * dx + dy * dy);
-
-            if (length == 0.0)
-                break;
-            for (k = from + 1; k < i; ++k)
-            {
-                double along = ((p[k].x - a->x) * dx + (p[k].y - a->y) * dy) / length;
-
-                if (fabs((p[k].x - a->x) * dy - (p[k].y - a->y) * dx) / length > most || along < 0.0 || along > length)
-                    break;
-            }
-            if (k < i)
-                break;
-            last = i;
-        }
-        if (last >= n)
-            break;
-        /* (p[m - 1] is a copy of p[from]; what is written lies in front of what is read) */
-        p[m++] = p[last];
-        from = last;
-    }
-    return m;
+static size_t place_of(double x, double y, double grid, size_t buckets)
+{
+    return ((((UINT64)(INT64)(x * grid) * 0x9e3779b97f4a7c15ull) ^ ((UINT64)(INT64)(y * grid) * 0xc2b2ae3d27d4eb4full)) >> 20) % buckets;
 }
 
-static BOOL give_figures(struct borders *borders, double grid, ID2D1SimplifiedGeometrySink *sink)
+static int corner_at(const struct outline_sink *o, const struct places *places, const struct point *p)
 {
-    size_t i, buckets, count = borders->count;
+    int k;
+
+    for (k = places->first[place_of(p->x, p->y, places->grid, places->buckets)]; k != -1; k = o->corners[k].next)
+        if (o->corners[k].x == p->x && o->corners[k].y == p->y) break;
+    return k;
+}
+
+static int next_corner_at(const struct outline_sink *o, int k)
+{
+    const struct corner *c = &o->corners[k];
+    int i;
+
+    for (i = c->next; i != -1; i = o->corners[i].next)
+        if (o->corners[i].x == c->x && o->corners[i].y == c->y) break;
+    return i;
+}
+
+/* Is p on the way from a to b?  (as far as the grid lets it) */
+static BOOL on_the_way(double x, double y, double x0, double y0, double x1, double y1, double most)
+{
+    double dx = x1 - x0, dy = y1 - y0, length = sqrt(dx * dx + dy * dy), along;
+
+    if (length == 0.0)
+        return FALSE;
+    along = ((x - x0) * dx + (y - y0) * dy) / length;
+    return fabs((x - x0) * dy - (y - y0) * dx) / length <= most && along >= 0.0 && along <= length;
+}
+
+/* How far the outline p, from its corner AT on, goes along a curve: from the curve's corner INDEX in the direction DIR.  STEP: 1 or -1, the way through p, which is closed.  Gives
+ * the number of steps (at most MOST) and sets INDEX to the last corner it comes to.  Where something else ended the lines have more points than the curve has corners. */
+static size_t follow(const struct outline_sink *o, const struct point *p, size_t n, size_t at, int step, size_t most,
+        const struct curve *c, unsigned int *index, int dir)
+{
+    size_t walked = 0, i, k;
+
+    while (dir < 0 ? *index > 0 : *index < c->count)
+    {
+        const struct corner *a = &o->corners[c->first + *index], *b = a + dir;
+
+        if (a->x != b->x || a->y != b->y)        /* (else cut finer than the grid is) */
+        {
+            for (i = 1, k = at; ; ++i)
+            {
+                if (walked + i > most)
+                    return walked;
+                k = step > 0 ? (k + 1) % n : (k + n - 1) % n;
+                if (p[k].x == b->x && p[k].y == b->y)
+                    break;
+                if (!on_the_way(p[k].x, p[k].y, a->x, a->y, b->x, b->y, 1.5 / o->grid))
+                    return walked;
+            }
+            walked += i;
+            at = k;
+        }
+        *index += dir;
+    }
+    return walked;
+}
+
+/* The curve that takes the outline furthest from p[at] on.  Gives the steps, 0: none does. */
+static size_t find_curve(const struct outline_sink *o, const struct places *places, const struct point *p, size_t n, size_t at,
+        int step, size_t most, unsigned int *curve, unsigned int *from, unsigned int *to)
+{
+    size_t best = 0, walked;
+    int k, dir;
+
+    for (k = corner_at(o, places, &p[at]); k != -1; k = next_corner_at(o, k))
+    {
+        const struct corner *c = &o->corners[k];
+
+        if (c->curve == NO_CURVE)
+            continue;
+        for (dir = -1; dir <= 1; dir += 2)
+        {
+            unsigned int index = k - o->curves[c->curve].first;
+
+            walked = follow(o, p, n, at, step, most, &o->curves[c->curve], &index, dir);
+            if (walked > best)
+            {
+                best = walked;
+                *curve = c->curve;
+                *from = k - o->curves[c->curve].first;
+                *to = index;
+            }
+        }
+    }
+    return best;
+}
+
+static struct piece *add_piece(struct pieces *out)
+{
+    if (!d2d_array_reserve((void **)&out->p, &out->size, out->count + 1, sizeof(*out->p)))
+    {
+        out->failed = TRUE;
+        return NULL;
+    }
+    return &out->p[out->count++];
+}
+
+static D2D1_POINT_2F as_it_came(const struct outline_sink *o, const struct places *places, const struct point *p)
+{
+    D2D1_POINT_2F q;
+    int k = corner_at(o, places, p);
+
+    if (k != -1)
+        return o->corners[k].p;
+    q.x = p->x;
+    q.y = p->y;
+    return q;
+}
+
+/* Lines from p[from] to p[to] (n = p[0] again).  Points something else left behind on them are taken out, the corners of the shapes stay. */
+static void add_lines(const struct outline_sink *o, const struct places *places, const struct point *p, size_t n, size_t from,
+        size_t to, struct pieces *out)
+{
+    size_t last, i, k;
+    struct piece *piece;
+
+    while (from < to)
+    {
+        const struct point *a = &p[from % n];
+
+        for (last = from + 1; last < to && corner_at(o, places, &p[last % n]) == -1; last = i)
+        {
+            i = last + 1;
+            for (k = from + 1; k < i; ++k)
+                if (!on_the_way(p[k % n].x, p[k % n].y, a->x, a->y, p[i % n].x, p[i % n].y, 1.5 / o->grid))
+                    break;
+            if (k < i)
+                break;
+        }
+        if (!(piece = add_piece(out)))
+            return;
+        piece->line = TRUE;
+        piece->b.point3 = as_it_came(o, places, &p[last % n]);
+        from = last;
+    }
+}
+
+static void add_curve(const struct curve *c, double t0, double t1, struct pieces *out)
+{
+    const D2D1_POINT_2F *p = c->p;
+    struct piece *piece;
+    D2D1_POINT_2F q[4];
+    unsigned int i;
+
+    if (!(piece = add_piece(out)))
+        return;
+    piece->line = FALSE;
+    if (t0 == 0.0 && t1 == 1.0)
+        memcpy(q, p, sizeof(q));
+    else if (t0 == 1.0 && t1 == 0.0)
+        q[0] = p[3], q[1] = p[2], q[2] = p[1], q[3] = p[0];
+    else for (i = 0; i < 4; ++i)        /* what the curve is between the two places */
+    {
+        double a = i < 3 ? t0 : t1, b = i < 2 ? t0 : t1, d = i < 1 ? t0 : t1;
+        double w0 = (1.0 - a) * (1.0 - b) * (1.0 - d), w3 = a * b * d;
+        double w1 = a * (1.0 - b) * (1.0 - d) + (1.0 - a) * b * (1.0 - d) + (1.0 - a) * (1.0 - b) * d;
+        double w2 = a * b * (1.0 - d) + a * (1.0 - b) * d + (1.0 - a) * b * d;
+
+        q[i].x = w0 * p[0].x + w1 * p[1].x + w2 * p[2].x + w3 * p[3].x;
+        q[i].y = w0 * p[0].y + w1 * p[1].y + w2 * p[2].y + w3 * p[3].y;
+    }
+    piece->b.point1 = q[1];
+    piece->b.point2 = q[2];
+    piece->b.point3 = q[3];
+}
+
+/* One closed way of n points becomes a figure that begins at its highest corner (the left one of several). */
+static void add_figure(const struct outline_sink *o, const struct places *places, struct point *p, size_t n, struct pieces *out)
+{
+    size_t first = out->count, begin = 0, i, k, from, steps;
+    unsigned int curve, c0, c1;
+    struct figure *figure;
+    D2D1_POINT_2F at, top;
+    double area = 0.0;
+    struct piece *t;
+
+    for (i = 0; i < n; ++i)
+        area += (p[i].x - p[0].x) * (p[(i + 1) % n].y - p[0].y) - (p[(i + 1) % n].x - p[0].x) * (p[i].y - p[0].y);
+    if (area == 0.0)                /* there and back again: nothing is in it */
+        return;
+
+    /* Where to begin: not in the middle of a curve, nor on a line. */
+    for (i = 0; i < n; ++i)
+    {
+        if (!o->curve_count || !(steps = find_curve(o, places, p, n, i, 1, n, &curve, &c0, &c1)))
+            continue;
+        begin = (i + n - follow(o, p, n, i, -1, n - steps, &o->curves[curve], &c0, c1 > c0 ? -1 : 1)) % n;
+        break;
+    }
+    if (i == n)
+    {
+        for (i = 0; i < n && corner_at(o, places, &p[i]) == -1; ++i) ;
+        if (i < n)
+            begin = i;
+        else for (i = 1; i < n; ++i)                /* only crossings: the one furthest to the left */
+            if (p[i].x < p[begin].x || (p[i].x == p[begin].x && p[i].y < p[begin].y))
+                begin = i;
+    }
+    if (begin)
+    {
+        struct point *turned = malloc(n * sizeof(*turned));
+
+        if (!turned)
+        {
+            out->failed = TRUE;
+            return;
+        }
+        for (i = 0; i < n; ++i)
+            turned[i] = p[(begin + i) % n];
+        memcpy(p, turned, n * sizeof(*p));
+        free(turned);
+    }
+
+    for (k = from = 0; k < n;)
+    {
+        if (!o->curve_count || !(steps = find_curve(o, places, p, n, k, 1, n - k, &curve, &c0, &c1)))
+        {
+            ++k;
+            continue;
+        }
+        add_lines(o, places, p, n, from, k, out);
+        add_curve(&o->curves[curve], o->corners[o->curves[curve].first + c0].t, o->corners[o->curves[curve].first + c1].t, out);
+        from = k += steps;
+    }
+    add_lines(o, places, p, n, from, n, out);
+    if (out->failed || !d2d_array_reserve((void **)&out->figures, &out->figure_size, out->figure_count + 1, sizeof(*out->figures)))
+    {
+        out->failed = TRUE;
+        return;
+    }
+    for (i = first; i < out->count && out->p[i].line; ++i) ;
+    if (i == out->count && out->count - first < 3)          /* narrower than the grid */
+    {
+        out->count = first;
+        return;
+    }
+
+    top = at = out->p[out->count - 1].b.point3;
+    for (i = first, k = first; i < out->count; at = out->p[i++].b.point3)
+        if (at.y < top.y || (at.y == top.y && at.x < top.x))
+            top = at, k = i;
+    if (k != first && (t = malloc((out->count - first) * sizeof(*t))))
+    {
+        size_t count = out->count - first;
+
+        for (i = 0; i < count; ++i)
+            t[i] = out->p[first + (k - first + i) % count];
+        memcpy(&out->p[first], t, count * sizeof(*t));
+        free(t);
+    }
+    figure = &out->figures[out->figure_count++];
+    figure->start = out->p[out->count - 1].b.point3;
+    figure->first = first;
+    figure->count = out->count - first;
+}
+
+/* The figures in the order Windows gives them: the one that begins furthest down comes first. */
+static int __cdecl compare_figures(const void *a, const void *b)
+{
+    const struct figure *x = a, *y = b;
+
+    if (x->start.y != y->start.y)
+        return x->start.y > y->start.y ? -1 : 1;
+    return x->start.x > y->start.x ? -1 : x->start.x < y->start.x;
+}
+
+static BOOL give_figures(struct outline_sink *o, struct borders *borders, ID2D1SimplifiedGeometrySink *sink)
+{
+    size_t i, k, buckets, count = borders->count;
+    struct places places = {0};
+    struct pieces out = {0};
     struct point *p = NULL;
-    D2D1_POINT_2F *out = NULL;
-    size_t size = 0, out_size = 0, n;
+    double grid = o->grid;
+    size_t size = 0, n;
     BOOL ret = FALSE;
     int *first;
 
-#define BUCKET(x, y) ((((UINT64)(INT64)((x) * grid) * 0x9e3779b97f4a7c15ull) ^ ((UINT64)(INT64)((y) * grid) * 0xc2b2ae3d27d4eb4full)) >> 20) % buckets
     buckets = count | 1;
     if (!(first = malloc(buckets * sizeof(*first))))
         return FALSE;
     memset(first, 0xff, buckets * sizeof(*first));
     for (i = count; i--;)
     {
-        size_t h = BUCKET(borders->b[i].x0, borders->b[i].y0);
+        size_t h = place_of(borders->b[i].x0, borders->b[i].y0, grid, buckets);
 
         borders->b[i].next = first[h];
         first[h] = i;
+    }
+    places.grid = grid;
+    places.buckets = o->corner_count | 1;
+    if (!(places.first = malloc(places.buckets * sizeof(*places.first))))
+        goto done;
+    memset(places.first, 0xff, places.buckets * sizeof(*places.first));
+    for (i = o->corner_count; i--;)
+    {
+        size_t h = place_of(o->corners[i].x, o->corners[i].y, grid, places.buckets);
+
+        o->corners[i].next = places.first[h];
+        places.first[h] = i;
     }
 
     for (i = 0; i < count; ++i)
@@ -508,7 +846,7 @@ static BOOL give_figures(struct borders *borders, double grid, ID2D1SimplifiedGe
             /* Where two figures touch in a point the way goes on with the sharpest turn to the right: each keeps to itself. */
             dx = b->x1 - b->x0;
             dy = b->y1 - b->y0;
-            for (k = first[BUCKET(b->x1, b->y1)]; k != -1; k = borders->b[k].next)
+            for (k = first[place_of(b->x1, b->y1, grid, buckets)]; k != -1; k = borders->b[k].next)
             {
                 struct border *q = &borders->b[k];
                 double qx = q->x1 - q->x0, qy = q->y1 - q->y0, a;
@@ -529,28 +867,35 @@ static BOOL give_figures(struct borders *borders, double grid, ID2D1SimplifiedGe
             }
             b = best;
         }
-
-        n = straighten(p, n, 1.5 / grid);
-        if (n < 3)
-            continue;
-        if (!d2d_array_reserve((void **)&out, &out_size, n, sizeof(*out)))
+        add_figure(o, &places, p, n, &out);
+        if (out.failed)
             goto done;
-        for (size_t k = 0; k < n; ++k)
+    }
+
+    qsort(out.figures, out.figure_count, sizeof(*out.figures), compare_figures);
+    ID2D1SimplifiedGeometrySink_SetFillMode(sink, D2D1_FILL_MODE_ALTERNATE);
+    for (i = 0; i < out.figure_count; ++i)
+    {
+        const struct figure *f = &out.figures[i];
+
+        ID2D1SimplifiedGeometrySink_BeginFigure(sink, f->start, D2D1_FIGURE_BEGIN_FILLED);
+        for (k = f->first; k < f->first + f->count; ++k)
         {
-            out[k].x = p[k].x;
-            out[k].y = p[k].y;
+            if (out.p[k].line)
+                ID2D1SimplifiedGeometrySink_AddLines(sink, &out.p[k].b.point3, 1);
+            else
+                ID2D1SimplifiedGeometrySink_AddBeziers(sink, &out.p[k].b, 1);
         }
-        ID2D1SimplifiedGeometrySink_BeginFigure(sink, out[0], D2D1_FIGURE_BEGIN_FILLED);
-        ID2D1SimplifiedGeometrySink_AddLines(sink, out + 1, n - 1);
         ID2D1SimplifiedGeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
     }
-#undef BUCKET
     ret = TRUE;
 
 done:
     free(first);
+    free(places.first);
+    free(out.p);
+    free(out.figures);
     free(p);
-    free(out);
     return ret;
 }
 
@@ -569,12 +914,13 @@ HRESULT d2d_geometry_combine(D2D1_COMBINE_MODE mode, ID2D1Geometry *first, const
 
     o.refcount = 1;
     o.grid = GRID;
+    o.tolerance = tolerance;
     for (o.shape = 0; o.shape < 2 && SUCCEEDED(hr); ++o.shape)
     {
         ID2D1Geometry *geometry = o.shape ? second : first;
 
         if (geometry)
-            hr = ID2D1Geometry_Simplify(geometry, D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES,
+            hr = ID2D1Geometry_Simplify(geometry, D2D1_GEOMETRY_SIMPLIFICATION_OPTION_CUBICS_AND_LINES,
                     o.shape ? second_transform : first_transform, tolerance, &o.ID2D1SimplifiedGeometrySink_iface);
     }
     if (SUCCEEDED(hr) && o.failed)
@@ -582,6 +928,8 @@ HRESULT d2d_geometry_combine(D2D1_COMBINE_MODE mode, ID2D1Geometry *first, const
     if (FAILED(hr))
     {
         free(o.lines);
+        free(o.corners);
+        free(o.curves);
         return hr;
     }
 
@@ -598,14 +946,18 @@ HRESULT d2d_geometry_combine(D2D1_COMBINE_MODE mode, ID2D1Geometry *first, const
 
             l->x0 = on_grid(&o, l->x0), l->y0 = on_grid(&o, l->y0), l->x1 = on_grid(&o, l->x1), l->y1 = on_grid(&o, l->y1);
         }
+        for (i = 0; i < o.corner_count; ++i)
+            o.corners[i].x = on_grid(&o, o.corners[i].x), o.corners[i].y = on_grid(&o, o.corners[i].y);
     }
 
     if (!(levels = find_levels(&o, &level_count)) || !find_borders(&o, mode, levels, level_count, &borders)
-            || !give_figures(&borders, o.grid, sink))
+            || !give_figures(&o, &borders, sink))
         hr = E_OUTOFMEMORY;
 
     free(levels);
     free(borders.b);
     free(o.lines);
+    free(o.corners);
+    free(o.curves);
     return hr;
 }

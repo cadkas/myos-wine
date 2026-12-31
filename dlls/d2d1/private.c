@@ -393,9 +393,13 @@ static void STDMETHODCALLTYPE context_SetTarget(void *iface, ID2D1Image *target,
     ID2D1DeviceContext6_SetTarget(&context_from_private(iface)->ID2D1DeviceContext6_iface, target);
 }
 
-static void STDMETHODCALLTYPE context_10(void *iface, UINT a, UINT b)
+/* MyOS (0335): a clip beside those that are pushed.  The engine sets it for each part of the picture that lies in a list that scrolls, a rounded window ...; it cuts large areas itself,
+ * everything small relies on this (measured: build/apptest/apps/d2dprim.cpp). */
+static void STDMETHODCALLTYPE context_SetPrimitiveClip(void *iface, const D2D1_RECT_F *rect, D2D1_ANTIALIAS_MODE mode)
 {
-    TRACE("iface %p, a %u, b %u.\n", iface, a, b);
+    TRACE("iface %p, rect %s, mode %#x.\n", iface, debug_d2d_rect_f(rect), mode);
+
+    d2d_device_context_set_own_clip(context_from_private(iface), rect, mode);
 }
 
 /* Between Direct2D's own pictures the engine draws with Direct3D: its function finds the target, the viewport and the
@@ -476,7 +480,8 @@ MISSING(context, 19)
 static const void * const context_vtbl[] =
 {
     context_QueryInterface, context_AddRef, context_Release,
-    context_3, context_4, context_5, context_6, context_SetTarget, context_GetDepthBuffer, context_SetGuardRect, context_10,
+    context_3, context_4, context_5, context_6, context_SetTarget, context_GetDepthBuffer, context_SetGuardRect,
+    context_SetPrimitiveClip,
     context_11, context_CreateSharedAtlasBitmap, context_13, context_14, context_DrawCustom, context_16,
     context_SetInkRenderingHint, context_GetInkRenderingHint, context_19,
 };

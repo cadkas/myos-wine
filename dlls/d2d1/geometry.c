@@ -4241,125 +4241,204 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_CompareWithGeometry(ID2D1Path
     return E_NOTIMPL;
 }
 
-static void d2d_geometry_flatten_cubic(ID2D1SimplifiedGeometrySink *sink, const D2D1_POINT_2F *p0,
-        const D2D1_BEZIER_SEGMENT *b, float tolerance)
+/* MyOS (0335): a curve is cut into lines at the same places as on Windows 11 (build/apptest/apps/d2dflat.cpp: equal for every shape and tolerance).  It goes along the
+ * curve in steps; how far a line lies beside it follows from the second derivative, so the steps become shorter and longer on the way.  1024 lines at most: with a
+ * tolerance of 0 there was no end before.  points and places (on the curve, may be NULL) have room for D2D_BEZIER_LINES + 1. */
+unsigned int d2d_bezier_flatten(const D2D1_POINT_2F p[4], float tolerance, D2D1_POINT_2F *points, double *places)
 {
-    D2D1_BEZIER_SEGMENT b0, b1;
-    D2D1_POINT_2F q;
-    float d;
+    const double most = 6.0 * max(tolerance, 0.0f);
+    double at[2] = {p[0].x, p[0].y}, step = 1.0, t = 0.0, next, end[2], begin[2], move[2];
+    unsigned int left = 1, count = 0, i;
 
-    /* It's certainly possible to calculate the maximum deviation of the
-     * approximation from the curve, but it's a little involved. Instead, note
-     * that if the control points were evenly spaced and collinear, p1 would
-     * be exactly between p0 and p2, and p2 would be exactly between p1 and
-     * p3. The deviation is a decent enough approximation, and much easier to
-     * calculate.
-     *
-     * p1' = (p0 + p2) / 2
-     * p2' = (p1 + p3) / 2
-     *   d = ‖p1 - p1'‖₁ + ‖p2 - p2'‖₁ */
-    d2d_point_lerp(&q, p0, &b->point2, 0.5f);
-    d2d_point_subtract(&q, &b->point1, &q);
-    d = fabsf(q.x) + fabsf(q.y);
-    d2d_point_lerp(&q, &b->point1, &b->point3, 0.5f);
-    d2d_point_subtract(&q, &b->point2, &q);
-    d += fabsf(q.x) + fabsf(q.y);
-    if (d < tolerance)
+#define TOO_FAR(v, f) (max(fabs((v)[0]), fabs((v)[1])) * (f) > most)
+    /* what the step leads to, and the second derivative at its end and its beginning, for a step of this length */
+    move[0] = (double)p[3].x - p[0].x;
+    move[1] = (double)p[3].y - p[0].y;
+    end[0] = 6.0f * (p[1].x - 2.0f * p[2].x + p[3].x);          /* (in floats, so that a straight curve is straight) */
+    end[1] = 6.0f * (p[1].y - 2.0f * p[2].y + p[3].y);
+    begin[0] = 6.0f * (p[0].x - 2.0f * p[1].x + p[2].x);
+    begin[1] = 6.0f * (p[0].y - 2.0f * p[1].y + p[2].y);
+
+    points[0] = p[0];
+    if (places) places[0] = 0.0;
+    for (;;)
     {
-        ID2D1SimplifiedGeometrySink_AddLines(sink, &b->point3, 1);
-        return;
+        if (!count)
+        {
+            if ((TOO_FAR(end, 1.0) || TOO_FAR(begin, 1.0)) && step > 1.0 / D2D_BEZIER_LINES) goto shorter;
+        }
+        else if (TOO_FAR(end, 1.0) && step > 1.0 / D2D_BEZIER_LINES) goto shorter;
+        else while (!(left & 1))
+        {
+            double far_end[2] = {2.0 * end[0] - begin[0], 2.0 * end[1] - begin[1]};
+
+            if (TOO_FAR(begin, 4.0) || TOO_FAR(far_end, 4.0)) break;
+            for (i = 0; i < 2; ++i)
+            {
+                move[i] = 2.0 * move[i] + end[i];
+                begin[i] *= 4.0;
+                end[i] = 4.0 * far_end[i];
+            }
+            left /= 2;
+            step *= 2.0;
+        }
+step:
+        if (left < 2) break;
+        for (i = 0; i < 2; ++i)
+        {
+            at[i] += move[i];
+            move[i] += end[i];
+            next = 2.0 * end[i] - begin[i];
+            begin[i] = end[i];
+            end[i] = next;
+        }
+        --left;
+        t += step;
+        ++count;
+        points[count].x = at[0];
+        points[count].y = at[1];
+        if (places) places[count] = t;
+        continue;
+shorter:
+        for (i = 0; i < 2; ++i)
+        {
+            end[i] = (end[i] + begin[i]) / 8.0;
+            move[i] = (move[i] - end[i]) / 2.0;
+            begin[i] /= 4.0;
+        }
+        left *= 2;
+        step /= 2.0;
+        if (count) goto step;       /* once on the way, until the curve is steeper than that everywhere in the beginning */
     }
-
-    d2d_point_lerp(&q, &b->point1, &b->point2, 0.5f);
-
-    b1.point3 = b->point3;
-    d2d_point_lerp(&b1.point2, &b1.point3, &b->point2, 0.5f);
-    d2d_point_lerp(&b1.point1, &b1.point2, &q, 0.5f);
-
-    d2d_point_lerp(&b0.point1, p0, &b->point1, 0.5f);
-    d2d_point_lerp(&b0.point2, &b0.point1, &q, 0.5f);
-    d2d_point_lerp(&b0.point3, &b0.point2, &b1.point1, 0.5f);
-
-    d2d_geometry_flatten_cubic(sink, p0, &b0, tolerance);
-    ID2D1SimplifiedGeometrySink_SetSegmentFlags(sink, D2D1_PATH_SEGMENT_FORCE_ROUND_LINE_JOIN);
-    d2d_geometry_flatten_cubic(sink, &b0.point3, &b1, tolerance);
-    ID2D1SimplifiedGeometrySink_SetSegmentFlags(sink, D2D1_PATH_SEGMENT_NONE);
+#undef TOO_FAR
+    points[++count] = p[3];
+    if (places) places[count] = 1.0;
+    return count;
 }
 
-static void d2d_figure_simplify(const struct d2d_figure *figure,
-        D2D1_GEOMETRY_SIMPLIFICATION_OPTION option, const D2D1_MATRIX_3X2_F *transform,
+/* D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES: what comes with curves goes on with lines */
+struct d2d_lines_sink
+{
+    ID2D1SimplifiedGeometrySink ID2D1SimplifiedGeometrySink_iface;
+    ID2D1SimplifiedGeometrySink *out;
+    D2D1_PATH_SEGMENT flags;
+    D2D1_POINT_2F at;
+    float tolerance;
+};
+
+static struct d2d_lines_sink *lines_from_sink(ID2D1SimplifiedGeometrySink *iface)
+{
+    return CONTAINING_RECORD(iface, struct d2d_lines_sink, ID2D1SimplifiedGeometrySink_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE d2d_lines_sink_QueryInterface(ID2D1SimplifiedGeometrySink *iface, REFIID iid, void **out)
+{
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE d2d_lines_sink_AddRef(ID2D1SimplifiedGeometrySink *iface)
+{
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE d2d_lines_sink_Release(ID2D1SimplifiedGeometrySink *iface)
+{
+    return 1;
+}
+
+static void STDMETHODCALLTYPE d2d_lines_sink_SetFillMode(ID2D1SimplifiedGeometrySink *iface, D2D1_FILL_MODE mode)
+{
+    ID2D1SimplifiedGeometrySink_SetFillMode(lines_from_sink(iface)->out, mode);
+}
+
+static void STDMETHODCALLTYPE d2d_lines_sink_SetSegmentFlags(ID2D1SimplifiedGeometrySink *iface, D2D1_PATH_SEGMENT flags)
+{
+    struct d2d_lines_sink *sink = lines_from_sink(iface);
+
+    sink->flags = flags;
+    ID2D1SimplifiedGeometrySink_SetSegmentFlags(sink->out, flags);
+}
+
+static void STDMETHODCALLTYPE d2d_lines_sink_BeginFigure(ID2D1SimplifiedGeometrySink *iface, D2D1_POINT_2F start, D2D1_FIGURE_BEGIN begin)
+{
+    struct d2d_lines_sink *sink = lines_from_sink(iface);
+
+    sink->at = start;
+    ID2D1SimplifiedGeometrySink_BeginFigure(sink->out, start, begin);
+}
+
+static void STDMETHODCALLTYPE d2d_lines_sink_AddLines(ID2D1SimplifiedGeometrySink *iface, const D2D1_POINT_2F *points, UINT32 count)
+{
+    struct d2d_lines_sink *sink = lines_from_sink(iface);
+
+    if (count)
+        sink->at = points[count - 1];
+    ID2D1SimplifiedGeometrySink_AddLines(sink->out, points, count);
+}
+
+static void STDMETHODCALLTYPE d2d_lines_sink_AddBeziers(ID2D1SimplifiedGeometrySink *iface, const D2D1_BEZIER_SEGMENT *beziers, UINT32 count)
+{
+    struct d2d_lines_sink *sink = lines_from_sink(iface);
+    D2D1_POINT_2F points[D2D_BEZIER_LINES + 1], p[4];
+    D2D1_PATH_SEGMENT flags = sink->flags | D2D1_PATH_SEGMENT_FORCE_ROUND_LINE_JOIN;
+    unsigned int n, i;
+
+    for (; count--; ++beziers)
+    {
+        p[0] = sink->at;
+        p[1] = beziers->point1;
+        p[2] = beziers->point2;
+        sink->at = p[3] = beziers->point3;
+        n = d2d_bezier_flatten(p, sink->tolerance, points, NULL);
+        ID2D1SimplifiedGeometrySink_AddLines(sink->out, &points[1], 1);
+        if (n < 2)
+            continue;
+        /* The first line meets what was before it as the figure wants it; inside of the curve there are no corners. */
+        if (flags != sink->flags)
+            ID2D1SimplifiedGeometrySink_SetSegmentFlags(sink->out, flags);
+        for (i = 2; i <= n; i += 10)
+            ID2D1SimplifiedGeometrySink_AddLines(sink->out, &points[i], min(n + 1 - i, 10));
+        if (flags != sink->flags)
+            ID2D1SimplifiedGeometrySink_SetSegmentFlags(sink->out, sink->flags);
+    }
+}
+
+static void STDMETHODCALLTYPE d2d_lines_sink_EndFigure(ID2D1SimplifiedGeometrySink *iface, D2D1_FIGURE_END end)
+{
+    ID2D1SimplifiedGeometrySink_EndFigure(lines_from_sink(iface)->out, end);
+}
+
+static HRESULT STDMETHODCALLTYPE d2d_lines_sink_Close(ID2D1SimplifiedGeometrySink *iface)
+{
+    return S_OK;
+}
+
+static const struct ID2D1SimplifiedGeometrySinkVtbl d2d_lines_sink_vtbl =
+{
+    d2d_lines_sink_QueryInterface,
+    d2d_lines_sink_AddRef,
+    d2d_lines_sink_Release,
+    d2d_lines_sink_SetFillMode,
+    d2d_lines_sink_SetSegmentFlags,
+    d2d_lines_sink_BeginFigure,
+    d2d_lines_sink_AddLines,
+    d2d_lines_sink_AddBeziers,
+    d2d_lines_sink_EndFigure,
+    d2d_lines_sink_Close,
+};
+
+/* Where a shape writes to: SINK itself, or LINES before it */
+static ID2D1SimplifiedGeometrySink *d2d_lines_sink_init(struct d2d_lines_sink *lines, D2D1_GEOMETRY_SIMPLIFICATION_OPTION option,
         float tolerance, ID2D1SimplifiedGeometrySink *sink)
 {
-    enum d2d_vertex_type type = D2D_VERTEX_TYPE_NONE;
-    D2D1_FIGURE_BEGIN begin;
-    D2D1_BEZIER_SEGMENT b;
-    size_t i, bezier_idx;
-    D2D1_FIGURE_END end;
-    D2D1_POINT_2F p;
-
-    for (i = 0; i < figure->vertex_count; ++i)
-    {
-        if (figure->vertex_types[i] == D2D_VERTEX_TYPE_NONE)
-            continue;
-
-        p = figure->vertices[i];
-        if (transform)
-            d2d_point_transform(&p, transform, p.x, p.y);
-        begin = figure->flags & D2D_FIGURE_FLAG_HOLLOW ? D2D1_FIGURE_BEGIN_HOLLOW : D2D1_FIGURE_BEGIN_FILLED;
-        ID2D1SimplifiedGeometrySink_BeginFigure(sink, p, begin);
-        type = figure->vertex_types[i];
-        break;
-    }
-
-    for (bezier_idx = 0, ++i; i < figure->vertex_count; ++i)
-    {
-        enum d2d_vertex_type next_type;
-
-        if ((next_type = figure->vertex_types[i]) == D2D_VERTEX_TYPE_NONE
-                || d2d_vertex_type_is_split_bezier(next_type))
-            continue;
-
-        switch (type)
-        {
-            case D2D_VERTEX_TYPE_LINE:
-                p = figure->vertices[i];
-                if (transform)
-                    d2d_point_transform(&p, transform, p.x, p.y);
-                ID2D1SimplifiedGeometrySink_AddLines(sink, &p, 1);
-                break;
-
-            case D2D_VERTEX_TYPE_BEZIER:
-                b.point1 = figure->original_bezier_controls[bezier_idx++];
-                b.point2 = figure->original_bezier_controls[bezier_idx++];
-                b.point3 = figure->vertices[i];
-                if (transform)
-                {
-                    d2d_point_transform(&b.point1, transform, b.point1.x, b.point1.y);
-                    d2d_point_transform(&b.point2, transform, b.point2.x, b.point2.y);
-                    d2d_point_transform(&b.point3, transform, b.point3.x, b.point3.y);
-                }
-
-                if (option == D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES)
-                    d2d_geometry_flatten_cubic(sink, &p, &b, tolerance);
-                else
-                    ID2D1SimplifiedGeometrySink_AddBeziers(sink, &b, 1);
-                p = b.point3;
-                break;
-
-            default:
-                FIXME("Unhandled vertex type %#x.\n", type);
-                p = figure->vertices[i];
-                if (transform)
-                    d2d_point_transform(&p, transform, p.x, p.y);
-                ID2D1SimplifiedGeometrySink_AddLines(sink, &p, 1);
-                break;
-        }
-
-        type = next_type;
-    }
-
-    end = figure->flags & D2D_FIGURE_FLAG_CLOSED ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN;
-    ID2D1SimplifiedGeometrySink_EndFigure(sink, end);
+    if (option != D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES)
+        return sink;
+    memset(lines, 0, sizeof(*lines));
+    lines->ID2D1SimplifiedGeometrySink_iface.lpVtbl = &d2d_lines_sink_vtbl;
+    lines->out = sink;
+    lines->tolerance = tolerance;
+    return &lines->ID2D1SimplifiedGeometrySink_iface;
 }
 
 /* MyOS (0321): with D2D1_GEOMETRY_SIMPLIFICATION_OPTION_CUBICS_AND_LINES curves come out as they went in, arcs as curves of a quarter turn at most, and lines without length
@@ -4498,24 +4577,13 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_Simplify(ID2D1PathGeometry1 *
         ID2D1SimplifiedGeometrySink *sink)
 {
     struct d2d_geometry *geometry = impl_from_ID2D1PathGeometry1(iface);
-    size_t i;
+    struct d2d_lines_sink lines;
 
     TRACE("iface %p, option %#x, transform %p, tolerance %.8e, sink %p.\n",
             iface, option, transform, tolerance, sink);
 
     ID2D1SimplifiedGeometrySink_SetFillMode(sink, geometry->u.path.fill_mode);
-    if (option != D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES)
-    {
-        d2d_path_geometry_simplify_curves(geometry, transform, sink);
-        return S_OK;
-    }
-    for (i = 0; i < geometry->u.path.figure_count; ++i)
-    {
-        const struct d2d_figure *figure = &geometry->u.path.figures[i];
-
-        d2d_figure_simplify(figure, option, transform, tolerance, sink);
-    }
-
+    d2d_path_geometry_simplify_curves(geometry, transform, d2d_lines_sink_init(&lines, option, tolerance, sink));
     return S_OK;
 }
 
@@ -5128,34 +5196,19 @@ static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_Simplify(ID2D1EllipseGeome
         ID2D1SimplifiedGeometrySink *sink)
 {
     struct d2d_geometry *geometry = impl_from_ID2D1EllipseGeometry(iface);
-    struct d2d_figure figure = { 0 };
     D2D1_BEZIER_SEGMENT segments[4];
+    struct d2d_lines_sink lines;
     D2D1_POINT_2F start_point;
 
     TRACE("iface %p, option %#x, transform %p, tolerance %.8e, sink %p.\n",
             iface, option, transform, tolerance, sink);
 
     d2d_ellipse_to_segments(&geometry->u.ellipse.ellipse, &start_point, segments);
-    if (option != D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES)        /* MyOS (0321) */
     {
-        const D2D1_POINT_2F next[3] = { segments[0].point3, segments[1].point3, segments[2].point3 };
+        const D2D1_POINT_2F next[3] = { segments[0].point3, segments[1].point3, segments[2].point3 };        /* MyOS (0321) */
 
-        d2d_simplify_corners(sink, transform, start_point, segments, next);
-        return S_OK;
+        d2d_simplify_corners(d2d_lines_sink_init(&lines, option, tolerance, sink), transform, start_point, segments, next);
     }
-
-    if (!d2d_figure_begin(&figure, start_point, D2D1_FIGURE_BEGIN_FILLED))
-        return E_OUTOFMEMORY;
-    if (!d2d_figure_add_beziers(&figure, segments, ARRAY_SIZE(segments)))
-    {
-        d2d_figure_cleanup(&figure);
-        return E_OUTOFMEMORY;
-    }
-    d2d_figure_end(&figure, D2D1_FIGURE_END_CLOSED);
-
-    d2d_figure_simplify(&figure, option, transform, tolerance, sink);
-    d2d_figure_cleanup(&figure);
-
     return S_OK;
 }
 
@@ -5888,12 +5941,11 @@ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_Simplify(ID2D1Ro
 {
     struct d2d_geometry *geometry = impl_from_ID2D1RoundedRectangleGeometry(iface);
     const D2D1_ROUNDED_RECT *r = &geometry->u.rounded_rectangle.rounded_rect;
-    struct d2d_figure figure = { 0 };
+    struct d2d_lines_sink lines;
     D2D1_BEZIER_SEGMENT segments[4];
     float left, top, right, bottom, rx, ry;
     D2D1_POINT_2F start_point, p;
     D2D1_ELLIPSE ellipse;
-    bool ret;
 
     TRACE("iface %p, option %#x, transform %p, tolerance %.8e, sink %p.\n",
             iface, option, transform, tolerance, sink);
@@ -5918,36 +5970,11 @@ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_Simplify(ID2D1Ro
     d2d_bezier_segment_translate(&segments[2], p.x, p.y);
     d2d_point_set(&p, left + rx, bottom - ry);
     d2d_bezier_segment_translate(&segments[3], p.x, p.y);
-    if (option != D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES)        /* MyOS (0321) */
     {
-        const D2D1_POINT_2F next[3] = { { right - rx, top }, { right, bottom - ry }, { left + rx, bottom } };
+        const D2D1_POINT_2F next[3] = { { right - rx, top }, { right, bottom - ry }, { left + rx, bottom } };        /* MyOS (0321) */
 
-        d2d_simplify_corners(sink, transform, start_point, segments, next);
-        return S_OK;
+        d2d_simplify_corners(d2d_lines_sink_init(&lines, option, tolerance, sink), transform, start_point, segments, next);
     }
-
-    ret = d2d_figure_begin(&figure, start_point, D2D1_FIGURE_BEGIN_FILLED);
-    ret = ret && d2d_figure_add_beziers(&figure, &segments[0], 1);
-    d2d_point_set(&p, right - rx, top);
-    ret = ret && d2d_figure_add_lines(&figure, &p, 1);
-    ret = ret && d2d_figure_add_beziers(&figure, &segments[1], 1);
-    d2d_point_set(&p, right, bottom - ry);
-    ret = ret && d2d_figure_add_lines(&figure, &p, 1);
-    ret = ret && d2d_figure_add_beziers(&figure, &segments[2], 1);
-    d2d_point_set(&p, left + rx, bottom);
-    ret = ret && d2d_figure_add_lines(&figure, &p, 1);
-    ret = ret && d2d_figure_add_beziers(&figure, &segments[3], 1);
-    if (!ret)
-    {
-        d2d_figure_cleanup(&figure);
-        return E_OUTOFMEMORY;
-    }
-
-    d2d_figure_end(&figure, D2D1_FIGURE_END_CLOSED);
-
-    d2d_figure_simplify(&figure, option, transform, tolerance, sink);
-    d2d_figure_cleanup(&figure);
-
     return S_OK;
 }
 

@@ -270,10 +270,17 @@ struct d2d_device_context
     struct d2d_target_stack *stacks;
     size_t stacks_size, stack_count;
     BOOL drawing;
+    /* MyOS (0335): the composition engine's own clip in pixels (private.c); it holds besides the pushed ones, for every target, until it is taken back */
+    struct
+    {
+        BOOL set, smooth;
+        D2D1_RECT_F rect;
+    } own_clip;
 };
 
 typedef HRESULT (STDMETHODCALLTYPE *d2d_custom_render)(void *object);
 void d2d_device_context_draw_custom(struct d2d_device_context *context, d2d_custom_render render, void *object);
+void d2d_device_context_set_own_clip(struct d2d_device_context *context, const D2D1_RECT_F *rect, D2D1_ANTIALIAS_MODE mode);
 void d2d_private_init_context(struct d2d_device_context *context);
 
 /* MyOS (0278): svg.c */
@@ -965,6 +972,8 @@ void d2d_mask_free(struct d2d_mask *mask);
 /* MyOS (0284) */
 HRESULT d2d_geometry_fill_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, BOOL *contains);
+#define D2D_BEZIER_LINES 1024       /* MyOS (0335): so many a curve is cut into at most */
+unsigned int d2d_bezier_flatten(const D2D1_POINT_2F p[4], float tolerance, D2D1_POINT_2F *points, double *places);
 HRESULT d2d_geometry_widen(ID2D1Geometry *geometry, float width, ID2D1StrokeStyle *style, const D2D1_MATRIX_3X2_F *transform,
         ID2D1SimplifiedGeometrySink *sink);
 HRESULT d2d_geometry_stroke_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point, float width, ID2D1StrokeStyle *style,

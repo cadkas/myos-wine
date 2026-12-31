@@ -1380,6 +1380,20 @@ static void STDMETHODCALLTYPE d3d11_device_context_RSSetViewports(ID3D11DeviceCo
     wined3d_device_context_set_viewports(context->wined3d_context, viewport_count, wined3d_vp);
 }
 
+/* MyOS (0335): one rectangle that is turned round, and Windows takes none of them: what was set before stays (measured on Windows 11, build/apptest/apps/scissor.cpp). */
+static BOOL scissor_rects_ok(unsigned int count, const RECT *rects)
+{
+    unsigned int i;
+
+    for (i = 0; i < count; ++i)
+    {
+        if (rects[i].left > rects[i].right || rects[i].top > rects[i].bottom)
+            return FALSE;
+    }
+
+    return TRUE;
+}
+
 static void STDMETHODCALLTYPE d3d11_device_context_RSSetScissorRects(ID3D11DeviceContext4 *iface,
         UINT rect_count, const D3D11_RECT *rects)
 {
@@ -1387,7 +1401,7 @@ static void STDMETHODCALLTYPE d3d11_device_context_RSSetScissorRects(ID3D11Devic
 
     TRACE("iface %p, rect_count %u, rects %p.\n", iface, rect_count, rects);
 
-    if (rect_count > WINED3D_MAX_VIEWPORTS)
+    if (rect_count > WINED3D_MAX_VIEWPORTS || !scissor_rects_ok(rect_count, rects))
         return;
 
     wined3d_device_context_set_scissor_rects(context->wined3d_context, rect_count, rects);
@@ -6561,7 +6575,7 @@ static void STDMETHODCALLTYPE d3d10_device_RSSetScissorRects(ID3D10Device1 *ifac
 
     TRACE("iface %p, rect_count %u, rects %p.\n", iface, rect_count, rects);
 
-    if (rect_count > WINED3D_MAX_VIEWPORTS)
+    if (rect_count > WINED3D_MAX_VIEWPORTS || !scissor_rects_ok(rect_count, rects))
         return;
 
     wined3d_device_context_set_scissor_rects(device->immediate_context.wined3d_context, rect_count, rects);
