@@ -442,6 +442,22 @@ HRESULT WINAPI CoCreateFreeThreadedMarshaler(IUnknown *outer, IUnknown **marshal
     return S_OK;
 }
 
+/* MyOS (0330): Microsoft.Windows.AppLifecycle.AppActivationArguments, what a second start hands to the instance that runs already.  Windows makes a go-between for this
+ * interface out of the metadata; here the arguments travel as a value (wine/myosapp/handover.h), which also outlives the second process. */
+static const IID IID_myos_hand_over = { 0x14f99eaf, 0x1580, 0x5062, { 0xbd, 0xc8, 0xd5, 0xd1, 0xc3, 0x11, 0x38, 0xfb } };
+static const CLSID CLSID_myos_hand_over = { 0x4d594f53, 0x0330, 0x4c4b, { 0x9a, 0x11, 0x5a, 0x6b, 0x0d, 0x21, 0x77, 0x01 } };
+static HRESULT myos_hand_over(IUnknown *unk, IMarshal **marshal)
+{
+    static HRESULT (WINAPI *make)(IUnknown *, IMarshal **);
+
+    if (!make) make = (void *)GetProcAddress(LoadLibraryExW(L"windows.myos.appmodel.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32), "MyosHandOver");
+    return make ? make(unk, marshal) : E_NOINTERFACE;
+}
+static BOOL travels_as_a_value(REFIID riid, IUnknown *unk, DWORD dest_context, IMarshal **marshal)
+{
+    return dest_context != MSHCTX_INPROC && IsEqualIID(riid, &IID_myos_hand_over) && myos_hand_over(unk, marshal) == S_OK;
+}
+
 /***********************************************************************
  *            CoGetMarshalSizeMax        (combase.@)
  */
@@ -455,7 +471,7 @@ HRESULT WINAPI CoGetMarshalSizeMax(ULONG *size, REFIID riid, IUnknown *unk,
     if (!unk)
         return E_POINTER;
 
-    hr = IUnknown_QueryInterface(unk, &IID_IMarshal, (void **)&marshal);
+    hr = travels_as_a_value(riid, unk, dest_context, &marshal) ? S_OK : IUnknown_QueryInterface(unk, &IID_IMarshal, (void **)&marshal);
     if (hr != S_OK)
     {
         std_marshal = TRUE;
@@ -502,7 +518,7 @@ HRESULT WINAPI CoMarshalInterface(IStream *stream, REFIID riid, IUnknown *unk,
     if (!unk || !stream)
         return E_INVALIDARG;
 
-    hr = IUnknown_QueryInterface(unk, &IID_IMarshal, (void **)&marshal);
+    hr = travels_as_a_value(riid, unk, dest_context, &marshal) ? S_OK : IUnknown_QueryInterface(unk, &IID_IMarshal, (void **)&marshal);
     if (hr != S_OK)
         hr = CoGetStandardMarshal(riid, unk, dest_context, pvDestContext, mshlFlags, &marshal);
     if (hr != S_OK)
@@ -616,7 +632,8 @@ static HRESULT get_unmarshaler_from_stream(IStream *stream, IMarshal **marshal, 
             return STG_E_READFAULT;
         }
         /* now create the marshaler specified in the stream */
-        hr = CoCreateInstance(&objref.u_objref.u_custom.clsid, NULL,
+        if (IsEqualCLSID(&objref.u_objref.u_custom.clsid, &CLSID_myos_hand_over)) hr = myos_hand_over(NULL, marshal);
+        else hr = CoCreateInstance(&objref.u_objref.u_custom.clsid, NULL,
                               CLSCTX_INPROC_SERVER, &IID_IMarshal,
                               (LPVOID*)marshal);
     }
