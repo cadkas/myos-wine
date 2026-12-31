@@ -311,7 +311,8 @@ static void add_shell_namespace_extensions(IEnumIDListImpl *list, HKEY root)
         RegGetValueW(HKEY_CLASSES_ROOT, clsidkeyW, L"Attributes", RRF_RT_REG_DWORD | RRF_ZEROONFAILURE,
             NULL, &attributes, &value_size);
 
-        if (!(attributes & SFGAO_NONENUMERATED))
+        /* MyOS (0328): Wine's "/" (CLSID_UnixDosFolder) leads nowhere here: there is no Unix below */
+        if (!(attributes & SFGAO_NONENUMERATED) && wcsicmp(guid, L"{9D20AAE8-0625-44B0-9CA7-71889C2254D9}"))
             AddToEnumList(list, _ILCreateGuidFromStrW(guid));
         size = ARRAY_SIZE(guid);
     }

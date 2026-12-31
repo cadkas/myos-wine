@@ -2273,7 +2273,10 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
         events_OnTypeChange(This);
 
     if ((hitem = GetDlgItem(This->dlg_hwnd, IDC_FILENAME)))
+    {
         SetFocus(hitem);
+        SendMessageW(hitem, EM_SETSEL, 0, -1);  /* MyOS (0328): what is typed takes the place of the suggested name */
+    }
 
     return FALSE;
 }
