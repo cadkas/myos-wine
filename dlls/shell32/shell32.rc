@@ -130,7 +130,7 @@ END
 STRINGTABLE
 {
         /* columns in the shellview */
-	IDS_SHV_COLUMN1		"File"
+	IDS_SHV_COLUMN1		"Name"
 	IDS_SHV_COLUMN2		"Size"
 	IDS_SHV_COLUMN3		"Type"
 	IDS_SHV_COLUMN4		"Modified"

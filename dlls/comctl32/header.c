@@ -631,7 +631,8 @@ static void HEADER_DrawRestBackground(HEADER_INFO *infoPtr, HDC hdc, RECT *rect)
 
     if (theme)
     {
-        DrawThemeBackground(theme, hdc, HP_HEADERITEM, HIS_NORMAL, rect, NULL);
+        /* MyOS (0368): the ground without the line at the right end of a column, which stayed where it was when a list got wider (build/apptest/apps/hdrrest.c) */
+        DrawThemeBackground(theme, hdc, 0, 0, rect, NULL);
         return;
     }
 #endif

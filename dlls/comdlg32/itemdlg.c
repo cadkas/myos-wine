@@ -2897,13 +2897,23 @@ static HRESULT WINAPI IFileDialog2_fnGetFileName(IFileDialog2 *iface, LPWSTR *ps
     return *pszName ? S_OK : E_FAIL;
 }
 
+/* MyOS (0368): the title of a dialog nobody has given one; NULL = that of its template */
+static WCHAR *usual_title(const FileDialogImpl *This)
+{
+    const UINT id = (This->options & FOS_PICKFOLDERS) ? IDS_SELECT_FOLDER : This->dlg_type == ITEMDLG_TYPE_SAVE ? IDS_SAVE : 0;
+    WCHAR buf[64];
+
+    return id && LoadStringW(COMDLG32_hInstance, id, buf, ARRAY_SIZE(buf)) ? StrDupW(buf) : NULL;
+}
+
 static HRESULT WINAPI IFileDialog2_fnSetTitle(IFileDialog2 *iface, LPCWSTR pszTitle)
 {
     FileDialogImpl *This = impl_from_IFileDialog2(iface);
     TRACE("%p (%s)\n", This, debugstr_w(pszTitle));
 
     LocalFree(This->custom_title);
-    This->custom_title = StrDupW(pszTitle);
+    /* MyOS (0368): an empty one counts as none (programs made with WPF give it when they have none) */
+    This->custom_title = pszTitle && pszTitle[0] ? StrDupW(pszTitle) : usual_title(This);
     update_control_text(This);
 
     return S_OK;

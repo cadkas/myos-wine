@@ -2465,27 +2465,13 @@ BOOL _ILGetExtension (LPCITEMIDLIST pidl, LPSTR pOut, UINT uOutSize)
  */
 void _ILGetFileType(LPCITEMIDLIST pidl, LPSTR pOut, UINT uOutSize)
 {
-    if(_ILIsValue(pidl))
-    {
-        char sTemp[64];
+    WCHAR path[MAX_PATH] = {0}, name[80];
 
-        /* "name" or "name." or any unhandled => "File" */
-        lstrcpynA (pOut, "File", uOutSize);
-
-        /* If there's space for more, try to get a better description. */
-        if (uOutSize > 6 && _ILGetExtension (pidl, sTemp, 64))
-        {
-            if (!( HCR_MapTypeToValueA(sTemp, sTemp, 64, TRUE)
-                && HCR_MapTypeToValueA(sTemp, pOut, uOutSize, FALSE ))
-                && sTemp[0])
-            {
-                lstrcpynA (pOut, sTemp, uOutSize - 6);
-                strcat (pOut, " file");
-            }
-        }
-    }
-    else
-        lstrcpynA(pOut, "Folder", uOutSize);
+    if (uOutSize) pOut[0] = 0;
+    if (_ILIsDesktop(pidl)) return;
+    _ILSimpleGetTextW(pidl, path, MAX_PATH);
+    HCR_GetTypeNameW(path, _ILIsValue(pidl) ? 0 : _ILGetGUIDPointer(pidl) ? 2 : _ILIsDrive(pidl) && GetDriveTypeW(path) == DRIVE_FIXED ? 3 : 1, name, ARRAY_SIZE(name));
+    if (!WideCharToMultiByte(CP_ACP, 0, name, -1, pOut, uOutSize, NULL, NULL) && uOutSize) pOut[uOutSize - 1] = 0;
 }
 
 /*************************************************************************

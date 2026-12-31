@@ -32,6 +32,7 @@
 #include "wine/debug.h"
 
 #include "shellapi.h"
+#include "shlwapi.h"
 #include "objbase.h"
 #include "pidl.h"
 #include "shell32_main.h"
@@ -136,6 +137,92 @@ HRESULT SIC_get_location( int list_idx, WCHAR *file, DWORD *size, int *res_idx )
     return hr;
 }
 
+/* MyOS (0368): an icon of any size out of the points of a picture (with their opacity): each point is the mean of what lies there */
+static HICON icon_of_points( const DWORD *from, int width, int height, int cx, int cy )
+{
+    BITMAPINFO info = {{ sizeof(info.bmiHeader), cx, -cy, 1, 32, BI_RGB }};
+    ICONINFO icon = { TRUE };
+    HICON ret = 0;
+    DWORD *to;
+    int x, y, i, j;
+
+    if (!(icon.hbmColor = CreateDIBSection( 0, &info, DIB_RGB_COLORS, (void **)&to, NULL, 0 ))) return 0;
+    for (y = 0; y < cy; y++)
+        for (x = 0; x < cx; x++)
+        {
+            const int x0 = x * width / cx, x1 = max( x0 + 1, (x + 1) * width / cx ), y0 = y * height / cy, y1 = max( y0 + 1, (y + 1) * height / cy );
+            ULONGLONG a = 0, r = 0, g = 0, b = 0;
+
+            for (j = y0; j < y1; j++)
+                for (i = x0; i < x1; i++)
+                {
+                    const DWORD c = from[j * width + i], n = c >> 24;
+                    a += n; r += (c >> 16 & 255) * n; g += (c >> 8 & 255) * n; b += (c & 255) * n;
+                }
+            to[y * cx + x] = a ? (DWORD)(a / ((x1 - x0) * (y1 - y0))) << 24 | (DWORD)(r / a) << 16 | (DWORD)(g / a) << 8 | (DWORD)(b / a) : 0;
+        }
+    if ((icon.hbmMask = CreateBitmap( cx, cy, 1, 1, NULL )))
+    {
+        HDC dc = CreateCompatibleDC( 0 );
+        HBITMAP before = SelectObject( dc, icon.hbmMask );
+
+        PatBlt( dc, 0, 0, cx, cy, BLACKNESS );
+        for (y = 0; y < cy; y++) for (x = 0; x < cx; x++) if (to[y * cx + x] < 0x80000000) SetPixel( dc, x, y, RGB(255, 255, 255) );
+        SelectObject( dc, before );
+        DeleteDC( dc );
+        ret = CreateIconIndirect( &icon );
+        DeleteObject( icon.hbmMask );
+    }
+    DeleteObject( icon.hbmColor );
+    return ret;
+}
+
+/* MyOS (0368): the points of an icon; an old one that knows no opacity is opaque where its mask is black */
+static DWORD *points_of_icon( HICON icon, int *cx, int *cy )
+{
+    DWORD *points = NULL, *mask = NULL;
+    ICONINFO info;
+    BITMAP bm;
+    int i, n;
+
+    if (!GetIconInfo( icon, &info )) return NULL;
+    if (info.hbmColor && GetObjectW( info.hbmColor, sizeof(bm), &bm ) && bm.bmWidth > 0 && bm.bmHeight > 0)
+    {
+        BITMAPINFO bi = {{ sizeof(bi.bmiHeader), bm.bmWidth, -bm.bmHeight, 1, 32, BI_RGB }};
+        HDC dc = CreateCompatibleDC( 0 );
+
+        n = (*cx = bm.bmWidth) * (*cy = bm.bmHeight);
+        points = malloc( n * sizeof(*points) );
+        mask = malloc( n * sizeof(*mask) );
+        if (points && mask && GetDIBits( dc, info.hbmColor, 0, *cy, points, &bi, DIB_RGB_COLORS ) && GetDIBits( dc, info.hbmMask, 0, *cy, mask, &bi, DIB_RGB_COLORS ))
+        {
+            for (i = 0; i < n && !(points[i] >> 24); i++) ;
+            if (i == n) for (i = 0; i < n; i++) points[i] = mask[i] & 0xffffff ? 0 : points[i] | 0xff000000;
+        }
+        else
+        {
+            free( points );
+            points = NULL;
+        }
+        free( mask );
+        DeleteDC( dc );
+    }
+    DeleteObject( info.hbmColor );
+    DeleteObject( info.hbmMask );
+    return points;
+}
+
+/* MyOS (0368): what shows when one point lies over another */
+static DWORD point_over( DWORD top, DWORD below )
+{
+    const DWORD a = top >> 24, b = (below >> 24) * (255 - a) / 255, all = a + b;
+    DWORD ret = all << 24;
+    int i;
+
+    if (all) for (i = 0; i < 24; i += 8) ret |= ((top >> i & 255) * a + (below >> i & 255) * b) / all << i;
+    return ret;
+}
+
 /* declare SIC_LoadOverlayIcon() */
 static int SIC_LoadOverlayIcon(int icon_idx);
 
@@ -148,25 +235,10 @@ static int SIC_LoadOverlayIcon(int icon_idx);
  */
 static HICON SIC_OverlayShortcutImage(HICON SourceIcon, int type)
 {
-    ICONINFO SourceIconInfo, ShortcutIconInfo, TargetIconInfo;
-	HICON ShortcutIcon, TargetIcon;
-	BITMAP SourceBitmapInfo, ShortcutBitmapInfo;
-	HDC SourceDC = NULL,
-	  ShortcutDC = NULL,
-	  TargetDC = NULL,
-	  ScreenDC = NULL;
-	HBITMAP OldSourceBitmap = NULL,
-	  OldShortcutBitmap = NULL,
-	  OldTargetBitmap = NULL;
-
-	static int s_imgListIdx = -1;
-
-	/* Get information about the source icon and shortcut overlay */
-	if (! GetIconInfo(SourceIcon, &SourceIconInfo)
-	    || 0 == GetObjectW(SourceIconInfo.hbmColor, sizeof(BITMAP), &SourceBitmapInfo))
-	{
-	  return NULL;
-	}
+    static int s_imgListIdx = -1;
+    int width, height, cx, cy, x, y;
+    DWORD *source, *arrow;
+    HICON ShortcutIcon, ret = NULL;
 
 	/* search for the shortcut icon only once */
 	if (s_imgListIdx == -1)
@@ -175,114 +247,23 @@ static HICON SIC_OverlayShortcutImage(HICON SourceIcon, int type)
                               resource id, but not all icons are present yet
                               so we can't use icon indices */
 
-    if (s_imgListIdx != -1)
-        ShortcutIcon = ImageList_GetIcon(shell_imagelists[type], s_imgListIdx, ILD_TRANSPARENT);
-    else
-        ShortcutIcon = NULL;
-
-    if (NULL == ShortcutIcon || ! GetIconInfo(ShortcutIcon, &ShortcutIconInfo)
-            || 0 == GetObjectW(ShortcutIconInfo.hbmColor, sizeof(BITMAP), &ShortcutBitmapInfo))
-    {
+    if (s_imgListIdx == -1 || !(ShortcutIcon = ImageList_GetIcon(shell_imagelists[type], s_imgListIdx, ILD_TRANSPARENT)))
         return NULL;
+
+    /* MyOS (0368): point by point with the opacity of both.  With the masks alone a picture that has an opacity of its own lost it, and nothing but the arrow was left. */
+    source = points_of_icon( SourceIcon, &width, &height );
+    arrow = points_of_icon( ShortcutIcon, &cx, &cy );
+    if (source && arrow)
+    {
+        for (y = max( 0, cy - height ); y < cy; y++)
+            for (x = 0; x < cx && x < width; x++)
+                source[(height - cy + y) * width + x] = point_over( arrow[y * cx + x], source[(height - cy + y) * width + x] );
+        ret = icon_of_points( source, width, height, width, height );
     }
-
-	TargetIconInfo = SourceIconInfo;
-	TargetIconInfo.hbmMask = NULL;
-	TargetIconInfo.hbmColor = NULL;
-
-	/* Setup the source, shortcut and target masks */
-	SourceDC = CreateCompatibleDC(NULL);
-	if (NULL == SourceDC) goto fail;
-	OldSourceBitmap = SelectObject(SourceDC, SourceIconInfo.hbmMask);
-	if (NULL == OldSourceBitmap) goto fail;
-
-	ShortcutDC = CreateCompatibleDC(NULL);
-	if (NULL == ShortcutDC) goto fail;
-	OldShortcutBitmap = SelectObject(ShortcutDC, ShortcutIconInfo.hbmMask);
-	if (NULL == OldShortcutBitmap) goto fail;
-
-	TargetDC = CreateCompatibleDC(NULL);
-	if (NULL == TargetDC) goto fail;
-	TargetIconInfo.hbmMask = CreateCompatibleBitmap(TargetDC, SourceBitmapInfo.bmWidth,
-	                                                SourceBitmapInfo.bmHeight);
-	if (NULL == TargetIconInfo.hbmMask) goto fail;
-	ScreenDC = GetDC(NULL);
-	if (NULL == ScreenDC) goto fail;
-	TargetIconInfo.hbmColor = CreateCompatibleBitmap(ScreenDC, SourceBitmapInfo.bmWidth,
-	                                                 SourceBitmapInfo.bmHeight);
-	ReleaseDC(NULL, ScreenDC);
-	if (NULL == TargetIconInfo.hbmColor) goto fail;
-	OldTargetBitmap = SelectObject(TargetDC, TargetIconInfo.hbmMask);
-	if (NULL == OldTargetBitmap) goto fail;
-
-	/* Create the target mask by ANDing the source and shortcut masks */
-	if (! BitBlt(TargetDC, 0, 0, SourceBitmapInfo.bmWidth, SourceBitmapInfo.bmHeight,
-	             SourceDC, 0, 0, SRCCOPY) ||
-	    ! BitBlt(TargetDC, 0, SourceBitmapInfo.bmHeight - ShortcutBitmapInfo.bmHeight,
-	             ShortcutBitmapInfo.bmWidth, ShortcutBitmapInfo.bmHeight,
-	             ShortcutDC, 0, 0, SRCAND))
-	{
-	  goto fail;
-	}
-
-	/* Setup the source and target xor bitmap */
-	if (NULL == SelectObject(SourceDC, SourceIconInfo.hbmColor) ||
-	    NULL == SelectObject(TargetDC, TargetIconInfo.hbmColor))
-	{
-	  goto fail;
-	}
-
-	/* Copy the source xor bitmap to the target and clear out part of it by using
-	   the shortcut mask */
-	if (! BitBlt(TargetDC, 0, 0, SourceBitmapInfo.bmWidth, SourceBitmapInfo.bmHeight,
-	             SourceDC, 0, 0, SRCCOPY) ||
-	    ! BitBlt(TargetDC, 0, SourceBitmapInfo.bmHeight - ShortcutBitmapInfo.bmHeight,
-	             ShortcutBitmapInfo.bmWidth, ShortcutBitmapInfo.bmHeight,
-	             ShortcutDC, 0, 0, SRCAND))
-	{
-	  goto fail;
-	}
-
-	if (NULL == SelectObject(ShortcutDC, ShortcutIconInfo.hbmColor)) goto fail;
-
-	/* Now put in the shortcut xor mask */
-	if (! BitBlt(TargetDC, 0, SourceBitmapInfo.bmHeight - ShortcutBitmapInfo.bmHeight,
-	             ShortcutBitmapInfo.bmWidth, ShortcutBitmapInfo.bmHeight,
-	             ShortcutDC, 0, 0, SRCINVERT))
-	{
-	  goto fail;
-	}
-
-	/* Clean up, we're not goto'ing to 'fail' after this so we can be lazy and not set
-	   handles to NULL */
-	SelectObject(TargetDC, OldTargetBitmap);
-	DeleteObject(TargetDC);
-	SelectObject(ShortcutDC, OldShortcutBitmap);
-	DeleteObject(ShortcutDC);
-	SelectObject(SourceDC, OldSourceBitmap);
-	DeleteObject(SourceDC);
-
-	/* Create the icon using the bitmaps prepared earlier */
-	TargetIcon = CreateIconIndirect(&TargetIconInfo);
-
-	/* CreateIconIndirect copies the bitmaps, so we can release our bitmaps now */
-	DeleteObject(TargetIconInfo.hbmColor);
-	DeleteObject(TargetIconInfo.hbmMask);
-
-	return TargetIcon;
-
-fail:
-	/* Clean up scratch resources we created */
-	if (NULL != OldTargetBitmap) SelectObject(TargetDC, OldTargetBitmap);
-	if (NULL != TargetIconInfo.hbmColor) DeleteObject(TargetIconInfo.hbmColor);
-	if (NULL != TargetIconInfo.hbmMask) DeleteObject(TargetIconInfo.hbmMask);
-	if (NULL != TargetDC) DeleteObject(TargetDC);
-	if (NULL != OldShortcutBitmap) SelectObject(ShortcutDC, OldShortcutBitmap);
-	if (NULL != ShortcutDC) DeleteObject(ShortcutDC);
-	if (NULL != OldSourceBitmap) SelectObject(SourceDC, OldSourceBitmap);
-	if (NULL != SourceDC) DeleteObject(SourceDC);
-
-	return NULL;
+    free( source );
+    free( arrow );
+    DestroyIcon( ShortcutIcon );
+    return ret;
 }
 
 /*****************************************************************************
@@ -344,6 +325,45 @@ static BOOL get_imagelist_icon_size(int list, SIZE *size)
     return TRUE;
 }
 
+/* MyOS (0368): apps of the Store have PNG files as the pictures of the kinds of files they open.  Every size is made out of that one. */
+static void png_icons( const WCHAR *file, HICON *icons )
+{
+    static const BYTE sign[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    HANDLE f = CreateFileW( file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, 0 );
+    DWORD size, got = 0;
+    BYTE *data = NULL;
+    HICON whole = 0;
+    ICONINFO info;
+    unsigned int i;
+    BITMAP bm;
+    SIZE cx;
+
+    if (f == INVALID_HANDLE_VALUE) return;
+    size = GetFileSize( f, NULL );
+    if (size > sizeof(sign) && size <= 0x800000 && (data = malloc( size )) && ReadFile( f, data, size, &got, NULL ) && got == size && !memcmp( data, sign, sizeof(sign) ))
+        whole = CreateIconFromResourceEx( data, size, TRUE, 0x00030000, 0, 0, 0 );
+    CloseHandle( f );
+    free( data );
+    if (whole && GetIconInfo( whole, &info ))
+    {
+        if (info.hbmColor && GetObjectW( info.hbmColor, sizeof(bm), &bm ) && bm.bmWidth > 0 && bm.bmHeight > 0)
+        {
+            BITMAPINFO bi = {{ sizeof(bi.bmiHeader), bm.bmWidth, -bm.bmHeight, 1, 32, BI_RGB }};
+            DWORD *bits = malloc( bm.bmWidth * bm.bmHeight * 4 );
+            HDC dc = CreateCompatibleDC( 0 );
+
+            if (bits && dc && GetDIBits( dc, info.hbmColor, 0, bm.bmHeight, bits, &bi, DIB_RGB_COLORS ))
+                for (i = 0; i < ARRAY_SIZE(shell_imagelists); i++)
+                    if (get_imagelist_icon_size( i, &cx )) icons[i] = icon_of_points( bits, bm.bmWidth, bm.bmHeight, cx.cx, cx.cy );
+            DeleteDC( dc );
+            free( bits );
+        }
+        DeleteObject( info.hbmColor );
+        DeleteObject( info.hbmMask );
+    }
+    if (whole) DestroyIcon( whole );
+}
+
 /****************************************************************************
  * SIC_LoadIcon				[internal]
  *
@@ -358,8 +378,10 @@ static INT SIC_LoadIcon (const WCHAR *sourcefile, INT index, DWORD flags)
     SIZE size;
     INT ret = -1;
 
+    if (!wcsicmp( PathFindExtensionW( sourcefile ), L".png" )) png_icons( sourcefile, hicons );
     for (i = 0; i < ARRAY_SIZE(hicons); i++)
     {
+        if (hicons[i]) continue;
         if (!get_imagelist_icon_size( i, &size ) ||
             !PrivateExtractIconsW( sourcefile, index, size.cx, size.cy, &hicons[i], 0, 1, 0 ))
             WARN("Failed to load icon %d from %s.\n", index, debugstr_w(sourcefile));
@@ -665,6 +687,10 @@ BOOL PidlToSicIndex (
 	  }
 	  IExtractIconW_Release(ei);
 	}
+
+	/* MyOS (0368): nothing in the file, or a file that is gone: the picture of its kind */
+	if (INVALID_INDEX == *pIndex && _ILSimpleGetTextW( pidl, szIconFile, MAX_PATH ) && HCR_GetUsualIconW( szIconFile, szIconFile, MAX_PATH, &iSourceIndex ))
+	    *pIndex = SIC_GetIconIndex( szIconFile, iSourceIndex, uFlags );
 
 	if (INVALID_INDEX == *pIndex)	/* default icon when failed */
 	{

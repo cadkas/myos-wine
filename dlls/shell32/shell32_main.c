@@ -147,6 +147,26 @@ BOOL SHELL_IsShortcut(LPCITEMIDLIST pidlLast)
      SHGFI_ICONLOCATION | SHGFI_EXETYPE | SHGFI_SYSICONINDEX | \
      SHGFI_LINKOVERLAY | SHGFI_SELECTED | SHGFI_ATTR_SPECIFIED)
 
+/* MyOS (0368): the root of a drive has the picture of that drive, by its name alone, too, whatever attributes are given; one of a share that of a drive in the network
+ * (measured: build/apptest/apps/shicons.c) */
+static BOOL root_icon( const WCHAR *path, UINT flags, int *index )
+{
+    WCHAR root[] = L"A:\\";
+    SHFILEINFOW info;
+
+    if (path[0] == '\\' && path[1] == '\\')
+    {
+        if (!PathIsUNCServerShareW( path )) return FALSE;
+        *index = SIC_GetIconIndex( swShell32Name, -IDI_SHELL_NETDRIVE, 0 );
+        return TRUE;
+    }
+    if ((path[0] | 32) < 'a' || (path[0] | 32) > 'z' || path[1] != ':' || (path[2] && (path[2] != '\\' || path[3]))) return FALSE;
+    root[0] = path[0];
+    if (GetDriveTypeW( root ) > DRIVE_NO_ROOT_DIR && SHGetFileInfoW( root, 0, &info, sizeof(info), SHGFI_SYSICONINDEX | (flags & SHGFI_SMALLICON) )) *index = info.iIcon;
+    else *index = SIC_GetIconIndex( swShell32Name, -IDI_SHELL_DRIVE, 0 );
+    return TRUE;
+}
+
 /*************************************************************************
  * SHGetFileInfoW            [SHELL32.@]
  *
@@ -280,32 +300,7 @@ DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path,DWORD dwFileAttributes,
         }
         else
         {
-            if (dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                lstrcatW (psfi->szTypeName, L"Folder");
-            else 
-            {
-                WCHAR sTemp[64];
-
-                lstrcpyW(sTemp,PathFindExtensionW(szFullPath));
-                if (sTemp[0] == 0 || (sTemp[0] == '.' && sTemp[1] == 0))
-                {
-                    /* "name" or "name." => "File" */
-                    lstrcpynW (psfi->szTypeName, L"File", 64);
-                }
-                else if (!( HCR_MapTypeToValueW(sTemp, sTemp, 64, TRUE) &&
-                    HCR_MapTypeToValueW(sTemp, psfi->szTypeName, 80, FALSE )))
-                {
-                    if (sTemp[0])
-                    {
-                        lstrcpynW (psfi->szTypeName, sTemp, 64);
-                        lstrcatW (psfi->szTypeName, L" file");
-                    }
-                    else
-                    {
-                        lstrcpynW (psfi->szTypeName, L"File", 64);
-                    }
-                }
-            }
+            HCR_GetTypeNameW(szFullPath, !!(dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY), psfi->szTypeName, ARRAY_SIZE(psfi->szTypeName));
         }
     }
 
@@ -316,7 +311,7 @@ DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path,DWORD dwFileAttributes,
     if (flags & SHGFI_LINKOVERLAY)
         uGilFlags |= GIL_FORSHORTCUT;
     else if ((flags&SHGFI_ADDOVERLAYS) ||
-             (flags&(SHGFI_ICON|SHGFI_SMALLICON))==SHGFI_ICON)
+             (flags & SHGFI_ICON))                     /* MyOS (0368): small ones, too (build/apptest/apps/lnkpic.c) */
     {
         if (SHELL_IsShortcut(pidlLast))
             uGilFlags |= GIL_FORSHORTCUT;
@@ -359,6 +354,8 @@ DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path,DWORD dwFileAttributes,
                         lstrcpyW(psfi->szDisplayName, szFullPath);
                     }
                 }
+                else if (HCR_GetUsualIconW(szFullPath, sTemp, MAX_PATH, &psfi->iIcon))          /* MyOS (0368) */
+                    lstrcpyW(psfi->szDisplayName, sTemp);
                 else
                     ret = FALSE;
             }
@@ -393,7 +390,9 @@ DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path,DWORD dwFileAttributes,
 
         if (flags & SHGFI_USEFILEATTRIBUTES && !(flags & SHGFI_PIDL))
         {
-            if (dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            if (root_icon(szFullPath, flags, &psfi->iIcon))
+                TRACE("the root of a drive\n");
+            else if (dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
                 psfi->iIcon = SIC_GetIconIndex(swShell32Name, -IDI_SHELL_FOLDER, 0);
             else
             {
@@ -413,9 +412,14 @@ DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path,DWORD dwFileAttributes,
                         lstrcpyW(sTemp, szFullPath);
 
                     psfi->iIcon = SIC_GetIconIndex(sTemp, icon_idx, 0);
-                    if (psfi->iIcon == -1)
-                        psfi->iIcon = 0;
                 }
+                else
+                    psfi->iIcon = -1;
+                /* MyOS (0368): nobody has registered one, or it is not there any more: the picture of its kind */
+                if (psfi->iIcon == -1 && HCR_GetUsualIconW(szFullPath, sTemp, MAX_PATH, &icon_idx))
+                    psfi->iIcon = SIC_GetIconIndex(sTemp, icon_idx, 0);
+                if (psfi->iIcon == -1)
+                    psfi->iIcon = 0;
             }
         }
         else
@@ -465,6 +469,9 @@ DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path,DWORD dwFileAttributes,
                 }
             }
         }
+        /* MyOS (0368): the place in the list is that of the picture without the arrow */
+        if (ret && (uGilFlags & GIL_FORSHORTCUT) && !(flags & SHGFI_USEFILEATTRIBUTES))
+            PidlToSicIndex(psfParent, pidlLast, !(flags & SHGFI_SMALLICON), uGilFlags & ~GIL_FORSHORTCUT, &psfi->iIcon);
         IImageList_Release( icon_list );
     }
 

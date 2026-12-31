@@ -322,12 +322,38 @@ static HRESULT WINAPI IExtractIconW_fnGetIconLocation(IExtractIconW * iface, UIN
 
 		  if (SUCCEEDED(hr) && *szIconFile)
 		    found = TRUE;
+		  else						/* MyOS (0368): one without a picture of its own has that of what it leads to */
+		  {
+		    LPITEMIDLIST target = NULL;
+		    IExtractIconW *icon;
+		    WCHAR path[MAX_PATH];
+
+		    if (IShellLinkW_GetIDList(psl, &target) != S_OK || !target)
+		      target = IShellLinkW_GetPath(psl, path, MAX_PATH, NULL, 0) == S_OK && path[0] ? ILCreateFromPathW(path) : NULL;
+		    if (target && !SHELL_IsShortcut(ILFindLastID(target)) && (icon = IExtractIconW_Constructor(target)))	/* (a shortcut to a shortcut might lead to itself) */
+		    {
+		      found = SUCCEEDED(IExtractIconW_GetIconLocation(icon, uFlags, szIconFile, cchMax, piIndex, pwFlags)) && *szIconFile;
+		      IExtractIconW_Release(icon);
+		    }
+		    ILFree(target);
+		  }
 
 		  IShellLinkW_Release(psl);
 		}
 
 		IShellFolder_Release(dsf);
 	      }
+	    }
+	  }
+
+	  if (!found)					/* MyOS (0368): one of the usual kinds */
+	  {
+	    WCHAR name[MAX_PATH];
+
+	    if (_ILSimpleGetTextW(pSimplePidl, name, MAX_PATH) && HCR_GetUsualIconW(name, szIconFile, cchMax, &icon_idx))
+	    {
+	      *piIndex = icon_idx;
+	      found = TRUE;
 	    }
 	  }
 
