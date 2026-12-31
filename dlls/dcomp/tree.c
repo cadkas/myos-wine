@@ -275,6 +275,8 @@ struct visual
     int interpolation, border, opacity_mode;
     BOOL hidden, filled;
     D2D1_COLOR_F fill;          /* a colour that fills all of it (compositor.c) */
+    BOOL pictured;              /* MyOS (0285): the content is shown as by a brush, in the box of the visual */
+    struct tree_brush brush;
     HWND input;                 /* who gets the mouse over this part (a composition input sink of win32u) */
 };
 
@@ -332,6 +334,7 @@ struct leaf
     D2D1_RECT_F clip;
     float opacity;
     UINT interpolation;
+    BOOL tinted;                /* the surface is a mask for the colour */
 };
 
 struct target
@@ -2365,6 +2368,28 @@ static void picture_add(struct picture *p, const struct leaf *leaf)
  * window.  A tree that is shown through its handle lies in the visual that shows it. */
 static D2D1_SIZE_F room_of(const struct visual *v, const struct visual *host);
 
+/* The picture of a brush: its place in the box of the visual. */
+static D2D1_MATRIX_3X2_F brush_matrix(const struct tree_brush *b, const D2D1_SIZE_F *box, float width, float height)
+{
+    D2D1_MATRIX_3X2_F m = identity;
+    float x = 1.0f, y = 1.0f;
+
+    if (b->stretch && width > 0.0f && height > 0.0f)
+    {
+        x = box->width / width;
+        y = box->height / height;
+        if (b->stretch == 2)
+            x = y = min(x, y);
+        else if (b->stretch == 3)
+            x = y = max(x, y);
+    }
+    m._11 = x;
+    m._22 = y;
+    m._31 = (box->width - width * x) * b->align[0];
+    m._32 = (box->height - height * y) * b->align[1];
+    return multiply(&m, &b->matrix);
+}
+
 static D2D1_SIZE_F size_of(const struct visual *v, const struct visual *host)
 {
     D2D1_SIZE_F size = {v->size[0], v->size[1]}, room;
@@ -2515,6 +2540,21 @@ static void walk(struct picture *p, const struct visual *v, const struct visual 
         leaf.rect.bottom = s->kept.bottom;
         leaf.matrix = s->sink ? multiply(&s->matrix, &m) : m;
         leaf.opacity = opacity;
+        if (v->pictured)
+        {
+            D2D1_SIZE_F box = size_of(v, host);
+            D2D1_RECT_F all = {0.0f, 0.0f, box.width, box.height};
+
+            leaf.matrix = brush_matrix(&v->brush, &box, s->width, s->height);
+            leaf.matrix = multiply(&leaf.matrix, &m);
+            leaf.opacity *= v->brush.strength;
+            leaf.color = v->brush.tint;
+            leaf.tinted = v->brush.tinted;
+            r = transform_rect(&all, &m);
+            clip = intersect(&clip, &r);        /* (a brush has no children: nothing else is cut) */
+            leaf.interpolation = v->brush.interpolation ? DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR
+                    : DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+        }
         r = transform_rect(&leaf.rect, &leaf.matrix);
         leaf.clip = intersect(&clip, &r);
         picture_add(p, &leaf);
@@ -2782,7 +2822,18 @@ static void draw_leaf(struct renderer *r, const struct leaf *leaf)
             : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     if (leaf->surface)
     {
-        if (SUCCEEDED(hr = surface_bitmap(leaf->surface, r, &bitmap)) && bitmap)
+        if (SUCCEEDED(hr = surface_bitmap(leaf->surface, r, &bitmap)) && bitmap && leaf->tinted)
+        {
+            /* the picture says where, the colour what */
+            if (SUCCEEDED(ID2D1DeviceContext_CreateSolidColorBrush(context, &leaf->color, NULL, &brush)))
+            {
+                ID2D1SolidColorBrush_SetOpacity(brush, leaf->opacity);
+                ID2D1DeviceContext_SetAntialiasMode(context, D2D1_ANTIALIAS_MODE_ALIASED);
+                ID2D1DeviceContext_FillOpacityMask(context, (ID2D1Bitmap *)bitmap, (ID2D1Brush *)brush, &leaf->rect, NULL);
+                ID2D1SolidColorBrush_Release(brush);
+            }
+        }
+        else if (SUCCEEDED(hr) && bitmap)
             ID2D1DeviceContext_DrawBitmap(context, (ID2D1Bitmap *)bitmap, &leaf->rect, leaf->opacity,
                     whole_pixels || leaf->interpolation == DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
                     ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_INTERPOLATION_MODE_LINEAR, NULL, NULL);
@@ -2804,7 +2855,7 @@ static BOOL same_place(const struct leaf *a, const struct leaf *b)
     return a->window == b->window && a->surface == b->surface && !memcmp(&a->color, &b->color, sizeof(a->color))
             && !memcmp(&a->rect, &b->rect, sizeof(a->rect)) && !memcmp(&a->matrix, &b->matrix, sizeof(a->matrix))
             && !memcmp(&a->clip, &b->clip, sizeof(a->clip)) && a->opacity == b->opacity
-            && a->interpolation == b->interpolation;
+            && a->interpolation == b->interpolation && !a->tinted == !b->tinted;
 }
 
 /* Windows that lie side by side in the same window may have trees, all of them: the content and, over it, the buttons of a
@@ -4477,4 +4528,24 @@ void tree_visual_remove(IUnknown *parent, IUnknown *child)
 HRESULT tree_open_shared_target(IUnknown *device, HANDLE handle, IUnknown **target)
 {
     return device_OpenSharedObject(device, handle, &IID_IDCompositionTarget, (void **)target);
+}
+
+HRESULT tree_visual_picture(IUnknown *visual, IUnknown *content, const struct tree_brush *brush)
+{
+    struct visual *v = object_of(visual);
+    HRESULT hr;
+
+    if (!content && !v->pictured)
+        return S_OK;
+    hr = visual_SetContent(visual, content);
+    EnterCriticalSection(&dc_cs);
+    if ((v->pictured = content && SUCCEEDED(hr)))
+        v->brush = *brush;
+    LeaveCriticalSection(&dc_cs);
+    return hr;
+}
+
+HRESULT tree_surface_from_handle(IUnknown *device, HANDLE handle, IUnknown **surface)
+{
+    return device_CreateSurfaceFromHandle(device, handle, surface);
 }

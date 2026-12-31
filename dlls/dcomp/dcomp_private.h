@@ -23,6 +23,19 @@ HRESULT tree_visual_create(IUnknown **visual);
 void tree_visual_place(IUnknown *visual, float x, float y, float width, float height, float relative_x, float relative_y,
         float relative_width, float relative_height, float opacity, BOOL hidden);
 void tree_visual_fill(IUnknown *visual, const D2D_COLOR_F *color);
+/* MyOS (0285): a picture in the box of the visual, as a CompositionSurfaceBrush shows it (NULL: none) */
+struct tree_brush
+{
+    int stretch;                        /* CompositionStretch: none, fill, uniform, uniform to fill */
+    float align[2];                     /* what is left over: this part of it before the picture */
+    D2D_MATRIX_3X2_F matrix;            /* after it */
+    int interpolation;
+    BOOL tinted;                        /* only the picture's alpha counts, it is this colour's */
+    D2D_COLOR_F tint;
+    float strength;
+};
+HRESULT tree_visual_picture(IUnknown *visual, IUnknown *content, const struct tree_brush *brush);
 HRESULT tree_visual_add(IUnknown *parent, IUnknown *child, IUnknown *sibling, BOOL above);
 void tree_visual_remove(IUnknown *parent, IUnknown *child);
 HRESULT tree_open_shared_target(IUnknown *device, HANDLE handle, IUnknown **target);
+HRESULT tree_surface_from_handle(IUnknown *device, HANDLE handle, IUnknown **surface);

@@ -21,9 +21,12 @@
  * WinUI 3 need them: a compositor, visuals with places and sizes, brushes with one colour, targets (a window, or a tree somebody
  * shows through its handle), and cross-fades that are over at once.
  *
- * Not here: effects (a program is told that they are not fast, and takes a plain colour), pictures as brushes, clips, properties
- * that depend on each other. */
+ * Pictures as brushes since 0285: surfaces a program draws into with Direct2D or Direct3D.
+ *
+ * Not here: effects (a program is told that they are not fast, and takes a plain colour), clips, properties that depend on each
+ * other. */
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +89,21 @@ static const GUID iid_capabilities_statics = {0xf7b7a86e, 0x6416, 0x49e5, {0x8d,
 static const GUID iid_source_factory    = {0xb3d9f276, 0xaba3, 0x4724, {0xac, 0xf3, 0xd0, 0x39, 0x74, 0x64, 0xdb, 0x1c}};
 static const GUID iid_source            = {0x858ab13a, 0x3292, 0x4e4e, {0xb3, 0xbb, 0x2b, 0x6c, 0x65, 0x44, 0xa6, 0xee}};
 static const GUID iid_graphics_source   = {0x2d8f9ddc, 0x4339, 0x4eb9, {0x92, 0x16, 0xf9, 0xde, 0xb7, 0x56, 0x58, 0xa2}};
+static const GUID iid_compositor_interop   = {0x25297d5c, 0x3ad4, 0x4c9c, {0xb5, 0xcf, 0xe3, 0x6a, 0x38, 0x51, 0x23, 0x30}};
+static const GUID iid_graphics_device      = {0xfb22c6e1, 0x80a2, 0x4667, {0x99, 0x36, 0xdb, 0xea, 0xf6, 0xee, 0xfe, 0x95}};
+static const GUID iid_graphics_device2     = {0x0fb8bdf6, 0xc0f0, 0x4bcc, {0x9f, 0xb8, 0x08, 0x49, 0x82, 0x49, 0x0d, 0x7d}};
+static const GUID iid_graphics_device3     = {0x37f67514, 0xd3ef, 0x49d1, {0xb6, 0x9d, 0x0d, 0x8e, 0xab, 0xeb, 0x36, 0x26}};
+static const GUID iid_graphics_interop     = {0xa116ff71, 0xf8bf, 0x4c8a, {0x9c, 0x98, 0x70, 0x77, 0x9a, 0x32, 0xa9, 0xc8}};
+static const GUID iid_drawing_surface      = {0xa166c300, 0xfad0, 0x4d11, {0x9e, 0x67, 0xe4, 0x33, 0x16, 0x2f, 0xf4, 0x9e}};
+static const GUID iid_drawing_surface2     = {0xfad0e88b, 0xe354, 0x44e8, {0x8e, 0x3d, 0xc4, 0x88, 0x0d, 0x5a, 0x21, 0x3f}};
+static const GUID iid_drawing_interop      = {0xfd04e6e3, 0xfe0c, 0x4c3c, {0xab, 0x19, 0xa0, 0x76, 0x01, 0xa5, 0x76, 0xee}};
+static const GUID iid_surface              = {0x1527540d, 0x42c7, 0x47a6, {0xa4, 0x08, 0x66, 0x8f, 0x79, 0xa9, 0x0d, 0xfb}};
+static const GUID iid_surface_brush        = {0xad016d79, 0x1e4c, 0x4c0d, {0x9c, 0x29, 0x83, 0x33, 0x8c, 0x87, 0xc1, 0x62}};
+static const GUID iid_surface_brush2       = {0xd27174d5, 0x64f5, 0x4692, {0x9d, 0xc7, 0x71, 0xb6, 0x1d, 0x7e, 0x58, 0x80}};
+static const GUID iid_surface_brush3       = {0x550bb289, 0x1fe0, 0x42e5, {0x81, 0x95, 0x1e, 0xef, 0xa8, 0x7f, 0xf0, 0x8e}};
+static const GUID iid_controller           = {0x2d75f35a, 0x70a7, 0x4395, {0xba, 0x2d, 0xce, 0xf0, 0xb1, 0x83, 0x99, 0xf9}};
+static const GUID iid_compositor2          = {0x735081dc, 0x5e24, 0x45da, {0xa3, 0x8f, 0xe3, 0x2c, 0xc3, 0x49, 0xa9, 0xa0}};
+static const GUID iid_mask_brush           = {0x522cf09e, 0xbe6b, 0x4f41, {0xbe, 0x49, 0xf9, 0x22, 0x6d, 0x47, 0x1b, 0x4a}};
 
 struct color { BYTE a, r, g, b; };
 struct vector2 { float x, y; };
@@ -94,7 +112,8 @@ struct vector4 { float x, y, z, w; };
 struct matrix4 { float m[16]; };
 
 enum kind { COMPOSITOR, COLOR_BRUSH, EFFECT_BRUSH, EFFECT_FACTORY, CONTAINER, SPRITE, COLLECTION, SCALAR_ANIMATION, COLOR_ANIMATION,
-            EASING_CUBIC, EASING_LINEAR, BATCH, WINDOW_TARGET, SHARED_TARGET, CAPABILITIES, SOURCE };
+            EASING_CUBIC, EASING_LINEAR, BATCH, WINDOW_TARGET, SHARED_TARGET, CAPABILITIES, SOURCE,
+            SURFACE_BRUSH, GRAPHICS_DEVICE, DRAWING_SURFACE, SURFACE, CONTROLLER, MASK_BRUSH };
 
 struct thing;
 
@@ -166,6 +185,20 @@ struct thing
     BOOL topmost;
     /* SOURCE */
     HSTRING name;
+    /* SURFACE_BRUSH; its center and offset are in "control", its scale in "size" */
+    struct thing *surface;
+    struct vector2 align;
+    D2D1_MATRIX_3X2_F turn;
+    int stretch, interpolation;
+    boolean snap;
+    /* GRAPHICS_DEVICE */
+    IUnknown *rendering;
+    IDCompositionSurfaceFactory *factory;
+    /* DRAWING_SURFACE (its device is the "container"), SURFACE: what is shown */
+    IUnknown *content;
+    SIZE pixels;
+    int format, alpha;
+    BOOL drawn;
 };
 
 static CRITICAL_SECTION compositor_cs;
@@ -356,6 +389,8 @@ static HRESULT WINAPI object_get_Dispatcher(void *iface, void **value)
 
 static void visual_show(struct thing *v);
 static void brush_changed(struct thing *brush);
+static void picture_describe(const struct thing *t, struct tree_brush *b);
+static const struct thing *brush_picture(const struct thing *brush);
 
 /* An animation is over at once: the property gets the value it ends with. */
 static HRESULT WINAPI object_StartAnimation(void *iface, HSTRING name, void *animation)
@@ -533,8 +568,13 @@ static const struct thing *brush_color(const struct thing *brush)
 {
     UINT depth = 0;
 
-    while (brush && brush->kind == EFFECT_BRUSH && depth++ < 8)
-        brush = brush->source_count ? brush->sources[brush->source_count - 1] : NULL;
+    while (brush && (brush->kind == EFFECT_BRUSH || brush->kind == MASK_BRUSH) && depth++ < 8)
+    {
+        if (brush->kind == MASK_BRUSH)          /* (0285) a colour as a mask does not count */
+            brush = brush->sources[0] && brush->sources[0]->kind == SURFACE_BRUSH ? NULL : brush->sources[1];
+        else
+            brush = brush->source_count ? brush->sources[brush->source_count - 1] : NULL;
+    }
     return brush && brush->kind == COLOR_BRUSH ? brush : NULL;
 }
 
@@ -558,6 +598,40 @@ static void visual_show(struct thing *v)
         fill.a = brush->color.a / 255.0f;
     }
     tree_visual_fill(v->visual, brush ? &fill : NULL);
+    {
+        IUnknown *content = NULL;
+        struct tree_brush b;
+
+        const struct thing *p, *c;
+
+        EnterCriticalSection(&compositor_cs);
+        if ((p = brush_picture(v->brush)) && p->surface && (content = p->surface->content))
+        {
+            IUnknown_AddRef(content);
+            memset(&b, 0, sizeof(b));
+            picture_describe(p, &b);
+            b.strength = 1.0f;
+            if (v->brush->kind == MASK_BRUSH)
+            {
+                c = brush_color(v->brush->sources[1]);
+                if (p != v->brush->sources[0])
+                    b.strength = 1.0f;
+                else if ((b.tinted = !!c))
+                {
+                    b.tint.r = c->color.r / 255.0f;
+                    b.tint.g = c->color.g / 255.0f;
+                    b.tint.b = c->color.b / 255.0f;
+                    b.tint.a = c->color.a / 255.0f;
+                }
+                else
+                    FIXME("A picture through a picture is shown as the mask alone.\n");
+            }
+        }
+        LeaveCriticalSection(&compositor_cs);
+        tree_visual_picture(v->visual, content, &b);
+        if (content)
+            IUnknown_Release(content);
+    }
     commit(v);
 }
 
@@ -572,7 +646,7 @@ static void brush_changed(struct thing *brush)
     {
         const struct thing *b = v->brush;
 
-        if (!b || (b != brush && b->kind != EFFECT_BRUSH) || count == ARRAY_SIZE(shown))
+        if (!b || (b != brush && b->kind != EFFECT_BRUSH && b->kind != MASK_BRUSH) || count == ARRAY_SIZE(shown))
             continue;
         thing_use(v);
         shown[count++] = v;
@@ -737,6 +811,9 @@ static HRESULT WINAPI sprite_get_Brush(void *iface, void **value)
 static HRESULT WINAPI sprite_put_Brush(void *iface, void *value)
 {
     struct thing *t = thing_of(iface), *brush = known(value, COLOR_BRUSH, EFFECT_BRUSH), *old;
+
+    if (!brush)
+        brush = known(value, SURFACE_BRUSH, MASK_BRUSH);
 
     TRACE("%p, brush %p.\n", t, value);
     if (value && !brush)
@@ -1262,6 +1339,537 @@ static HRESULT WINAPI closable_Close(void *iface)
 
 static const void *closable_vtbl[] = { INSPECTABLE, closable_Close };
 
+/* ---- MyOS (0285): pictures: a graphics device, surfaces to draw into, brushes that show them (measured on Windows 11: build/apptest/apps/compopic.cpp) ---- */
+
+/* the brush with the picture: this one, or what a mask brush has as its mask (else its source) */
+static const struct thing *brush_picture(const struct thing *brush)
+{
+    if (brush && brush->kind == MASK_BRUSH)
+        brush = brush->sources[0] && brush->sources[0]->kind == SURFACE_BRUSH ? brush->sources[0] : brush->sources[1];
+    return brush && brush->kind == SURFACE_BRUSH ? brush : NULL;
+}
+
+/* all sprites whose brush shows this surface */
+static void surface_changed(struct thing *surface)
+{
+    struct thing *c = surface->compositor, *v, *shown[64];
+    UINT count = 0, i;
+
+    EnterCriticalSection(&compositor_cs);
+    LIST_FOR_EACH_ENTRY(v, &c->sprites, struct thing, sprite_entry)
+    {
+        const struct thing *b = brush_picture(v->brush);
+
+        if (!b || b->surface != surface || count == ARRAY_SIZE(shown))
+            continue;
+        thing_use(v);
+        shown[count++] = v;
+    }
+    LeaveCriticalSection(&compositor_cs);
+    for (i = 0; i < count; ++i)
+    {
+        visual_show(shown[i]);
+        thing_unuse(shown[i]);
+    }
+}
+
+static HRESULT surface_make_content(struct thing *t)
+{
+    IDCompositionSurface *content = NULL;
+    struct thing *device = t->container;
+    IUnknown *old;
+    HRESULT hr;
+
+    if (t->pixels.cx > 0 && t->pixels.cy > 0 && FAILED(hr = IDCompositionSurfaceFactory_CreateSurface(device->factory, t->pixels.cx,
+            t->pixels.cy, t->format, t->alpha, &content)))
+        return hr;
+    EnterCriticalSection(&compositor_cs);
+    old = t->content;
+    t->content = (IUnknown *)content;
+    t->drawn = FALSE;
+    LeaveCriticalSection(&compositor_cs);
+    if (old)
+        IUnknown_Release(old);
+    return S_OK;
+}
+
+static HRESULT WINAPI graphics_CreateDrawingSurface2(void *iface, SIZE size, int format, int alpha, void **result)
+{
+    struct thing *device = thing_of(iface), *t;
+    HRESULT hr;
+
+    TRACE("%p, %ld x %ld, format %d, alpha %d.\n", device, size.cx, size.cy, format, alpha);
+    *result = NULL;
+    if (size.cx < 0 || size.cy < 0 || alpha == DXGI_ALPHA_MODE_STRAIGHT)
+        return E_INVALIDARG;
+    if (!(t = thing_create(DRAWING_SURFACE, device->compositor)))
+        return E_OUTOFMEMORY;
+    thing_use(t->container = device);
+    t->pixels = size;
+    t->format = format;
+    t->alpha = alpha;
+    if (FAILED(hr = surface_make_content(t)))
+    {
+        thing_unuse(t);
+        return hr;
+    }
+    return thing_give(t, result);
+}
+
+static HRESULT WINAPI graphics_CreateDrawingSurface(void *iface, struct vector2 size, int format, int alpha, void **result)
+{
+    SIZE pixels = {floorf(size.x + 0.5f), floorf(size.y + 0.5f)};
+
+    return graphics_CreateDrawingSurface2(iface, pixels, format, alpha, result);
+}
+
+static HRESULT WINAPI graphics_add_RenderingDeviceReplaced(void *iface, void *handler, EventRegistrationToken *token)
+{
+    token->value = 1;                       /* it is replaced by the program alone, and that knows */
+    return S_OK;
+}
+
+static HRESULT WINAPI graphics_remove_RenderingDeviceReplaced(void *iface, EventRegistrationToken token)
+{
+    return S_OK;
+}
+
+static const void *graphics_vtbl[] =
+{
+    INSPECTABLE, graphics_CreateDrawingSurface, graphics_add_RenderingDeviceReplaced, graphics_remove_RenderingDeviceReplaced,
+};
+
+/* a virtual one takes the memory for all of it here */
+static const void *graphics2_vtbl[] = { INSPECTABLE, graphics_CreateDrawingSurface2, graphics_CreateDrawingSurface2 };
+
+static HRESULT WINAPI graphics_CreateMipmapSurface(void *iface, SIZE size, int format, int alpha, void **result)
+{
+    FIXME("%ld x %ld: no surfaces of several sizes.\n", size.cx, size.cy);
+    *result = NULL;
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI graphics_Trim(void *iface)
+{
+    return S_OK;
+}
+
+static const void *graphics3_vtbl[] = { INSPECTABLE, graphics_CreateMipmapSurface, graphics_Trim };
+
+static HRESULT WINAPI graphics_GetRenderingDevice(void *iface, IUnknown **value)
+{
+    struct thing *t = thing_of(iface);
+
+    EnterCriticalSection(&compositor_cs);
+    IUnknown_AddRef(*value = t->rendering);
+    LeaveCriticalSection(&compositor_cs);
+    return S_OK;
+}
+
+static HRESULT graphics_set_device(struct thing *t, IUnknown *device)
+{
+    static const GUID *const kinds_of_device[] = {&IID_ID2D1Device, &IID_IDXGIDevice};
+    IDCompositionSurfaceFactory *factory = NULL, *old_factory;
+    IUnknown *known = NULL, *old;
+    HRESULT hr;
+    UINT i;
+
+    for (i = 0; device && !known && i < ARRAY_SIZE(kinds_of_device); ++i)
+        IUnknown_QueryInterface(device, kinds_of_device[i], (void **)&known);
+    if (!known)
+        return E_INVALIDARG;
+    hr = IDCompositionDevice2_CreateSurfaceFactory(t->compositor->device, known, &factory);
+    IUnknown_Release(known);
+    if (FAILED(hr))
+        return hr;
+    EnterCriticalSection(&compositor_cs);
+    old = t->rendering;
+    old_factory = t->factory;
+    IUnknown_AddRef(t->rendering = device);
+    t->factory = factory;
+    LeaveCriticalSection(&compositor_cs);
+    if (old)
+        IUnknown_Release(old);
+    if (old_factory)
+        IDCompositionSurfaceFactory_Release(old_factory);
+    return S_OK;
+}
+
+static HRESULT WINAPI graphics_SetRenderingDevice(void *iface, IUnknown *device)
+{
+    TRACE("%p, device %p.\n", thing_of(iface), device);
+    return graphics_set_device(thing_of(iface), device);
+}
+
+static const void *graphics_interop_vtbl[] = { UNKNOWN, graphics_GetRenderingDevice, graphics_SetRenderingDevice };
+
+static HRESULT WINAPI drawing_get_AlphaMode(void *iface, int *value)
+{
+    *value = thing_of(iface)->alpha;
+    return S_OK;
+}
+
+static HRESULT WINAPI drawing_get_PixelFormat(void *iface, int *value)
+{
+    *value = thing_of(iface)->format;
+    return S_OK;
+}
+
+static HRESULT WINAPI drawing_get_Size(void *iface, struct vector2 *value)
+{
+    struct thing *t = thing_of(iface);
+
+    value->x = t->pixels.cx;
+    value->y = t->pixels.cy;
+    return S_OK;
+}
+
+static const void *drawing_vtbl[] = { INSPECTABLE, drawing_get_AlphaMode, drawing_get_PixelFormat, drawing_get_Size };
+
+static HRESULT WINAPI drawing_get_SizeInt32(void *iface, SIZE *value)
+{
+    *value = thing_of(iface)->pixels;
+    return S_OK;
+}
+
+static HRESULT WINAPI drawing_Resize(void *iface, SIZE size)
+{
+    struct thing *t = thing_of(iface);
+    SIZE before = t->pixels;
+    HRESULT hr;
+
+    TRACE("%p, %ld x %ld.\n", t, size.cx, size.cy);
+    if (size.cx < 0 || size.cy < 0)
+        return E_INVALIDARG;
+    if (size.cx == before.cx && size.cy == before.cy)
+        return S_OK;
+    t->pixels = size;
+    if (FAILED(hr = surface_make_content(t)))
+        t->pixels = before;
+    else
+        surface_changed(t);
+    return hr;
+}
+
+static HRESULT WINAPI drawing_Scroll(void *iface, POINT offset)
+{
+    FIXME("%p, %ld %ld.\n", thing_of(iface), offset.x, offset.y);
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI drawing_ScrollRect(void *iface, POINT offset, RECT rect)
+{
+    FIXME("%p, %ld %ld.\n", thing_of(iface), offset.x, offset.y);
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI drawing_ScrollRectWithClip(void *iface, POINT offset, RECT clip, RECT rect)
+{
+    FIXME("%p, %ld %ld.\n", thing_of(iface), offset.x, offset.y);
+    return E_NOTIMPL;
+}
+
+static const void *drawing2_vtbl[] =
+{
+    INSPECTABLE, drawing_get_SizeInt32, drawing_Resize, drawing_Scroll, drawing_ScrollRect, drawing_ScrollRect, drawing_ScrollRectWithClip,
+};
+
+static const void *surface_vtbl[] = { INSPECTABLE };
+
+/* COR_E_INVALIDOPERATION: what this layer says instead of DirectComposition's own errors about the order */
+#define WRONG_ORDER ((HRESULT)0x80131509)
+static HRESULT drawing_result(HRESULT hr)
+{
+    return hr == DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED || hr == DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED ? WRONG_ORDER : hr;
+}
+
+static HRESULT WINAPI drawing_BeginDraw(void *iface, const RECT *rect, REFIID iid, void **out, POINT *offset)
+{
+    struct thing *t = thing_of(iface);
+
+    TRACE("%p, %s, %s.\n", t, wine_dbgstr_rect(rect), debugstr_guid(iid));
+    *out = NULL;
+    if (!t->content)
+        return E_INVALIDARG;
+    if (!t->drawn && rect && (rect->left > 0 || rect->top > 0 || rect->right < t->pixels.cx || rect->bottom < t->pixels.cy))
+        return E_INVALIDARG;                /* nothing is in it yet: all of it has to be drawn first */
+    t->drawn = TRUE;
+    return drawing_result(IDCompositionSurface_BeginDraw((IDCompositionSurface *)t->content, rect, iid, out, offset));
+}
+
+static HRESULT WINAPI drawing_EndDraw(void *iface)
+{
+    struct thing *t = thing_of(iface);
+    HRESULT hr;
+
+    if (!t->content)
+        return WRONG_ORDER;
+    if (SUCCEEDED(hr = drawing_result(IDCompositionSurface_EndDraw((IDCompositionSurface *)t->content))))
+        commit(t);
+    return hr;
+}
+
+static HRESULT WINAPI drawing_ResumeDraw(void *iface)
+{
+    struct thing *t = thing_of(iface);
+
+    return t->content ? drawing_result(IDCompositionSurface_ResumeDraw((IDCompositionSurface *)t->content)) : WRONG_ORDER;
+}
+
+static HRESULT WINAPI drawing_SuspendDraw(void *iface)
+{
+    struct thing *t = thing_of(iface);
+
+    return t->content ? drawing_result(IDCompositionSurface_SuspendDraw((IDCompositionSurface *)t->content)) : WRONG_ORDER;
+}
+
+static HRESULT WINAPI drawing_ScrollPart(void *iface, const RECT *scroll, const RECT *clip, int x, int y)
+{
+    struct thing *t = thing_of(iface);
+
+    return t->content ? drawing_result(IDCompositionSurface_Scroll((IDCompositionSurface *)t->content, scroll, clip, x, y)) : E_INVALIDARG;
+}
+
+static const void *drawing_interop_vtbl[] =
+{
+    UNKNOWN, drawing_BeginDraw, drawing_EndDraw, drawing_Resize, drawing_ScrollPart, drawing_ResumeDraw, drawing_SuspendDraw,
+};
+
+/* the brush */
+
+#define PICTURE_VALUE(name, type, field) \
+static HRESULT WINAPI picture_get_##name(void *iface, type *value) \
+{ \
+    *value = thing_of(iface)->field; \
+    return S_OK; \
+} \
+static HRESULT WINAPI picture_put_##name(void *iface, type value) \
+{ \
+    struct thing *t = thing_of(iface); \
+    if (memcmp(&t->field, &value, sizeof(value))) \
+    { \
+        t->field = value; \
+        brush_changed(t); \
+    } \
+    return S_OK; \
+}
+PICTURE_VALUE(BitmapInterpolationMode, int, interpolation)
+PICTURE_VALUE(HorizontalAlignmentRatio, float, align.x)
+PICTURE_VALUE(Stretch, int, stretch)
+PICTURE_VALUE(VerticalAlignmentRatio, float, align.y)
+PICTURE_VALUE(AnchorPoint, struct vector2, anchor)
+PICTURE_VALUE(CenterPoint, struct vector2, control[0])
+PICTURE_VALUE(Offset, struct vector2, control[1])
+PICTURE_VALUE(RotationAngle, float, angle)
+PICTURE_VALUE(Scale, struct vector2, size)
+PICTURE_VALUE(TransformMatrix, D2D1_MATRIX_3X2_F, turn)
+PICTURE_VALUE(SnapToPixels, boolean, snap)
+
+static HRESULT WINAPI picture_get_RotationAngleInDegrees(void *iface, float *value)
+{
+    *value = thing_of(iface)->angle * 180.0f / M_PI;
+    return S_OK;
+}
+
+static HRESULT WINAPI picture_put_RotationAngleInDegrees(void *iface, float value)
+{
+    return picture_put_RotationAngle(iface, value * M_PI / 180.0f);
+}
+
+static HRESULT WINAPI picture_get_Surface(void *iface, void **value)
+{
+    struct thing *t = thing_of(iface);
+
+    EnterCriticalSection(&compositor_cs);
+    *value = NULL;
+    if (t->surface)
+    {
+        thing_use(t->surface);
+        *value = &t->surface->sides[t->surface->kind == DRAWING_SURFACE ? 1 : 0];       /* ICompositionSurface */
+    }
+    LeaveCriticalSection(&compositor_cs);
+    return S_OK;
+}
+
+static HRESULT WINAPI picture_put_Surface(void *iface, void *value)
+{
+    struct thing *t = thing_of(iface), *surface = known(value, DRAWING_SURFACE, SURFACE), *old;
+
+    TRACE("%p, surface %p.\n", t, value);
+    if (value && !surface)
+        FIXME("Surface %p is not ours.\n", value);
+    EnterCriticalSection(&compositor_cs);
+    if (surface)
+        thing_use(surface);
+    old = t->surface;
+    t->surface = surface;
+    LeaveCriticalSection(&compositor_cs);
+    thing_unuse(old);
+    brush_changed(t);
+    return S_OK;
+}
+
+static const void *picture_brush_vtbl[] =
+{
+    INSPECTABLE, picture_get_BitmapInterpolationMode, picture_put_BitmapInterpolationMode, picture_get_HorizontalAlignmentRatio,
+    picture_put_HorizontalAlignmentRatio, picture_get_Stretch, picture_put_Stretch, picture_get_Surface, picture_put_Surface,
+    picture_get_VerticalAlignmentRatio, picture_put_VerticalAlignmentRatio,
+};
+
+static const void *picture_brush2_vtbl[] =
+{
+    INSPECTABLE, picture_get_AnchorPoint, picture_put_AnchorPoint, picture_get_CenterPoint, picture_put_CenterPoint, picture_get_Offset,
+    picture_put_Offset, picture_get_RotationAngle, picture_put_RotationAngle, picture_get_RotationAngleInDegrees,
+    picture_put_RotationAngleInDegrees, picture_get_Scale, picture_put_Scale, picture_get_TransformMatrix, picture_put_TransformMatrix,
+};
+
+static const void *picture_brush3_vtbl[] = { INSPECTABLE, picture_get_SnapToPixels, picture_put_SnapToPixels };
+
+/* what the tree needs to know of a brush: around the center scaled and turned, then the matrix, then moved */
+static void picture_describe(const struct thing *t, struct tree_brush *b)
+{
+    float c = cosf(t->angle), s = sinf(t->angle), x = t->control[0].x, y = t->control[0].y;
+    const D2D1_MATRIX_3X2_F *o = &t->turn;
+    D2D1_MATRIX_3X2_F m;
+
+    m._11 = t->size.x * c;
+    m._12 = t->size.x * s;
+    m._21 = -t->size.y * s;
+    m._22 = t->size.y * c;
+    m._31 = x - x * m._11 - y * m._21;
+    m._32 = y - x * m._12 - y * m._22;
+    b->matrix._11 = m._11 * o->_11 + m._12 * o->_21;
+    b->matrix._12 = m._11 * o->_12 + m._12 * o->_22;
+    b->matrix._21 = m._21 * o->_11 + m._22 * o->_21;
+    b->matrix._22 = m._21 * o->_12 + m._22 * o->_22;
+    b->matrix._31 = m._31 * o->_11 + m._32 * o->_21 + o->_31 + t->control[1].x;
+    b->matrix._32 = m._31 * o->_12 + m._32 * o->_22 + o->_32 + t->control[1].y;
+    if (t->surface)
+    {
+        b->matrix._31 -= t->anchor.x * t->surface->pixels.cx;
+        b->matrix._32 -= t->anchor.y * t->surface->pixels.cy;
+    }
+    b->stretch = t->stretch;
+    b->align[0] = t->align.x;
+    b->align[1] = t->align.y;
+    b->interpolation = t->interpolation;
+}
+
+static HRESULT WINAPI compositor_CreateSurfaceBrushWithSurface(void *iface, void *surface, void **result)
+{
+    struct thing *t = thing_create(SURFACE_BRUSH, thing_of(iface));
+
+    if (!t)
+        return E_OUTOFMEMORY;
+    t->interpolation = 1;                   /* Linear */
+    t->stretch = 2;                         /* Uniform */
+    t->align.x = t->align.y = 0.5f;
+    t->size.x = t->size.y = 1.0f;
+    t->turn._11 = t->turn._22 = 1.0f;
+    if (surface)
+        picture_put_Surface(&t->sides[2], surface);
+    *result = &t->sides[2];                 /* ICompositionSurfaceBrush */
+    return S_OK;
+}
+
+static HRESULT WINAPI compositor_CreateSurfaceBrush(void *iface, void **result)
+{
+    return compositor_CreateSurfaceBrushWithSurface(iface, NULL, result);
+}
+
+/* ICompositorInterop */
+
+static HRESULT compositor_surface_of(struct thing *compositor, IUnknown *content, void **result)
+{
+    struct thing *t = thing_create(SURFACE, compositor);
+
+    if (!t)
+        return E_OUTOFMEMORY;
+    IUnknown_AddRef(t->content = content);
+    return thing_give(t, result);
+}
+
+static HRESULT WINAPI compositor_CreateCompositionSurfaceForHandle(void *iface, HANDLE handle, void **result)
+{
+    struct thing *c = thing_of(iface);
+    IUnknown *content = NULL;
+    HRESULT hr;
+
+    TRACE("%p, handle %p.\n", c, handle);
+    *result = NULL;
+    if (FAILED(hr = tree_surface_from_handle((IUnknown *)c->device, handle, &content)))
+        return hr;
+    hr = compositor_surface_of(c, content, result);
+    IUnknown_Release(content);
+    return hr;
+}
+
+static HRESULT WINAPI compositor_CreateCompositionSurfaceForSwapChain(void *iface, IUnknown *swapchain, void **result)
+{
+    TRACE("%p, swap chain %p.\n", thing_of(iface), swapchain);
+    *result = NULL;
+    return swapchain ? compositor_surface_of(thing_of(iface), swapchain, result) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI compositor_CreateGraphicsDevice(void *iface, IUnknown *device, void **result)
+{
+    struct thing *t;
+    HRESULT hr;
+
+    TRACE("%p, device %p.\n", thing_of(iface), device);
+    *result = NULL;
+    if (!(t = thing_create(GRAPHICS_DEVICE, thing_of(iface))))
+        return E_OUTOFMEMORY;
+    if (FAILED(hr = graphics_set_device(t, device)))
+    {
+        thing_unuse(t);
+        return hr;
+    }
+    return thing_give(t, result);
+}
+
+static const void *compositor_interop_vtbl[] =
+{
+    UNKNOWN, compositor_CreateCompositionSurfaceForHandle, compositor_CreateCompositionSurfaceForSwapChain, compositor_CreateGraphicsDevice,
+};
+
+/* ---- CompositorController: a compositor whose changes are shown when the program says so (here: at once, too) ---- */
+
+static HRESULT compositor_create(void **out);
+
+static HRESULT controller_create(void **out)
+{
+    struct thing *t;
+    void *compositor;
+    HRESULT hr;
+
+    *out = NULL;
+    if (FAILED(hr = compositor_create(&compositor)))
+        return hr;
+    t = thing_create(CONTROLLER, thing_of(compositor));
+    thing_unuse(thing_of(compositor));
+    return thing_give(t, out);
+}
+
+static HRESULT WINAPI controller_Commit(void *iface)
+{
+    commit(thing_of(iface));
+    return S_OK;
+}
+
+static HRESULT WINAPI controller_EnsurePreviousCommitCompletedAsync(void *iface, void **result)
+{
+    FIXME("%p.\n", thing_of(iface));
+    *result = NULL;
+    return E_NOTIMPL;
+}
+
+static const void *controller_vtbl[] =
+{
+    INSPECTABLE, object_get_Compositor, controller_Commit, controller_EnsurePreviousCommitCompletedAsync,
+    graphics_add_RenderingDeviceReplaced /* add_CommitNeeded */, graphics_remove_RenderingDeviceReplaced,
+};
+
 /* ---- the compositor ---- */
 
 #define SIMPLE(name, kind) \
@@ -1357,9 +1965,100 @@ static const void *compositor_vtbl[] =
     nothing_2 /* CreateExpressionAnimationWithExpression */, nothing_1 /* CreateInsetClip */, nothing_5 /* CreateInsetClipWithInsets */,
     compositor_CreateLinearEasingFunction, nothing_1 /* CreatePropertySet */, nothing_1 /* CreateQuaternionKeyFrameAnimation */,
     compositor_CreateScalarKeyFrameAnimation, compositor_CreateScopedBatch, compositor_CreateSpriteVisual,
-    nothing_1 /* CreateSurfaceBrush */, nothing_2 /* CreateSurfaceBrushWithSurface */, nothing_1 /* CreateTargetForCurrentView */,
+    compositor_CreateSurfaceBrush, compositor_CreateSurfaceBrushWithSurface, nothing_1 /* CreateTargetForCurrentView */,
     nothing_1 /* CreateVector2KeyFrameAnimation */, nothing_1 /* CreateVector3KeyFrameAnimation */,
     nothing_1 /* CreateVector4KeyFrameAnimation */, nothing_2 /* GetCommitBatch */,
+};
+
+/* ICompositor2: the objects that need no effects */
+#define NOT_YET(name) \
+static HRESULT WINAPI compositor2_##name(void *iface, void **result) \
+{ \
+    FIXME(#name " is not here.\n"); \
+    *result = NULL; \
+    return E_NOTIMPL; \
+}
+NOT_YET(CreateAmbientLight)
+NOT_YET(CreateAnimationGroup)
+NOT_YET(CreateDistantLight)
+NOT_YET(CreateDropShadow)
+NOT_YET(CreateImplicitAnimationCollection)
+NOT_YET(CreateNineGridBrush)
+NOT_YET(CreatePointLight)
+NOT_YET(CreateSpotLight)
+NOT_YET(CreateStepEasingFunction)
+
+/* CompositionMaskBrush: a brush seen through another one.  Here: a colour through a picture (symbols of one colour); a picture through a colour is that
+ * picture, weaker. */
+static HRESULT mask_get(void *iface, UINT which, void **value)
+{
+    struct thing *t = thing_of(iface);
+
+    EnterCriticalSection(&compositor_cs);
+    *value = NULL;
+    if (t->sources[which])
+    {
+        thing_use(t->sources[which]);
+        *value = &t->sources[which]->sides[1];      /* ICompositionBrush */
+    }
+    LeaveCriticalSection(&compositor_cs);
+    return S_OK;
+}
+
+static HRESULT mask_put(void *iface, UINT which, void *value)
+{
+    struct thing *t = thing_of(iface), *brush = known(value, COLOR_BRUSH, EFFECT_BRUSH), *old;
+
+    if (!brush)
+        brush = known(value, SURFACE_BRUSH, SURFACE_BRUSH);
+    TRACE("%p, %s %p.\n", t, which ? "source" : "mask", value);
+    if (value && !brush)
+        return E_INVALIDARG;
+    EnterCriticalSection(&compositor_cs);
+    if (brush)
+        thing_use(brush);
+    old = t->sources[which];
+    t->sources[which] = brush;
+    LeaveCriticalSection(&compositor_cs);
+    thing_unuse(old);
+    brush_changed(t);
+    return S_OK;
+}
+
+static HRESULT WINAPI mask_get_Mask(void *iface, void **value) { return mask_get(iface, 0, value); }
+static HRESULT WINAPI mask_put_Mask(void *iface, void *value) { return mask_put(iface, 0, value); }
+static HRESULT WINAPI mask_get_Source(void *iface, void **value) { return mask_get(iface, 1, value); }
+static HRESULT WINAPI mask_put_Source(void *iface, void *value) { return mask_put(iface, 1, value); }
+
+static const void *mask_brush_vtbl[] = { INSPECTABLE, mask_get_Mask, mask_put_Mask, mask_get_Source, mask_put_Source };
+
+static HRESULT WINAPI compositor2_CreateMaskBrush(void *iface, void **result)
+{
+    return thing_give(thing_create(MASK_BRUSH, thing_of(iface)), result);
+}
+
+/* what lies behind, with nothing done to it: nothing has to be drawn */
+static HRESULT WINAPI compositor2_CreateBackdropBrush(void *iface, void **result)
+{
+    HRESULT hr = compositor_CreateColorBrush(iface, result);
+
+    if (SUCCEEDED(hr))
+        *result = &thing_of(*result)->sides[1];     /* ICompositionBrush */
+    return hr;
+}
+
+static HRESULT WINAPI compositor2_CreateStepEasingFunctionWithStepCount(void *iface, INT32 count, void **result)
+{
+    return compositor2_CreateStepEasingFunction(iface, result);
+}
+
+static const void *compositor2_vtbl[] =
+{
+    INSPECTABLE, compositor2_CreateAmbientLight, compositor2_CreateAnimationGroup, compositor2_CreateBackdropBrush,
+    compositor2_CreateDistantLight, compositor2_CreateDropShadow, compositor2_CreateImplicitAnimationCollection,
+    compositor_CreateContainerVisual /* CreateLayerVisual: one without an effect */, compositor2_CreateMaskBrush,
+    compositor2_CreateNineGridBrush, compositor2_CreatePointLight, compositor2_CreateSpotLight, compositor2_CreateStepEasingFunction,
+    compositor2_CreateStepEasingFunctionWithStepCount,
 };
 
 static HRESULT WINAPI compositor_get_DispatcherQueue(void *iface, IDispatcherQueue **value)
@@ -1470,6 +2169,7 @@ static const struct kind_of_thing kinds[] =
 {
     [COMPOSITOR] = {L"Windows.UI.Composition.Compositor", {{&iid_compositor, compositor_vtbl}, {&iid_compositor7, compositor7_vtbl},
             {&iid_compositor_partner, compositor_partner_vtbl}, {&iid_compositor_desktop, compositor_desktop_vtbl},
+            {&iid_compositor_interop, compositor_interop_vtbl}, {&iid_compositor2, compositor2_vtbl},
             {&iid_closable, closable_vtbl}}},
     [COLOR_BRUSH] = {L"Windows.UI.Composition.CompositionColorBrush", {{&iid_object, object_vtbl}, {&iid_brush, brush_vtbl},
             {&iid_color_brush, color_brush_vtbl}, {&iid_object2, object2_vtbl}, {&iid_closable, closable_vtbl}}},
@@ -1499,6 +2199,19 @@ static const struct kind_of_thing kinds[] =
     [CAPABILITIES] = {L"Windows.UI.Composition.CompositionCapabilities", {{&iid_capabilities, capabilities_vtbl}}},
     [SOURCE] = {L"Windows.UI.Composition.CompositionEffectSourceParameter", {{&iid_source, source_vtbl},
             {&iid_graphics_source, graphics_source_vtbl}}},
+    [SURFACE_BRUSH] = {L"Windows.UI.Composition.CompositionSurfaceBrush", {{&iid_object, object_vtbl}, {&iid_brush, brush_vtbl},
+            {&iid_surface_brush, picture_brush_vtbl}, {&iid_surface_brush2, picture_brush2_vtbl}, {&iid_surface_brush3, picture_brush3_vtbl},
+            {&iid_object2, object2_vtbl}, {&iid_closable, closable_vtbl}}},
+    [GRAPHICS_DEVICE] = {L"Windows.UI.Composition.CompositionGraphicsDevice", {{&iid_graphics_device, graphics_vtbl},
+            {&iid_graphics_device2, graphics2_vtbl}, {&iid_graphics_device3, graphics3_vtbl}, {&iid_graphics_interop, graphics_interop_vtbl},
+            {&iid_object, object_vtbl}, {&iid_object2, object2_vtbl}, {&iid_closable, closable_vtbl}}},
+    [DRAWING_SURFACE] = {L"Windows.UI.Composition.CompositionDrawingSurface", {{&iid_drawing_surface, drawing_vtbl},
+            {&iid_surface, surface_vtbl}, {&iid_drawing_surface2, drawing2_vtbl}, {&iid_drawing_interop, drawing_interop_vtbl},
+            {&iid_object, object_vtbl}, {&iid_object2, object2_vtbl}, {&iid_closable, closable_vtbl}}},
+    [SURFACE] = {L"?", {{&iid_surface, surface_vtbl}, OBJECT, {&iid_closable, closable_vtbl}}},
+    [MASK_BRUSH] = {L"Windows.UI.Composition.CompositionMaskBrush", {{&iid_mask_brush, mask_brush_vtbl}, {&iid_brush, brush_vtbl}, OBJECT,
+            {&iid_closable, closable_vtbl}}},
+    [CONTROLLER] = {L"Windows.UI.Composition.Core.CompositorController", {{&iid_controller, controller_vtbl}, {&iid_closable, closable_vtbl}}},
 };
 
 static void thing_free(struct thing *t)
@@ -1541,6 +2254,13 @@ static void thing_free(struct thing *t)
     if (t->visual)
         IUnknown_Release(t->visual);
     thing_unuse(t->brush);
+    thing_unuse(t->surface);
+    if (t->content)
+        IUnknown_Release(t->content);
+    if (t->factory)
+        IDCompositionSurfaceFactory_Release(t->factory);
+    if (t->rendering)
+        IUnknown_Release(t->rendering);
     thing_unuse(t->container);
     for (i = 0; i < ARRAY_SIZE(t->sources); ++i)
     {
@@ -1656,7 +2376,7 @@ static HRESULT WINAPI factory_ActivateInstance(void *iface, void **instance)
 
     TRACE("%s, %p.\n", debugstr_w(f->name), instance);
     *instance = NULL;
-    return f == &factories[0] ? compositor_create(instance) : E_NOTIMPL;
+    return f == &factories[0] ? compositor_create(instance) : f == &factories[3] ? controller_create(instance) : E_NOTIMPL;
 }
 
 #define FACTORY factory_QueryInterface, factory_AddRef, factory_Release, factory_GetIids, factory_GetRuntimeClassName, factory_GetTrustLevel
@@ -1685,6 +2405,7 @@ static struct factory factories[] =
     {factory_vtbl, NULL, L"Windows.UI.Composition.Compositor", NULL},
     {factory_vtbl, capabilities_statics_vtbl, L"Windows.UI.Composition.CompositionCapabilities", &iid_capabilities_statics},
     {factory_vtbl, source_factory_vtbl, L"Windows.UI.Composition.CompositionEffectSourceParameter", &iid_source_factory},
+    {factory_vtbl, NULL, L"Windows.UI.Composition.Core.CompositorController", NULL},
 };
 
 HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **factory)
