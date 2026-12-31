@@ -577,7 +577,7 @@
 @ stdcall GetHandleInformation(long ptr)
 # @ stub GetHivePath
 @ stdcall GetIdForPackageDependencyContext(ptr ptr)
-# @ stub GetIntegratedDisplaySize
+@ stdcall GetIntegratedDisplaySize(ptr)
 # @ stub GetIsEdpEnabled
 @ stdcall GetKernelObjectSecurity(long long ptr long ptr)
 @ stdcall GetLargePageMinimum()

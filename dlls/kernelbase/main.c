@@ -19,6 +19,7 @@
 
 #define COBJMACROS
 
+#include <math.h>
 #include "ntstatus.h"
 #include "windows.h"
 #include "appmodel.h"
@@ -676,4 +677,63 @@ HRESULT WINAPI GetAcceptLanguagesW(WCHAR *langbuf, DWORD *buflen)
 
     *buflen = 0;
     return E_NOT_SUFFICIENT_BUFFER;
+}
+
+
+/***********************************************************************
+ *           GetIntegratedDisplaySize   (kernelbase.@)
+ *
+ * MyOS (0308): the display built into this machine, in inches; only a laptop or tablet has one.
+ */
+HRESULT WINAPI GetIntegratedDisplaySize( double *size )
+{
+    LONG (WINAPI *sizes)( UINT32, UINT32 *, UINT32 * );
+    LONG (WINAPI *query)( UINT32, UINT32 *, DISPLAYCONFIG_PATH_INFO *, UINT32 *, DISPLAYCONFIG_MODE_INFO *, DISPLAYCONFIG_TOPOLOGY_ID * );
+    LONG (WINAPI *info)( DISPLAYCONFIG_DEVICE_INFO_HEADER * );
+    HDC (WINAPI *create)( const WCHAR *, const WCHAR *, const WCHAR *, const DEVMODEW * );
+    INT (WINAPI *caps)( HDC, INT );
+    BOOL (WINAPI *delete)( HDC );
+    HMODULE user = LoadLibraryW( L"user32.dll" ), gdi = LoadLibraryW( L"gdi32.dll" );
+    DISPLAYCONFIG_PATH_INFO *paths = NULL;
+    DISPLAYCONFIG_MODE_INFO *modes = NULL;
+    UINT32 i, count = 0, mode_count = 0;
+    HRESULT hr = E_NOINTERFACE;
+
+    TRACE( "(%p)\n", size );
+
+    if (!size) return E_INVALIDARG;
+    sizes = (void *)GetProcAddress( user, "GetDisplayConfigBufferSizes" );
+    query = (void *)GetProcAddress( user, "QueryDisplayConfig" );
+    info = (void *)GetProcAddress( user, "DisplayConfigGetDeviceInfo" );
+    create = (void *)GetProcAddress( gdi, "CreateDCW" );
+    caps = (void *)GetProcAddress( gdi, "GetDeviceCaps" );
+    delete = (void *)GetProcAddress( gdi, "DeleteDC" );
+    if (sizes && query && info && create && caps && delete && !sizes( QDC_ONLY_ACTIVE_PATHS, &count, &mode_count )
+        && (paths = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(*paths) + 1 ))
+        && (modes = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, mode_count * sizeof(*modes) + 1 ))
+        && !query( QDC_ONLY_ACTIVE_PATHS, &count, paths, &mode_count, modes, NULL ))
+    {
+        for (i = 0; i < count && hr; i++)
+        {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {{ DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(name), paths[i].sourceInfo.adapterId, paths[i].sourceInfo.id }};
+            DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY kind = paths[i].targetInfo.outputTechnology;
+            double width, height;
+            HDC dc;
+
+            if (kind != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL && kind != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
+                && kind != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED && kind != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED) continue;
+            if (info( &name.header ) || !(dc = create( name.viewGdiDeviceName, NULL, NULL, NULL ))) continue;
+            width = caps( dc, HORZSIZE );
+            height = caps( dc, VERTSIZE );
+            delete( dc );
+            if (!width || !height) continue;
+            *size = sqrt( width * width + height * height ) / 25.4;
+            hr = S_OK;
+        }
+    }
+    HeapFree( GetProcessHeap(), 0, paths );
+    HeapFree( GetProcessHeap(), 0, modes );
+    FreeLibrary( user );
+    FreeLibrary( gdi );
+    return hr;
 }
