@@ -2660,7 +2660,7 @@ static int package_path_len;        /* 0: not in a package */
 
 static void init_package_path(void)
 {
-    static const WCHAR apps[] = L"C:\\Program Files\\WindowsApps\\";
+    static const WCHAR apps[][30] = { L":\\Program Files\\WindowsApps\\", L":\\WindowsApps\\" };     /* (0272) on any drive: the Windows beside MyOS */
     static const WCHAR repo[] = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\";
     const WCHAR *image = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer, *end;
     UNICODE_STRING name = RTL_CONSTANT_STRING( L"LibraryPath" ), str;
@@ -2668,10 +2668,12 @@ static void init_package_path(void)
     WCHAR key[ARRAY_SIZE(repo) + 130];
     HANDLE root, hkey;
     OBJECT_ATTRIBUTES attr;
-    ULONG size = 0x3000, len;
+    ULONG size = 0x3000, len, i;
 
-    if (!image || wcsnicmp( image, apps, ARRAY_SIZE(apps) - 1 )) return;
-    image += ARRAY_SIZE(apps) - 1;
+    if (!image || !image[0]) return;
+    for (i = 0; i < ARRAY_SIZE(apps); i++) if (!wcsnicmp( image + 1, apps[i], wcslen( apps[i] ) )) break;
+    if (i == ARRAY_SIZE(apps)) return;
+    image += 1 + wcslen( apps[i] );
     if (!(end = wcschr( image, '\\' )) || end - image > 127) return;
     wcscpy( key, repo );
     memcpy( key + ARRAY_SIZE(repo) - 1, image, (end - image) * sizeof(WCHAR) );

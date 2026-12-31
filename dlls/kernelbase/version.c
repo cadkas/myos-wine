@@ -1578,7 +1578,18 @@ typedef struct
 } MYOS_PACKAGE_INFO;
 #include <poppack.h>
 
-static const WCHAR packages_dir[] = L"C:\\Program Files\\WindowsApps\\";
+/* MyOS (0272): "X:\\Program Files\\WindowsApps\\" or "X:\\WindowsApps\\": the apps of a Windows on another partition are used where they lie.
+ * Returns the length up to the package's folder, 0 = no such place; which package it is says the entry with this folder (package_installed) */
+static UINT32 packages_dir_len( const WCHAR *image )
+{
+    static const WCHAR dirs[][30] = { L":\\Program Files\\WindowsApps\\", L":\\WindowsApps\\" };
+    UINT32 i;
+
+    if (!image[0]) return 0;
+    for (i = 0; i < ARRAY_SIZE(dirs); i++)
+        if (!wcsnicmp( image + 1, dirs[i], lstrlenW( dirs[i] ) )) return 1 + lstrlenW( dirs[i] );
+    return 0;
+}
 static const WCHAR repository[] = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
 
 static const struct
@@ -1754,12 +1765,22 @@ static BOOL package_installed( const WCHAR *full )
     return TRUE;
 }
 
+/* (0272) is this the folder the package is entered with, and not one of the same name on another drive? */
+static BOOL package_is_at( const WCHAR *full, const WCHAR *image, UINT32 len )
+{
+    WCHAR *root = package_value( full, NULL, L"PackageRootFolder" );
+    BOOL ret = root && lstrlenW( root ) == len && !wcsnicmp( root, image, len );
+
+    HeapFree( GetProcessHeap(), 0, root );
+    return ret;
+}
+
 /* the package that a process was started from; path: its program, from the package's folder on */
 static BOOL package_of_process( HANDLE process, WCHAR full[PACKAGE_FULL_MAX + 1], WCHAR *path, DWORD path_len )
 {
     static WCHAR own[PACKAGE_FULL_MAX + 1], own_path[MAX_PATH];
     static LONG own_known;                          /* 1 = in a package, 2 = not */
-    const UINT32 dir_len = ARRAY_SIZE(packages_dir) - 1;
+    UINT32 dir_len;
     BOOL self = process == GetCurrentProcess() || GetProcessId( process ) == GetCurrentProcessId();
     WCHAR image[1024];
     DWORD len = ARRAY_SIZE(image), i;
@@ -1773,11 +1794,11 @@ static BOOL package_of_process( HANDLE process, WCHAR full[PACKAGE_FULL_MAX + 1]
         return TRUE;
     }
     full[0] = 0;
-    if (QueryFullProcessImageNameW( process, 0, image, &len ) && len > dir_len && !wcsnicmp( image, packages_dir, dir_len ))
+    if (QueryFullProcessImageNameW( process, 0, image, &len ) && (dir_len = packages_dir_len( image )))
     {
         for (i = 0; image[dir_len + i] && image[dir_len + i] != '\\' && i < PACKAGE_FULL_MAX; i++) full[i] = image[dir_len + i];
         full[i] = 0;
-        if (image[dir_len + i] != '\\' || !parse_full_name( full, &name ) || !package_installed( full )) full[0] = 0;
+        if (image[dir_len + i] != '\\' || !parse_full_name( full, &name ) || !package_is_at( full, image, dir_len + i )) full[0] = 0;
         else if (path) lstrcpynW( path, image + dir_len + i + 1, path_len );
         if (self && full[0])
         {
