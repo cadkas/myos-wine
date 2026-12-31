@@ -55,6 +55,9 @@ struct d2d_shape
     D2D1_POINT_2F point;
     float reach;                        /* so far from an edge still counts */
     int crossings, turns;               /* of a line from the point to the right */
+
+    /* MyOS (0322): the pieces go to somebody else, no edge is kept */
+    ID2D1SimplifiedGeometrySink *out;
 };
 
 static inline struct d2d_shape *impl_from_ID2D1SimplifiedGeometrySink(ID2D1SimplifiedGeometrySink *iface)
@@ -123,6 +126,16 @@ static void d2d_shape_add_polygon(struct d2d_shape *s, const D2D1_POINT_2F *poin
 {
     size_t i;
 
+    if (s->out)
+    {
+        for (i = 0; i < count; ++i)
+            if (!isfinite(points[i].x) || !isfinite(points[i].y))
+                return;
+        ID2D1SimplifiedGeometrySink_BeginFigure(s->out, points[0], D2D1_FIGURE_BEGIN_FILLED);
+        ID2D1SimplifiedGeometrySink_AddLines(s->out, points + 1, count - 1);
+        ID2D1SimplifiedGeometrySink_EndFigure(s->out, D2D1_FIGURE_END_CLOSED);
+        return;
+    }
     for (i = 0; i < count; ++i)
         d2d_shape_add_edge(s, &points[i], &points[(i + 1) % count]);
 }
@@ -838,6 +851,27 @@ HRESULT d2d_geometry_stroke_contains(ID2D1Geometry *geometry, D2D1_POINT_2F poin
     if (SUCCEEDED(hr = d2d_shape_add_stroke(&s, geometry, width, unsafe_impl_from_ID2D1StrokeStyle(style), transform, 1.0f))
             && SUCCEEDED(hr = s.hr))
         *contains = s.near_edge || s.turns != 0;
+    d2d_shape_cleanup(&s);
+    return hr;
+}
+
+/* MyOS (0322): the outline of a shape as a shape of its own.  Its pieces lie over each other and all turn the same way round, so with D2D1_FILL_MODE_WINDING they cover what the
+ * pen covers (compared with Windows 11: build/apptest/apps/d2dwiden.cpp).  There was none for any kind of geometry; Win2D's CanvasGeometry.Stroke works with it. */
+HRESULT d2d_geometry_widen(ID2D1Geometry *geometry, float width, ID2D1StrokeStyle *style, const D2D1_MATRIX_3X2_F *transform,
+        ID2D1SimplifiedGeometrySink *sink)
+{
+    static const D2D1_MATRIX_3X2_F identity = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
+    struct d2d_shape s;
+    HRESULT hr;
+
+    if (!transform) transform = &identity;
+    ID2D1SimplifiedGeometrySink_SetFillMode(sink, D2D1_FILL_MODE_WINDING);
+    if (width == 0.0f)
+        return S_OK;
+    d2d_shape_init(&s);
+    s.out = sink;
+    if (SUCCEEDED(hr = d2d_shape_add_stroke(&s, geometry, width, unsafe_impl_from_ID2D1StrokeStyle(style), transform, 1.0f)))
+        hr = s.hr;
     d2d_shape_cleanup(&s);
     return hr;
 }

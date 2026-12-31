@@ -958,6 +958,8 @@ void d2d_mask_free(struct d2d_mask *mask);
 /* MyOS (0284) */
 HRESULT d2d_geometry_fill_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform,
         float tolerance, BOOL *contains);
+HRESULT d2d_geometry_widen(ID2D1Geometry *geometry, float width, ID2D1StrokeStyle *style, const D2D1_MATRIX_3X2_F *transform,
+        ID2D1SimplifiedGeometrySink *sink);
 HRESULT d2d_geometry_stroke_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point, float width, ID2D1StrokeStyle *style,
         const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL simple, D2D1_LINE_JOIN join, BOOL *contains);
 
