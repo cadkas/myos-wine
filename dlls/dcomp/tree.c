@@ -173,6 +173,8 @@ struct surface
 {
     struct object object;       /* IDCompositionVirtualSurface */
     struct chain_sink *sink;    /* its pictures come from a swap chain ... */
+    HANDLE behind;              /* ... or from the ones made for this handle: maybe there is none yet (0302) */
+    struct list behind_entry;   /* (in handle_surfaces) */
     D2D1_MATRIX_3X2_F matrix;   /* ... which has a matrix of its own */
     struct face size_face;
     struct device *device;
@@ -1787,9 +1789,13 @@ struct chain_page
     DWORD magic;
     DWORD process;
     ULONGLONG swapchain;
+    DWORD rights, reserved;     /* COMPOSITIONOBJECT_* */
 };
 
 #define CHAIN_PAGE_MAGIC 0x43536d79
+
+/* surfaces that were opened through a handle: the next swap chain made for it gives its pictures to them (0302) */
+static struct list handle_surfaces = LIST_INIT(handle_surfaces);
 
 static HRESULT target_show(struct target *t);
 static void pictures_shown(void);
@@ -1824,8 +1830,31 @@ static HRESULT chain_picture(struct surface *s, ID3D11Texture2D *picture, const 
 {
     D3D11_BOX box = {0, 0, 0, 0, 0, 1};
     ID3D11Texture2D *texture;
+    struct renderer *renderer;
     D3D11_TEXTURE2D_DESC desc;
+    ID3D11Device *device;
     HRESULT hr;
+
+    /* (0302: the first picture tells the device; the next swap chain for the same handle may have another one) */
+    ID3D11Texture2D_GetDevice(picture, &device);
+    if (!s->renderer || s->renderer->device != device)
+    {
+        if (FAILED(hr = renderer_for_device(device, &renderer)))
+        {
+            ID3D11Device_Release(device);
+            return hr;
+        }
+        surface_forget_copy(s);
+        if (s->bitmap)
+            ID2D1Bitmap1_Release(s->bitmap);
+        s->bitmap = NULL;
+        if (s->texture)
+            ID3D11Texture2D_Release(s->texture);
+        s->texture = NULL;
+        renderer_release(s->renderer);
+        s->renderer = renderer;
+    }
+    ID3D11Device_Release(device);
 
     ID3D11Texture2D_GetDesc(picture, &desc);
     box.right = max(1, min(width, desc.Width));
@@ -1872,14 +1901,17 @@ static void WINAPI chain_sink_Picture(struct chain_sink *sink, IUnknown *picture
     ID3D11Texture2D *texture;
     struct surface *s;
     struct target *t;
+    BOOL first;
 
     if (FAILED(IUnknown_QueryInterface(picture, &IID_ID3D11Texture2D, (void **)&texture)))
         return;
     EnterCriticalSection(&dc_cs);
-    if ((s = sink->surface) && SUCCEEDED(chain_picture(s, texture, matrix, width, height)))
+    s = sink->surface;
+    first = s && !s->texture;           /* (it had no size: no picture has it so far) */
+    if (s && SUCCEEDED(chain_picture(s, texture, matrix, width, height)))
     {
         LIST_FOR_EACH_ENTRY(t, &targets, struct target, entry)
-            if (t->window && target_shows(t, s))
+            if (t->window && (first || target_shows(t, s)))
                 target_show(t);
         pictures_shown();
     }
@@ -1989,17 +2021,20 @@ static HRESULT surface_of_chain(IDXGISwapChain1 *chain, struct surface **out)
     return S_OK;
 }
 
-/* the swap chain behind a handle (dxgi's private interface gives it to Microsoft's composition engine); the caller releases it */
-static IDXGISwapChain1 *chain_behind(HANDLE handle)
+/* the swap chain behind a handle (dxgi's private interface gives it to Microsoft's composition engine); the caller releases it.
+ * rights: COMPOSITIONOBJECT_*, 0 when the handle is none of a composition surface */
+static IDXGISwapChain1 *chain_behind(HANDLE handle, DWORD *rights)
 {
     struct chain_page *page = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, sizeof(*page));
     IDXGISwapChain1 *chain = NULL;
 
+    *rights = 0;
     if (!page)
         return NULL;
     if (page->magic == CHAIN_PAGE_MAGIC)
     {
-        if (page->process != GetCurrentProcessId())
+        *rights = page->rights | 0x80000000;
+        if (page->swapchain && page->process != GetCurrentProcessId())
             ERR("Handle %p is a swap chain of process %04lx: not shown.\n", handle, page->process);
         else if ((chain = (IDXGISwapChain1 *)(ULONG_PTR)page->swapchain))
             IDXGISwapChain1_AddRef(chain);
@@ -2008,22 +2043,138 @@ static IDXGISwapChain1 *chain_behind(HANDLE handle)
     return chain;
 }
 
-/* dc_cs held; S_FALSE: the handle is no swap chain */
+static BOOL same_object(HANDLE a, HANDLE b)
+{
+    static BOOL (WINAPI *same)(HANDLE, HANDLE);
+
+    if (!same)
+        same = (void *)GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles");
+    return a == b || (same && same(a, b));
+}
+
+/* the surface somebody has opened through this handle before, or NULL; the caller gets a use of it.  dc_cs held */
+static struct surface *surface_of_handle(HANDLE handle)
+{
+    struct surface *s;
+
+    LIST_FOR_EACH_ENTRY(s, &handle_surfaces, struct surface, behind_entry)
+        if (same_object(s->behind, handle) && object_use_alive(&s->object))
+            return s;
+    return NULL;
+}
+
+/* A surface that waits for the first swap chain of its handle: without a size, so nothing is drawn for it.  dc_cs held */
+static HRESULT surface_that_waits(struct surface **out)
+{
+    struct chain_sink *sink = calloc(1, sizeof(*sink));
+    struct surface *s = calloc(1, sizeof(*s));
+
+    if (!s || !sink)
+    {
+        free(sink);
+        free(s);
+        return E_OUTOFMEMORY;
+    }
+    sink->vtbl = &chain_sink_vtbl;
+    sink->ref = 1;
+    sink->surface = s;
+    object_init(&s->object, KIND_SURFACE, &surface_vtbl);
+    s->object.ref = 0;          /* no program has it yet */
+    face_init(&s->size_face, &surface_size_vtbl, s);
+    s->sink = sink;
+    s->matrix = identity;
+    s->alpha = DXGI_ALPHA_MODE_IGNORE;
+    *out = s;
+    return S_OK;
+}
+
+/* dc_cs held; S_FALSE: the handle is none of a composition surface */
 static HRESULT open_chain(HANDLE handle, IUnknown **out)
 {
-    IDXGISwapChain1 *chain = chain_behind(handle);
+    IDXGISwapChain1 *chain;
     struct surface *s;
-    HRESULT hr;
+    HRESULT hr = S_OK;
+    DWORD rights;
 
-    if (!chain)
+    chain = chain_behind(handle, &rights);
+    if (!rights)
         return S_FALSE;
-    if (SUCCEEDED(hr = surface_of_chain(chain, &s)))
+    if (!(rights & 1))          /* COMPOSITIONOBJECT_READ */
     {
+        if (chain)
+            IDXGISwapChain1_Release(chain);
+        return E_ACCESSDENIED;
+    }
+    if (chain)
+        hr = surface_of_chain(chain, &s);
+    else if (!(s = surface_of_handle(handle)))
+        hr = surface_that_waits(&s);
+    if (SUCCEEDED(hr))
+    {
+        if (!s->behind && DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &s->behind, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            list_add_tail(&handle_surfaces, &s->behind_entry);
         hr = object_QueryInterface(&s->object.face, &IID_IUnknown, (void **)out);
         object_unuse(&s->object);
     }
-    IDXGISwapChain1_Release(chain);
+    if (chain)
+        IDXGISwapChain1_Release(chain);
     return hr;
+}
+
+/* number 5001, ours: dxgi.dll has made a swap chain for a handle.  A surface that was opened before takes its pictures. */
+void WINAPI dcomp_chain_made(HANDLE handle, IDXGISwapChain1 *chain)
+{
+    DXGI_SWAP_CHAIN_DESC1 desc;
+    struct surface *s;
+
+    TRACE("handle %p, swap chain %p.\n", handle, chain);
+
+    EnterCriticalSection(&dc_cs);
+    if ((s = surface_of_handle(handle)))
+    {
+        IDXGISwapChain1_GetDesc1(chain, &desc);
+        s->alpha = desc.AlphaMode;
+        if (s->bitmap)
+            ID2D1Bitmap1_Release(s->bitmap);        /* (the kind of transparency belongs to it) */
+        s->bitmap = NULL;
+        IDXGISwapChain1_SetPrivateDataInterface(chain, &chain_sink_guid, (IUnknown *)s->sink);
+        object_unuse(&s->object);
+    }
+    LeaveCriticalSection(&dc_cs);
+}
+
+/* the handle of a surface whose swap chain comes later: a section with a struct chain_page (0x00200000: its kind is
+ * "DxgkCompositionObject" when somebody asks; MyOS' ntdll, NtCreateSection) */
+HRESULT WINAPI DCompositionCreateSurfaceHandle(DWORD access, SECURITY_ATTRIBUTES *attributes, HANDLE *handle)
+{
+    static LONG (WINAPI *create)(HANDLE *, ACCESS_MASK, void *, LARGE_INTEGER *, ULONG, ULONG, HANDLE);
+    LARGE_INTEGER size = {.QuadPart = sizeof(struct chain_page)};
+    struct chain_page *page;
+    HANDLE section = NULL;
+    HRESULT hr;
+
+    TRACE("access %#lx, attributes %p, handle %p.\n", access, attributes, handle);
+
+    if (!handle)
+        return E_INVALIDARG;
+    *handle = NULL;
+    if (!create)
+        create = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateSection");
+    if (create(&section, SECTION_ALL_ACCESS, NULL, &size, PAGE_READWRITE, SEC_COMMIT | 0x00200000, NULL) || !section)
+        return E_OUTOFMEMORY;
+    if (!(page = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, sizeof(*page))))
+    {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        CloseHandle(section);
+        return hr;
+    }
+    page->magic = CHAIN_PAGE_MAGIC;
+    page->rights = access & MAXIMUM_ALLOWED ? COMPOSITIONOBJECT_ALL_ACCESS : access & COMPOSITIONOBJECT_ALL_ACCESS;
+    UnmapViewOfFile(page);
+    if (attributes && attributes->bInheritHandle)
+        SetHandleInformation(section, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    *handle = section;
+    return S_OK;
 }
 
 static HRESULT WINAPI visual_SetContent(void *iface, IUnknown *content)
@@ -3741,14 +3892,11 @@ static struct shared *shared_add(HANDLE handle, struct shared_page *page)
 /* dc_cs held; also trees of other programs */
 static struct shared *find_shared(HANDLE handle)
 {
-    static BOOL (WINAPI *same)(HANDLE, HANDLE);
     struct shared_page *page;
     struct shared *s;
 
-    if (!same)
-        same = (void *)GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles");
     LIST_FOR_EACH_ENTRY(s, &shared_visuals, struct shared, entry)
-        if (s->handle == handle || (same && same(s->handle, handle)))
+        if (same_object(s->handle, handle))
             return s;
     if (!(page = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, sizeof(*page))))
         return NULL;
@@ -3913,6 +4061,7 @@ static HRESULT WINAPI device_OpenSharedObject(void *iface, HANDLE handle, REFIID
     struct device *d = object_of(iface);
     IDXGISwapChain1 *chain;
     struct shared *s;
+    DWORD rights;
     HRESULT hr;
 
     TRACE("device %p, handle %p, iid %s, out %p.\n", d, handle, debugstr_guid(iid), out);
@@ -3921,11 +4070,10 @@ static HRESULT WINAPI device_OpenSharedObject(void *iface, HANDLE handle, REFIID
     if (!out)
         return E_INVALIDARG;
     *out = NULL;
-    if ((chain = chain_behind(handle)))
-    {
+    if ((chain = chain_behind(handle, &rights)))
         IDXGISwapChain1_Release(chain);
+    if (rights)
         return E_INVALIDARG;            /* (as on Windows: only CreateSurfaceFromHandle takes it) */
-    }
     EnterCriticalSection(&dc_cs);
     if (!(s = find_shared(handle)))
     {
@@ -4380,6 +4528,11 @@ static void object_unuse(struct object *object)
             {
                 s->sink->surface = NULL;
                 chain_sink_Release(s->sink);
+            }
+            if (s->behind)
+            {
+                list_remove(&s->behind_entry);
+                CloseHandle(s->behind);
             }
             if (!IsRectEmpty(&s->pending))
                 list_remove(&s->drawn_entry);

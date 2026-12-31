@@ -120,6 +120,13 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_QueryInterface(IWineDXGIFactory *i
         return S_OK;
     }
 
+    if (IsEqualGUID(iid, &IID_IDXGIFactoryMedia))       /* MyOS (0302) */
+    {
+        IUnknown_AddRef(iface);
+        *out = &factory->IDXGIFactoryMedia_iface;
+        return S_OK;
+    }
+
     WARN("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(iid));
 
     *out = NULL;
@@ -519,8 +526,9 @@ static const IUnknownVtbl composition_window_vtbl =
     composition_window_Release,
 };
 
-static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWineDXGIFactory *iface,
-        IUnknown *device, const DXGI_SWAP_CHAIN_DESC1 *desc, IDXGIOutput *output, IDXGISwapChain1 **swapchain)
+/* surface: MyOS (0302), the handle the swap chain is made for, or NULL */
+static HRESULT dxgi_factory_composition_swapchain(IWineDXGIFactory *iface, IUnknown *device, HANDLE surface,
+        const DXGI_SWAP_CHAIN_DESC1 *desc, IDXGIOutput *output, IDXGISwapChain1 **swapchain)
 {
     static const WCHAR class_name[] = L"WineDXGICompositionSwapChain";
     DXGI_SWAP_CHAIN_DESC1 hwnd_desc;
@@ -528,13 +536,17 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWin
     struct composition_window *owner;
     HRESULT hr;
 
-    TRACE("iface %p, device %p, desc %p, output %p, swapchain %p.\n",
-            iface, device, desc, output, swapchain);
+    TRACE("iface %p, device %p, surface %p, desc %p, output %p, swapchain %p.\n",
+            iface, device, surface, desc, output, swapchain);
 
     if (!device || !desc || !swapchain || !desc->Width || !desc->Height)
         return DXGI_ERROR_INVALID_CALL;
 
     *swapchain = NULL;
+    if (desc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL && desc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD)
+        return DXGI_ERROR_INVALID_CALL;
+    if (!desc->Format || desc->AlphaMode == DXGI_ALPHA_MODE_STRAIGHT)
+        return DXGI_ERROR_INVALID_CALL;
     if (!(owner = calloc(1, sizeof(*owner))))
         return E_OUTOFMEMORY;
     owner->IUnknown_iface.lpVtbl = &composition_window_vtbl;
@@ -570,7 +582,23 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWin
             d3d11_swapchain_for_composition(*swapchain, desc);
     }
     IUnknown_Release(&owner->IUnknown_iface);
+    if (SUCCEEDED(hr) && surface && FAILED(hr = d3d11_swapchain_for_handle(*swapchain, surface)))
+    {
+        IDXGISwapChain1_Release(*swapchain);
+        *swapchain = NULL;
+    }
     return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWineDXGIFactory *iface,
+        IUnknown *device, const DXGI_SWAP_CHAIN_DESC1 *desc, IDXGIOutput *output, IDXGISwapChain1 **swapchain)
+{
+    if (device && desc && swapchain && desc->Width && desc->Height && desc->Scaling == DXGI_SCALING_NONE)
+    {
+        *swapchain = NULL;
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    return dxgi_factory_composition_swapchain(iface, device, NULL, desc, output, swapchain);
 }
 
 static UINT STDMETHODCALLTYPE dxgi_factory_GetCreationFlags(IWineDXGIFactory *iface)
@@ -761,9 +789,77 @@ struct dxgi_factory *unsafe_impl_from_IDXGIFactory(IDXGIFactory *iface)
     return factory;
 }
 
+/* MyOS (0302): IDXGIFactoryMedia, swap chains for the handle of a composition surface (DCompositionCreateSurfaceHandle) */
+static struct dxgi_factory *impl_from_IDXGIFactoryMedia(IDXGIFactoryMedia *iface)
+{
+    return CONTAINING_RECORD(iface, struct dxgi_factory, IDXGIFactoryMedia_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_factory_media_QueryInterface(IDXGIFactoryMedia *iface, REFIID iid, void **out)
+{
+    return IWineDXGIFactory_QueryInterface(&impl_from_IDXGIFactoryMedia(iface)->IWineDXGIFactory_iface, iid, out);
+}
+
+static ULONG STDMETHODCALLTYPE dxgi_factory_media_AddRef(IDXGIFactoryMedia *iface)
+{
+    return IWineDXGIFactory_AddRef(&impl_from_IDXGIFactoryMedia(iface)->IWineDXGIFactory_iface);
+}
+
+static ULONG STDMETHODCALLTYPE dxgi_factory_media_Release(IDXGIFactoryMedia *iface)
+{
+    return IWineDXGIFactory_Release(&impl_from_IDXGIFactoryMedia(iface)->IWineDXGIFactory_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_factory_media_CreateSwapChainForCompositionSurfaceHandle(IDXGIFactoryMedia *iface,
+        IUnknown *device, HANDLE surface, const DXGI_SWAP_CHAIN_DESC1 *desc, IDXGIOutput *output, IDXGISwapChain1 **swapchain)
+{
+    struct composition_page *page;
+    BOOL taken, writable;
+    HRESULT hr;
+
+    TRACE("iface %p, device %p, surface %p, desc %p, output %p, swapchain %p.\n", iface, device, surface, desc, output, swapchain);
+
+    if (surface && device && desc && swapchain && desc->Width && desc->Height)
+    {
+        *swapchain = NULL;
+        if (FAILED(hr = composition_page_open(surface, &page)))
+            return hr;
+        taken = !!page->swapchain;
+        writable = !!(page->rights & 2);
+        UnmapViewOfFile(page);
+        if (!writable)
+            return E_ACCESSDENIED;
+        if (taken)
+            return DXGI_ERROR_ALREADY_EXISTS;
+    }
+    return dxgi_factory_composition_swapchain(&impl_from_IDXGIFactoryMedia(iface)->IWineDXGIFactory_iface, device, surface, desc,
+            output, swapchain);
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_factory_media_CreateDecodeSwapChainForCompositionSurfaceHandle(IDXGIFactoryMedia *iface,
+        IUnknown *device, HANDLE surface, DXGI_DECODE_SWAP_CHAIN_DESC *desc, IDXGIResource *buffers, IDXGIOutput *output,
+        IDXGIDecodeSwapChain **swapchain)
+{
+    ERR("iface %p, device %p, surface %p: a swap chain over a decoder's pictures does not exist here.\n", iface, device, surface);
+
+    if (swapchain)
+        *swapchain = NULL;
+    return DXGI_ERROR_UNSUPPORTED;
+}
+
+static const struct IDXGIFactoryMediaVtbl dxgi_factory_media_vtbl =
+{
+    dxgi_factory_media_QueryInterface,
+    dxgi_factory_media_AddRef,
+    dxgi_factory_media_Release,
+    dxgi_factory_media_CreateSwapChainForCompositionSurfaceHandle,
+    dxgi_factory_media_CreateDecodeSwapChainForCompositionSurfaceHandle,
+};
+
 static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended, BOOL from_driver)
 {
     factory->IWineDXGIFactory_iface.lpVtbl = &dxgi_factory_vtbl;
+    factory->IDXGIFactoryMedia_iface.lpVtbl = &dxgi_factory_media_vtbl;
     factory->refcount = 1;
     wined3d_private_store_init(&factory->private_store);
 

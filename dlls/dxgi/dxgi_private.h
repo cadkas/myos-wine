@@ -119,6 +119,7 @@ struct dxgi_factory
     BOOL extended;
     HWND device_window;
     struct dxgi_notice *notices;    /* MyOS (0244) */
+    IDXGIFactoryMedia IDXGIFactoryMedia_iface;      /* MyOS (0302) */
 };
 
 HRESULT dxgi_factory_create(REFIID riid, void **factory, BOOL extended, BOOL from_driver);
@@ -194,6 +195,7 @@ struct d3d11_swapchain
     BOOL composition;
     DXGI_ALPHA_MODE alpha;              /* as the program has asked for them */
     DXGI_SWAP_EFFECT effect;
+    DXGI_SCALING scaling;
     DXGI_MATRIX_3X2_F matrix;
     UINT source_width, source_height;   /* ~0u: all of it */
     HANDLE surface_handle;
@@ -211,10 +213,13 @@ struct composition_page
     DWORD magic;
     DWORD process;
     ULONGLONG swapchain;                /* IDXGISwapChain1 *, 0 when it is gone */
+    DWORD rights, reserved;             /* MyOS (0302): COMPOSITIONOBJECT_*, what the handle was made with */
 };
 #define COMPOSITION_PAGE_MAGIC 0x43536d79
 
 void d3d11_swapchain_for_composition(IDXGISwapChain1 *iface, const DXGI_SWAP_CHAIN_DESC1 *desc);
+HRESULT d3d11_swapchain_for_handle(IDXGISwapChain1 *iface, HANDLE handle);
+HRESULT composition_page_open(HANDLE handle, struct composition_page **page);
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,
         struct wined3d_swapchain_desc *desc);

@@ -8,6 +8,7 @@
 1040 stdcall -noname DCompositionCreateSharedVisualHandle(ptr)
 1041 stub @
 1042 stub @
+5001 stdcall -noname dcomp_chain_made(ptr ptr)
 
 @ stub CompileEffectDescription
 @ stub CreateEffectDescription
@@ -16,7 +17,7 @@
 @ stdcall DCompositionCreateDevice2(ptr ptr ptr)
 @ stdcall DCompositionCreateDevice3(ptr ptr ptr)
 @ stdcall DCompositionCreateDevice(ptr ptr ptr)
-@ stub DCompositionCreateSurfaceHandle
+@ stdcall DCompositionCreateSurfaceHandle(long ptr ptr)
 @ stub DeserializeEffectDescription
 @ stdcall -private DllCanUnloadNow()
 @ stdcall -private DllGetActivationFactory(ptr ptr)

@@ -737,6 +737,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDesc1(IDXGISwapChain4 *iface
     {
         desc->AlphaMode = swapchain->alpha;
         desc->SwapEffect = swapchain->effect;
+        desc->Scaling = swapchain->scaling;
     }
     desc->Flags = dxgi_swapchain_flags_from_wined3d(wined3d_desc.flags);
 
@@ -784,6 +785,11 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetHwnd(IDXGISwapChain4 *iface,
         return DXGI_ERROR_INVALID_CALL;
     }
 
+    if (swapchain->composition)         /* MyOS (0302): it has a hidden one here, on Windows none */
+    {
+        *hwnd = NULL;
+        return DXGI_ERROR_INVALID_CALL;
+    }
     *hwnd = d3d11_swapchain_get_hwnd(swapchain);
     return S_OK;
 }
@@ -1113,7 +1119,7 @@ static HRESULT composition_partner_missing(unsigned int slot)
 MISSING(3) MISSING(4) MISSING(5) MISSING(6) MISSING(7) MISSING(8) MISSING(9) MISSING(10) MISSING(12) MISSING(13) MISSING(14) MISSING(15)
 #undef MISSING
 
-/* A section whose kind is "Composition" when somebody asks (0x00100000: MyOS' ntdll, NtCreateSection); dcomp.dll finds the
+/* A section whose kind is "DxgkCompositionObject" when somebody asks (0x00200000: MyOS' ntdll, NtCreateSection); dcomp.dll finds the
  * swap chain through what it holds.  Not for other programs.  (64 bit are written in 32-bit programs, too.) */
 static HRESULT STDMETHODCALLTYPE composition_partner_GetSurfaceHandle(IUnknown *iface, ULONGLONG *handle)
 {
@@ -1135,7 +1141,7 @@ static HRESULT STDMETHODCALLTYPE composition_partner_GetSurfaceHandle(IUnknown *
     if (!swapchain->surface_handle)
     {
         create = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateSection");
-        if (!create || create(&section, SECTION_ALL_ACCESS, NULL, &size, PAGE_READWRITE, SEC_COMMIT | 0x00100000, NULL) || !section)
+        if (!create || create(&section, SECTION_ALL_ACCESS, NULL, &size, PAGE_READWRITE, SEC_COMMIT | 0x00200000, NULL) || !section)
             hr = E_OUTOFMEMORY;
         else if (!(page = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, sizeof(*page))))
         {
@@ -1147,6 +1153,7 @@ static HRESULT STDMETHODCALLTYPE composition_partner_GetSurfaceHandle(IUnknown *
             page->magic = COMPOSITION_PAGE_MAGIC;
             page->process = GetCurrentProcessId();
             page->swapchain = (ULONG_PTR)&swapchain->IDXGISwapChain4_iface;
+            page->rights = 3;
             swapchain->surface_page = page;
             swapchain->surface_handle = section;
         }
@@ -1173,9 +1180,64 @@ void d3d11_swapchain_for_composition(IDXGISwapChain1 *iface, const DXGI_SWAP_CHA
     swapchain = d3d11_swapchain_from_IDXGISwapChain4((IDXGISwapChain4 *)iface);
     swapchain->alpha = desc->AlphaMode;
     swapchain->effect = desc->SwapEffect;
+    swapchain->scaling = desc->Scaling;
     swapchain->matrix._11 = swapchain->matrix._22 = 1.0f;
     swapchain->source_width = swapchain->source_height = ~0u;
     swapchain->composition = TRUE;
+}
+
+/* MyOS (0302): the memory behind the handle of a composition surface.  (The error codes are measured, build/apptest/apps/dchandle.cpp) */
+HRESULT composition_page_open(HANDLE handle, struct composition_page **page)
+{
+    DWORD flags;
+
+    if ((*page = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, sizeof(**page))))
+    {
+        if ((*page)->magic == COMPOSITION_PAGE_MAGIC)
+            return S_OK;
+        UnmapViewOfFile(*page);
+        *page = NULL;
+        return E_HANDLE;
+    }
+    return GetHandleInformation(handle, &flags) ? E_HANDLE : E_FAIL;
+}
+
+/* MyOS (0302): the handle of a composition surface was there first, and somebody may be showing it already: dcomp.dll gives
+ * this swap chain the surface that waits for its pictures. */
+HRESULT d3d11_swapchain_for_handle(IDXGISwapChain1 *iface, HANDLE handle)
+{
+    void (WINAPI *chain_made)(HANDLE, IDXGISwapChain1 *);
+    struct d3d11_swapchain *swapchain;
+    struct composition_page *page;
+    HANDLE own;
+    HRESULT hr;
+
+    if (iface->lpVtbl != (const IDXGISwapChain1Vtbl *)&d3d11_swapchain_vtbl)
+    {
+        ERR("A swap chain of Direct3D 12 for a handle: its pictures are not shown.\n");
+        return S_OK;
+    }
+    swapchain = d3d11_swapchain_from_IDXGISwapChain4((IDXGISwapChain4 *)iface);
+    if (FAILED(hr = composition_page_open(handle, &page)))
+        return hr;
+    if (!DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &own, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        UnmapViewOfFile(page);
+        return hr;
+    }
+    if (InterlockedCompareExchange64((LONGLONG *)&page->swapchain, (ULONG_PTR)iface, 0))
+    {
+        CloseHandle(own);
+        UnmapViewOfFile(page);
+        return DXGI_ERROR_ALREADY_EXISTS;
+    }
+    page->process = GetCurrentProcessId();
+    swapchain->surface_page = page;
+    swapchain->surface_handle = own;
+    if ((chain_made = (void *)GetProcAddress(GetModuleHandleW(L"dcomp.dll"), MAKEINTRESOURCEA(5001))))
+        chain_made(own, iface);
+    return S_OK;
 }
 
 static void STDMETHODCALLTYPE d3d11_swapchain_wined3d_object_released(void *parent)
