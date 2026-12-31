@@ -186,6 +186,15 @@ enum error_codes
     E_SAX_WHITESPACEORQUESTIONMARK = 0xc00ce520,
     E_SAX_UNEXPECTEDENDTAG = 0xc00ce552,
     E_SAX_DUPLICATEATTRIBUTE = 0xc00ce554,
+    E_SAX_MULTIPLEROOTS = 0xc00ce555,
+    E_SAX_BADCHARDATA = 0xc00ce508,
+    E_SAX_EXPECTINGSLASHEND = 0xc00ce513,
+    E_SAX_UNCLOSEDSTARTTAG = 0xc00ce55e,
+    E_SAX_UNCLOSEDSTRING = 0xc00ce560,
+    E_SAX_UNCLOSEDCOMMENT = 0xc00ce561,
+    E_SAX_UNCLOSEDDECL = 0xc00ce562,
+    E_SAX_UNCLOSEDELEMENT = 0xc00ce553,
+    E_SAX_BADXMLDECLATTR = 0xc00ce56c,
     E_SAX_INVALIDATROOTLEVEL = 0xc00ce556,
     E_SAX_BAD_XMLDECL = 0xc00ce557,
     E_SAX_MISSINGROOT = 0xc00ce558,
@@ -321,61 +330,77 @@ struct saxreader_feature_pair
 {
     enum saxreader_feature feature;
     const WCHAR *name;
+    MSXML_VERSION first, last;
+    bool on;
 };
 
 static const struct saxreader_feature_pair saxreader_feature_map[] = {
-    { ExhaustiveErrors, L"exhaustive-errors" },
-    { ExternalGeneralEntities, L"http://xml.org/sax/features/external-general-entities" },
-    { ExternalParameterEntities, L"http://xml.org/sax/features/external-parameter-entities" },
-    { LexicalHandlerParEntities, L"http://xml.org/sax/features/lexical-handler/parameter-entities" },
-    { NamespacePrefixes, L"http://xml.org/sax/features/namespace-prefixes" },
-    { Namespaces, L"http://xml.org/sax/features/namespaces" },
-    { NormalizeLineBreaks, L"normalize-line-breaks" },
-    { ProhibitDTD, L"prohibit-dtd" },
-    { SchemaValidation, L"schema-validation" },
+    { ExhaustiveErrors, L"exhaustive-errors", MSXML4, MSXML6 },
+    { ForcedResync, L"forced-resync", MSXML6, MSXML6, true },
+    { ExternalGeneralEntities, L"http://xml.org/sax/features/external-general-entities", MSXML_DEFAULT, MSXML6 },
+    { ExternalParameterEntities, L"http://xml.org/sax/features/external-parameter-entities", MSXML_DEFAULT, MSXML6 },
+    { LexicalHandlerParEntities, L"http://xml.org/sax/features/lexical-handler/parameter-entities", MSXML4, MSXML6, true },
+    { NamespacePrefixes, L"http://xml.org/sax/features/namespace-prefixes", MSXML_DEFAULT, MSXML6, true },
+    { Namespaces, L"http://xml.org/sax/features/namespaces", MSXML_DEFAULT, MSXML6, true },
+    { NormalizeLineBreaks, L"normalize-line-breaks", MSXML_DEFAULT, MSXML3, true },
+    { PreserveSystemIndentifiers, L"preserve-system-identifiers", MSXML6, MSXML6 },
+    { ProhibitDTD, L"prohibit-dtd", MSXML_DEFAULT, MSXML6 },
+    { SchemaValidation, L"schema-validation", MSXML4, MSXML6 },
+    { ServerHttpRequest, L"server-http-request", MSXML_DEFAULT, MSXML6 },
+    { UseInlineSchema, L"use-inline-schema", MSXML6, MSXML6 },
+    { UseSchemaLocation, L"use-schema-location", MSXML6, MSXML6 },
 };
 
-static enum saxreader_feature get_saxreader_feature(const WCHAR *name)
+static enum saxreader_feature get_saxreader_feature(MSXML_VERSION version, const WCHAR *name)
 {
-    int min, max, n, c;
-
-    min = 0;
-    max = ARRAY_SIZE(saxreader_feature_map) - 1;
-
-    while (min <= max)
+    for (unsigned int i = 0; i < ARRAY_SIZE(saxreader_feature_map); ++i)
     {
-        n = (min+max)/2;
+        const struct saxreader_feature_pair *pair = &saxreader_feature_map[i];
 
-        c = wcscmp(saxreader_feature_map[n].name, name);
-        if (!c)
-            return saxreader_feature_map[n].feature;
-
-        if (c > 0)
-            max = n-1;
-        else
-            min = n+1;
+        if (!wcscmp(pair->name, name))
+            return version >= pair->first && version <= pair->last ? pair->feature : FeatureUnknown;
     }
 
     return FeatureUnknown;
 }
 
+static unsigned int get_saxreader_default_features(MSXML_VERSION version)
+{
+    /* what later versions do cannot be switched off */
+    unsigned int features = NormalizeLineBreaks | (version >= MSXML6 ? ProhibitDTD : 0);
+
+    for (unsigned int i = 0; i < ARRAY_SIZE(saxreader_feature_map); ++i)
+    {
+        const struct saxreader_feature_pair *pair = &saxreader_feature_map[i];
+
+        if (pair->on && version >= pair->first && version <= pair->last)
+            features |= pair->feature;
+    }
+
+    return features;
+}
+
 static const WCHAR empty_str;
 
-typedef struct
+struct ns
 {
     BSTR prefix;
     BSTR uri;
-} ns;
+};
 
-typedef struct
+struct element
 {
     struct list entry;
-    BSTR prefix;
-    BSTR local;
-    BSTR qname;
-    ns *ns; /* namespaces defined in this particular element */
-    int ns_count;
-} element_entry;
+    struct name name;
+    BSTR uri;
+
+    struct
+    {
+        struct ns *entries;
+        size_t count;
+        size_t capacity;
+    } ns;
+};
 
 enum saxhandler_type
 {
@@ -460,6 +485,7 @@ struct saxreader
     int max_xml_size;
     BSTR empty_bstr;
     MSXML_VERSION version;
+    bool text_input;    /* it is a text in memory, no matter what encoding it says it has */
 };
 
 static HRESULT saxreader_put_handler(struct saxreader *reader, enum saxhandler_type type, void *ptr, bool vb)
@@ -566,65 +592,130 @@ static const char *saxreader_get_encoding_name(enum xmlencoding encoding)
     return names[encoding];
 }
 
+/* The names of encodings Windows knows (measured with build/apptest/apps/domerr.cpp), by code page; 1200 for all with more than one byte for each letter */
 static bool saxreader_get_encoding_codepage(const WCHAR *name, UINT *codepage)
 {
     static const struct
     {
-        const WCHAR *name;
         UINT codepage;
+        const char *names;
     }
     encodings[] =
     {
-        { L"gbk", 936 },
-        { L"gb2312", 936 },
-        { L"us-ascii", 20127 },
-        { L"iso8859-1", 28591 },
-        { L"iso-8859-1", 28591 },
-        { L"iso-8859-2", 28592 },
-        { L"iso-8859-3", 28593 },
-        { L"iso-8859-4", 28594 },
-        { L"iso-8859-5", 28595 },
-        { L"iso-8859-6", 28596 },
-        { L"iso-8859-7", 28597 },
-        { L"iso-8859-8", 28598 },
-        { L"iso-8859-9", 28599 },
-        { L"windows-1250", 1250 },
-        { L"windows-1251", 1251 },
-        { L"windows-1252", 1252 },
-        { L"windows-1253", 1253 },
-        { L"windows-1254", 1254 },
-        { L"windows-1255", 1255 },
-        { L"windows-1256", 1256 },
-        { L"windows-1257", 1257 },
-        { L"windows-1258", 1258 },
+        { 20127, "ansi_x3.4-1968 ansi_x3.4-1986 ascii cp367 csascii ibm367 iso_646.irv:1991 iso646-us iso-ir-6 us us-ascii" },
+        {  1252, "cp819 csisolatin1 ibm819 iso_8859-1 iso_8859-1:1987 iso8859-1 iso-ir-100 l1 latin1 windows-1252 x-ansi" },
+        { 28591, "iso-8859-1" },
+        { 28592, "csisolatin2 iso_8859-2 iso_8859-2:1987 iso8859-2 iso-8859-2 iso-ir-101 l2 latin2" },
+        { 28593, "csisolatin3 iso_8859-3 iso_8859-3:1988 iso-8859-3 iso-ir-109 l3 latin3" },
+        { 28594, "csisolatin4 iso_8859-4 iso_8859-4:1988 iso-8859-4 iso-ir-110 l4 latin4" },
+        { 28595, "csisolatincyrillic cyrillic iso_8859-5 iso_8859-5:1988 iso-8859-5 iso-ir-144" },
+        { 28596, "arabic csisolatinarabic ecma-114 iso_8859-6 iso_8859-6:1987 iso-8859-6 iso-ir-127" },
+        { 28597, "csisolatingreek ecma-118 elot_928 greek greek8 iso_8859-7 iso_8859-7:1987 iso-8859-7 iso-ir-126" },
+        { 28598, "csisolatinhebrew hebrew iso_8859-8 iso_8859-8:1988 iso-8859-8 iso-8859-8-i iso-ir-138 logical visual" },
+        { 28599, "iso-8859-9" },
+        {  1254, "csisolatin5 iso_8859-9 iso_8859-9:1989 iso-ir-148 l5 latin5 windows-1254" },
+        { 28603, "iso-8859-13" },
+        { 28605, "csisolatin9 iso_8859-15 iso-8859-15 l9 latin9" },
+        {   874, "dos-874 iso-8859-11 tis-620 windows-874" },
+        {  1250, "windows-1250 x-cp1250" },
+        {  1251, "windows-1251 x-cp1251" },
+        {  1253, "windows-1253" },
+        {  1255, "windows-1255" },
+        {  1256, "cp1256 windows-1256" },
+        {  1257, "windows-1257" },
+        {  1258, "windows-1258" },
+        {   437, "437 cp437 cspc8codepage437 ibm437" },
+        {   708, "asmo-708" },
+        {   720, "dos-720" },
+        {   737, "ibm737" },
+        {   775, "ibm775" },
+        {   850, "ccsid00858 cp00858 cp850 cp858 ibm00858 ibm850 pc-multilingual-850+euro" },
+        {   852, "cp852 ibm852" },
+        {   855, "cp855 ibm855" },
+        {   857, "cp857 ibm857" },
+        {   860, "cp860 ibm860" },
+        {   861, "cp861 ibm861" },
+        {   862, "cp862 dos-862 ibm862" },
+        {   863, "cp863 ibm863" },
+        {   864, "cp864 ibm864" },
+        {   865, "cp865 ibm865" },
+        {   866, "cp866 ibm866" },
+        {   869, "cp869 ibm869" },
+        { 20866, "cskoi8r koi koi8-r koi8r" },
+        { 21866, "koi8-ru koi8-u" },
+        { 10000, "macintosh" },
+        { 10006, "x-mac-greek" },
+        { 10007, "x-mac-cyrillic" },
+        { 10029, "x-mac-ce" },
+        { 10079, "x-mac-icelandic" },
+        { 10081, "x-mac-turkish" },
+        {   932, "csshiftjis cswindows31j ms_kanji shift_jis shift-jis sjis x-ms-cp932 x-sjis" },
+        { 20932, "cseucpkdfmtjapanese euc-jp extended_unix_code_packed_format_for_japanese x-euc x-euc-jp" },
+        {   936, "chinese cn-gb csgb2312 csiso58gb231280 euc-cn gb_2312-80 gb18030 gb2312 gbk iso-ir-58 x-cp20936 x-euc-cn" },
+        {   949, "cseuckr csksc56011987 euc-kr iso-ir-149 korean ks_c_5601 ks_c_5601_1987 ks_c_5601-1987 ks_c_5601-1989 ksc_5601 ksc5601 x-cp20949" },
+        {   950, "big5 big5-hkscs cn-big5 csbig5 x-x-big5" },
+        {  1361, "johab" },
+        { 65001, "utf-8 unicode-1-1-utf-8 unicode-2-0-utf-8 x-unicode-2-0-utf-8" },
+        {  1200, "utf-16 utf-16le utf-16be unicode ucs-2 iso-10646-ucs-2 ucs-4" },
     };
+    const int len = lstrlenW(name);
+    char ascii[64];
+    int i;
 
-    for (int i = 0; i < ARRAYSIZE(encodings); ++i)
+    if (!len || len >= ARRAYSIZE(ascii)) return false;
+    for (i = 0; i <= len; ++i)
     {
-        if (!wcsicmp(name, encodings[i].name))
+        if (name[i] == ' ' || name[i] > 0x7e) return false;
+        ascii[i] = name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 'a' - 'A' : name[i];
+    }
+
+    for (i = 0; i < ARRAYSIZE(encodings); ++i)
+    {
+        const char *p = encodings[i].names;
+
+        while ((p = strstr(p, ascii)))
         {
-            *codepage = encodings[i].codepage;
-            return true;
+            if ((p == encodings[i].names || p[-1] == ' ') && (!p[len] || p[len] == ' '))
+            {
+                *codepage = encodings[i].codepage;
+                return *codepage == 1200 || IsValidCodePage(*codepage);
+            }
+            p += len;
         }
     }
 
     return false;
 }
 
-static bool saxreader_can_ignore_encoding(const WCHAR *encoding)
+/* MyOS (0311): the code page of a text in bytes, by what it says about itself; an error where MSXML cannot read it */
+HRESULT msxml_get_declared_codepage(const char *text, int len, UINT *codepage)
 {
-    static const WCHAR *encodings[] =
-    {
-        L"utf-16", L"utf-8"
-    };
+    WCHAR name[64];
+    int i, k = 0;
+    char quote;
 
-    for (int i = 0; i < ARRAYSIZE(encodings); ++i)
+    *codepage = CP_UTF8;
+    if (len >= 3 && !memcmp(text, "\xef\xbb\xbf", 3)) { text += 3; len -= 3; }
+    if (len < 6 || memcmp(text, "<?xml", 5) || !strchr(" \t\r\n", text[5])) return S_OK;
+
+    for (i = 5; i + 8 < len && text[i] != '?'; ++i)
     {
-        if (!wcsicmp(encoding, encodings[i]))
-            return true;
+        /* what stands in quotes is no name of an attribute */
+        if (text[i] == '"' || text[i] == '\'')
+        {
+            for (quote = text[i++]; i < len && text[i] != quote; ++i) ;
+            continue;
+        }
+        if (!strchr(" \t\r\n", text[i]) || memcmp(text + i + 1, "encoding", 8)) continue;
+
+        for (i += 9; i < len && strchr(" \t\r\n=", text[i]); ++i) ;
+        if (i >= len || (text[i] != '"' && text[i] != '\'')) return S_OK;
+        for (quote = text[i++]; i < len && text[i] != quote && k < ARRAYSIZE(name) - 1; ++i) name[k++] = (BYTE)text[i];
+        name[k] = 0;
+        if (!saxreader_get_encoding_codepage(name, codepage)) return E_SAX_INVALIDENCODING;
+        return *codepage == 1200 ? E_SAX_INVALIDSWITCH : S_OK;
     }
-
-    return false;
+    return S_OK;
 }
 
 typedef int (*p_converter)(UINT cp, const char *src, int src_size, WCHAR *buffer, int buffer_length);
@@ -641,7 +732,7 @@ static int convert_utf16be(UINT cp, const char *src, int src_size, WCHAR *buffer
     if (!buffer) return src_size / 2;
 
     for (int i = 0; i < size; ++i)
-        buffer[i] = src[i + 1] | src[i];
+        buffer[i] = (BYTE)src[2 * i] << 8 | (BYTE)src[2 * i + 1];
 
     return size;
 }
@@ -795,27 +886,77 @@ struct input_buffer
     size_t consumed;
     size_t raw_size;
     bool last_cr;
+    bool broken;        /* what follows in raw is no letter */
+    HRESULT problem;    /* with the encoding the text says it has */
 
     unsigned int chunk_size;
     struct list entities;
 };
 
+/* stands in the text for bytes that are no letter: it is not allowed anywhere */
+#define BROKEN_LETTER 0xffff
+
+/* the bytes of one letter in UTF-8; 0 if it is none, -1 if the rest of it is not there yet */
+static int utf8_letter_length(const BYTE *p, size_t size)
+{
+    const int count = p[0] < 0x80 ? 1 : p[0] < 0xc2 ? 0 : p[0] < 0xe0 ? 2 : p[0] < 0xf0 ? 3 : p[0] < 0xf5 ? 4 : 0;
+
+    for (int i = 1; i < count; ++i)
+    {
+        if (i >= size) return -1;
+        if ((p[i] & 0xc0) != 0x80) return 0;
+        if (i == 1 && ((p[0] == 0xe0 && p[1] < 0xa0) || (p[0] == 0xed && p[1] > 0x9f) || (p[0] == 0xf0 && p[1] < 0x90) || (p[0] == 0xf4 && p[1] > 0x8f))) return 0;
+    }
+
+    return count;
+}
+
+/* MyOS (0311): how many of the bytes are whole letters */
 static size_t convert_get_raw_length(struct input_buffer *buffer)
 {
     const struct encoded_buffer *raw = &buffer->raw;
-    size_t size = raw->written;
+    const BYTE *data = (const BYTE *)raw->data + raw->cur;
+    size_t size = raw->written - raw->cur, done = 0;
+    CPINFO info;
+    int count;
 
-    if (buffer->encoding == XML_ENCODING_UTF8 && buffer->code_page == CP_UTF8)
+    switch (buffer->encoding)
     {
-        /* Incomplete single byte char, look for a start byte of multibyte char. */
-        if (raw->data[size-1] & 0x80)
-        {
-            while (--size && !(raw->data[size] & 0xc0))
-                ;
-        }
+        case XML_ENCODING_UTF16BE:
+            return size & ~1;
+        case XML_ENCODING_UCS4BE:
+        case XML_ENCODING_UCS4LE:
+            return size & ~3;
+        case XML_ENCODING_UTF8:
+            break;
+        default:
+            return size;
     }
 
-    return size - raw->cur;
+    if (buffer->code_page == CP_UTF8)
+    {
+        while (done < size)
+        {
+            if ((count = utf8_letter_length(data + done, size - done)) <= 0)
+            {
+                buffer->broken = !count;
+                break;
+            }
+            done += count;
+        }
+        return done;
+    }
+
+    if (!GetCPInfo(buffer->code_page, &info) || info.MaxCharSize < 2)
+        return size;
+
+    while (done < size)
+    {
+        count = data[done] >= 0x80 && IsDBCSLeadByteEx(buffer->code_page, data[done]) ? 2 : 1;
+        if (count > size - done) break;
+        done += count;
+    }
+    return done;
 }
 
 enum saxreader_state
@@ -864,6 +1005,7 @@ struct saxlocator
 
     struct
     {
+        bool external; /* there is more of it that was not read */
         struct list attr_decls;
         struct list entities;
     } dtd;
@@ -871,6 +1013,8 @@ struct saxlocator
     struct input_buffer buffer;
     struct text_position start_document_position;
     HRESULT status;
+    struct text_position error; /* where, if not at the current place; line -1: nowhere */
+    bool duplicate;
 };
 
 static inline struct saxreader *impl_from_IVBSAXXMLReader(IVBSAXXMLReader *iface)
@@ -933,8 +1077,34 @@ static inline HRESULT get_feature_value(const struct saxreader *reader, enum sax
 
 static void saxreader_set_error(struct saxlocator *locator, HRESULT status)
 {
+    /* version 3 says so in names, too */
+    if (locator->buffer.broken && locator->saxreader->version < MSXML4 && locator->buffer.utf16.data
+            && ((const WCHAR *)locator->buffer.utf16.data)[locator->buffer.utf16.cur] == BROKEN_LETTER)
+        status = E_SAX_BADCHARDATA;
+
     if (locator->status == S_OK)
         locator->status = status;
+}
+
+static void saxreader_set_error_at(struct saxlocator *locator, const struct text_position *position, int moved, HRESULT status)
+{
+    if (locator->status != S_OK)
+        return;
+
+    locator->status = status;
+    locator->error = *position;
+    locator->error.column = max(locator->error.column + moved, 1);
+}
+
+/* the text ends: that is nowhere for the old parser */
+static void saxreader_set_error_nowhere(struct saxlocator *locator, HRESULT status)
+{
+    static const struct text_position nowhere = { -1, 0 };
+
+    if (locator->saxreader->version < MSXML4)
+        saxreader_set_error_at(locator, &nowhere, 0, status);
+    else
+        saxreader_set_error(locator, status);
 }
 
 static BSTR saxreader_alloc_string(struct saxlocator *locator, const WCHAR *str)
@@ -962,23 +1132,7 @@ static bool is_namespaces_enabled(const struct saxreader *reader)
     return (reader->version < MSXML4) || (reader->features & Namespaces);
 }
 
-static void free_element_entry(element_entry *element)
-{
-    int i;
-
-    for (i=0; i<element->ns_count;i++)
-    {
-        SysFreeString(element->ns[i].prefix);
-        SysFreeString(element->ns[i].uri);
-    }
-
-    SysFreeString(element->prefix);
-    SysFreeString(element->local);
-    SysFreeString(element->qname);
-
-    free(element->ns);
-    free(element);
-}
+static void saxreader_free_element(struct element *element);
 
 static HRESULT WINAPI ivbsaxattributes_QueryInterface(IVBSAXAttributes *iface, REFIID riid, void **obj)
 {
@@ -1438,29 +1592,73 @@ static HRESULT WINAPI isaxattributes_getIndexFromQName(ISAXAttributes *iface, co
     return attr ? S_OK : E_INVALIDARG;
 }
 
+static bool bstr_equal(BSTR s1, BSTR s2);
+
+/* what the DTD says about an attribute of the element that begins */
+static HRESULT saxlocator_return_type(const struct saxlocator *locator, const struct attribute *attr, const WCHAR **type, int *length)
+{
+    const struct element *element = LIST_ENTRY(list_head(&locator->elements), struct element, entry);
+    const struct attlist_decl *decl;
+
+    if (!attr || !type || !length)
+        return E_INVALIDARG;
+
+    *type = L"CDATA";
+    *length = 5;
+
+    if (list_empty(&locator->elements))
+        return S_OK;
+
+    LIST_FOR_EACH_ENTRY(decl, &locator->dtd.attr_decls, struct attlist_decl, entry)
+    {
+        if (!bstr_equal(decl->name, element->name.qname))
+            continue;
+
+        for (size_t i = 0; i < decl->count; ++i)
+        {
+            if (!decl->attributes[i].type || !bstr_equal(decl->attributes[i].name.qname, attr->qname))
+                continue;
+            *type = decl->attributes[i].type;
+            *length = SysStringLen(decl->attributes[i].type);
+            return S_OK;
+        }
+    }
+
+    return S_OK;
+}
+
 static HRESULT WINAPI isaxattributes_getType(ISAXAttributes *iface, int index, const WCHAR **type,
         int *length)
 {
-    FIXME("%p, %d, %p, %p stub\n", iface, index, type, length);
+    struct saxlocator *locator = impl_from_ISAXAttributes(iface);
 
-    return E_NOTIMPL;
+    TRACE("%p, %d, %p, %p.\n", iface, index, type, length);
+
+    return saxlocator_return_type(locator, saxlocator_get_attribute(locator, index), type, length);
 }
 
 static HRESULT WINAPI isaxattributes_getTypeFromName(ISAXAttributes *iface, const WCHAR *uri,
         int uri_length, const WCHAR *name, int name_length, const WCHAR **type, int *type_length)
 {
-    FIXME("%p, %s, %d, %s, %d, %p, %p stub\n", iface, debugstr_w(uri), uri_length, debugstr_w(name),
+    struct saxlocator *locator = impl_from_ISAXAttributes(iface);
+    int index;
+
+    TRACE("%p, %s, %d, %s, %d, %p, %p.\n", iface, debugstr_w(uri), uri_length, debugstr_w(name),
             name_length, type, type_length);
 
-    return E_NOTIMPL;
+    return saxlocator_return_type(locator, saxlocator_get_attribute_by_name(locator, uri, uri_length, name, name_length, &index),
+            type, type_length);
 }
 
 static HRESULT WINAPI isaxattributes_getTypeFromQName(ISAXAttributes *iface, const WCHAR *name,
         int name_length, const WCHAR **type, int *type_length)
 {
-    FIXME("%p, %s, %d, %p, %p stub\n", iface, debugstr_w(name), name_length, type, type_length);
+    struct saxlocator *locator = impl_from_ISAXAttributes(iface);
+    int index;
 
-    return E_NOTIMPL;
+    TRACE("%p, %s, %d, %p, %p.\n", iface, debugstr_w(name), name_length, type, type_length);
+
+    return saxlocator_return_type(locator, saxlocator_get_attribute_by_qname(locator, name, name_length, &index), type, type_length);
 }
 
 static HRESULT WINAPI isaxattributes_getValue(ISAXAttributes *iface, int index, const WCHAR **value,
@@ -1750,7 +1948,7 @@ static ULONG WINAPI isaxlocator_Release(ISAXLocator *iface)
 
     if (!refcount)
     {
-        element_entry *element, *element2;
+        struct element *element, *element2;
 
         SysFreeString(locator->xmlns_uri);
         SysFreeString(locator->xml_uri);
@@ -1760,10 +1958,10 @@ static ULONG WINAPI isaxlocator_Release(ISAXLocator *iface)
         free(locator->attributes.entries);
 
         /* element stack */
-        LIST_FOR_EACH_ENTRY_SAFE(element, element2, &locator->elements, element_entry, entry)
+        LIST_FOR_EACH_ENTRY_SAFE(element, element2, &locator->elements, struct element, entry)
         {
             list_remove(&element->entry);
-            free_element_entry(element);
+            saxreader_free_element(element);
         }
 
         encoded_buffer_cleanup(&locator->buffer.utf16);
@@ -1943,15 +2141,13 @@ static void saxreader_convert_input(struct saxlocator *locator, bool switch_enco
 
     if (switch_encoding)
     {
-        size = raw->cur;
         raw->cur = 0;
-    }
-    else
-    {
-        size = convert_get_raw_length(&locator->buffer);
+        locator->buffer.broken = false;
     }
 
-    read = locator->buffer.converter(locator->buffer.code_page, raw->data + raw->cur, size, NULL, 0);
+    size = convert_get_raw_length(&locator->buffer);
+
+    read = size ? locator->buffer.converter(locator->buffer.code_page, raw->data + raw->cur, size, NULL, 0) : 0;
 
     if (saxreader_reserve_buffer(locator, utf16, (read + 1) * sizeof(WCHAR)))
     {
@@ -1980,6 +2176,18 @@ static void saxreader_more(struct saxlocator *locator)
     struct encoded_buffer *utf16 = &locator->buffer.utf16;
     struct encoded_buffer *raw = &locator->buffer.raw;
     ULONG read = 0, size;
+
+    /* what is no letter stops the parser in its place, as a letter that is not allowed */
+    if (locator->buffer.broken)
+    {
+        if (!((WCHAR *)utf16->data)[utf16->cur] && saxreader_reserve_buffer(locator, utf16, 2 * sizeof(WCHAR)))
+        {
+            ((WCHAR *)utf16->data)[utf16->cur] = BROKEN_LETTER;
+            ((WCHAR *)utf16->data)[utf16->cur + 1] = 0;
+            utf16->written = (utf16->cur + 1) * sizeof(WCHAR);
+        }
+        return;
+    }
 
     if (locator->buffer.encoding == XML_ENCODING_UTF16LE)
     {
@@ -2016,8 +2224,7 @@ static void saxreader_shrink(struct saxlocator *locator)
     if (buffer->cur > 3 * locator->buffer.chunk_size / 8)
     {
         size = buffer->written - buffer->cur * sizeof(WCHAR);
-        if (size)
-            memmove(buffer->data, (WCHAR *)buffer->data + buffer->cur, size);
+        memmove(buffer->data, (WCHAR *)buffer->data + buffer->cur, size + sizeof(WCHAR));
 
         buffer->written = size;
         buffer->cur = 0;
@@ -2035,8 +2242,8 @@ static WCHAR *saxreader_get_ptr(struct saxlocator *locator)
 static WCHAR saxreader_get_char(struct saxlocator *locator, int pos)
 {
     struct encoded_buffer *buffer = &locator->buffer.utf16;
-    if (buffer->written - buffer->cur < pos * sizeof(WCHAR)) return 0;
-    return *(WCHAR *)(buffer->data + buffer->cur + pos * sizeof(WCHAR));
+    if (buffer->written / sizeof(WCHAR) <= buffer->cur + pos) return 0;
+    return ((WCHAR *)buffer->data)[buffer->cur + pos];
 }
 
 static WCHAR *saxreader_get_ptr_noread(struct saxlocator *locator)
@@ -2055,7 +2262,7 @@ static void saxreader_update_position(struct saxlocator *locator, WCHAR ch)
         ++input->position.line;
         input->position.column = 1;
     }
-    else if (!(input->last_cr && ch == '\n'))
+    else if (!(input->last_cr && ch == '\n') && (locator->saxreader->version < MSXML4 || !IS_LOW_SURROGATE(ch))) /* two halves are one letter in the newer versions */
     {
         ++input->position.column;
     }
@@ -2141,15 +2348,52 @@ static bool saxreader_cmp(struct saxlocator *locator, const WCHAR *str)
     return true;
 }
 
+static HRESULT saxreader_error_of_version(MSXML_VERSION version, HRESULT hr)
+{
+    static const struct { HRESULT old, now; } errors[] =
+    {
+        { E_SAX_UNDEFINEDREF,           0xc00cee47 }, { E_SAX_INFINITEREFLOOP,     0xc00cee45 }, { E_SAX_UNDECLAREDPREFIX,    0xc00cee65 },
+        { E_SAX_MISSINGEQUALS,          0xc00cee25 }, { E_SAX_MISSINGQUOTE,        0xc00cee24 }, { E_SAX_COMMENTSYNTAX,       0xc00cee2f },
+        { E_SAX_BADSTARTNAMECHAR,       0xc00cee61 }, { E_SAX_BADNAMECHAR,         0xc00cee61 }, { E_SAX_BADCHARINSTRING,     0xc00cee26 },
+        { E_SAX_MISSINGWHITESPACE,      0xc00cee21 }, { E_SAX_EXPECTINGTAGEND,     0xc00cee23 }, { E_SAX_MISSINGSEMICOLON,    0xc00cee22 },
+        { E_SAX_BADCHARINENTREF,        0xc00cee2c }, { E_SAX_EXPECTINGCLOSEQUOTE, 0xc00cee24 }, { E_SAX_MULTIPLE_COLONS,     0xc00cee62 },
+        { E_SAX_INVALID_UNICODE,        0xc00cee2b }, { E_SAX_WHITESPACEORQUESTIONMARK, 0xc00cee23 }, { E_SAX_UNEXPECTEDENDTAG, 0xc00cee61 },
+        { E_SAX_DUPLICATEATTRIBUTE,     0xc00cee3c }, { E_SAX_MULTIPLEROOTS,       0xc00cee3a }, { E_SAX_INVALIDATROOTLEVEL,  0xc00cee2d },
+        { E_SAX_BAD_XMLDECL,            0xc00cee40 }, { E_SAX_MISSINGROOT,         0xc00cee3a }, { E_SAX_UNEXPECTED_EOF,      0xc00cee01 },
+        { E_SAX_INVALID_CDATACLOSINGTAG, 0xc00cee4d }, { E_SAX_UNCLOSEDPI,         0xc00cee4a }, { E_SAX_UNCLOSEDENDTAG,      0xc00cee23 },
+        { E_SAX_BADCHARDATA,            0xc00cee2b }, { E_SAX_UNCLOSEDCOMMENT,     0xc00cee2f }, { E_SAX_UNCLOSEDSTRING,      0xc00cee01 },
+        { E_SAX_UNCLOSEDELEMENT,        0xc00cee01 }, { E_SAX_UNCLOSEDSTARTTAG,    0xc00cee01 }, { E_SAX_UNCLOSEDDECL,        0xc00cee01 },
+        { E_SAX_EXPECTINGSLASHEND,      0xc00cee23 }, { E_SAX_BADXMLDECLATTR,      0xc00cee40 },
+        { E_SAX_UNCLOSEDCDATA,          0xc00cee2e }, { E_SAX_BADDECLNAME,         0xc00cee2d }, { E_SAX_RESERVEDNAMESPACE,   0xc00cee67 },
+        { E_SAX_ENDTAGMISMATCH,         0xc00cee3b }, { E_SAX_INVALIDENCODING,     0xc00cee02 }, { E_SAX_INVALIDSWITCH,       0xc00cee03 },
+        { E_SAX_BADXMLCASE,             0xc00cee3d }, { E_SAX_INVALID_STANDALONE,  0xc00cee40 }, { E_SAX_INVALID_VERSION,     0xc00cee40 },
+    };
+
+    if (version < MSXML6)
+        return hr;
+
+    for (unsigned int i = 0; i < ARRAY_SIZE(errors); ++i)
+        if (errors[i].old == hr) return errors[i].now;
+
+    return hr;
+}
+
 static void saxreader_fatal_error(struct saxlocator *locator)
 {
     struct saxerrorhandler_iface *handler = saxreader_get_errorhandler(locator->saxreader);
+    const HRESULT error = locator->status; /* the texts belong to these numbers */
+
+    locator->status = saxreader_error_of_version(locator->saxreader->version, error);
+    if (!locator->error.line)
+        locator->error = locator->buffer.position;
+    locator->line = max(locator->error.line, 0);
+    locator->column = max(locator->error.column, 0);
 
     if (saxreader_has_handler(locator, SAXErrorHandler))
     {
         WCHAR msg[1024];
 
-        if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_FROM_HMODULE, MSXML_hInstance, locator->status, 0,
+        if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_FROM_HMODULE, MSXML_hInstance, error, 0,
                 msg, ARRAY_SIZE(msg), NULL))
         {
             *msg = 0;
@@ -2168,29 +2412,10 @@ static void saxreader_fatal_error(struct saxlocator *locator)
     }
 }
 
-struct ns
-{
-    BSTR prefix;
-    BSTR uri;
-};
-
-struct element
-{
-    struct list entry;
-    struct name name;
-    BSTR uri;
-
-    struct
-    {
-        struct ns *entries;
-        size_t count;
-        size_t capacity;
-    } ns;
-};
-
 static HRESULT saxlocator_callback_result(struct saxlocator *locator, HRESULT hr)
 {
     if (locator->saxreader->version >= MSXML4) return FAILED(hr) ? hr : S_OK;
+    if (hr != S_OK && locator->status == S_OK) locator->error.line = locator->error.column = -1;
     return hr;
 }
 
@@ -2215,7 +2440,7 @@ static void saxlocator_put_document_locator(struct saxlocator *locator)
     }
 
     if (FAILED(hr))
-        locator->status = hr;
+        locator->status = saxlocator_callback_result(locator, hr);
 }
 
 static void saxlocator_start_document(struct saxlocator *locator)
@@ -2901,7 +3126,7 @@ static void saxreader_parse_versioninfo(struct saxlocator *locator)
     WCHAR q[2] = { 0 };
 
     if (!saxreader_cmp(locator, L"version"))
-        return saxreader_set_error(locator, E_SAX_BAD_XMLDECL);
+        return saxreader_set_error(locator, E_SAX_BADXMLDECLATTR);
 
     saxreader_parse_eq(locator);
     if (!(q[0] = saxreader_is_quote(locator)))
@@ -2944,7 +3169,7 @@ static void saxreader_parse_encdecl(struct saxlocator *locator)
     saxreader_skip(locator, 1);
 
     ch = *saxreader_get_ptr(locator);
-    while (ch != *q)
+    while (ch && ch != *q && locator->status == S_OK)
     {
         saxreader_string_append(locator, &buffer, &ch, 1);
         saxreader_skip(locator, 1);
@@ -2957,15 +3182,17 @@ static void saxreader_parse_encdecl(struct saxlocator *locator)
     locator->saxreader->xmldecl_encoding = saxreader_string_to_bstr(locator, &buffer);
     TRACE("encoding name %s\n", debugstr_w(locator->saxreader->xmldecl_encoding));
 
-    /* Switch encoding only in UTF-8 -> mbtowc-able direction. */
+    /* A text in memory is what it is. Bytes have to be what they say, and only code pages can take the place of UTF-8. */
 
-    if (locator->buffer.encoding == XML_ENCODING_UTF8)
-    {
-        if (saxreader_get_encoding_codepage(locator->saxreader->xmldecl_encoding, &codepage))
-            saxreader_switch_encoding(locator, codepage);
-        else if (!saxreader_can_ignore_encoding(locator->saxreader->xmldecl_encoding))
-            FIXME("Unsupported encoding %s.\n", debugstr_w(locator->saxreader->xmldecl_encoding));
-    }
+    if (locator->saxreader->text_input)
+        return;
+
+    if (!saxreader_get_encoding_codepage(locator->saxreader->xmldecl_encoding, &codepage))
+        locator->buffer.problem = E_SAX_INVALIDENCODING;
+    else if ((codepage == 1200) == (locator->buffer.encoding == XML_ENCODING_UTF8))
+        locator->buffer.problem = E_SAX_INVALIDSWITCH;
+    else if (codepage != 1200 && codepage != CP_UTF8)
+        saxreader_switch_encoding(locator, codepage);
 }
 
 /* [32] SDDecl ::= S 'standalone' Eq (("'" ('yes' | 'no') "'") | ('"' ('yes' | 'no') '"')) */
@@ -3012,6 +3239,9 @@ static void saxreader_parse_xmldecl(struct saxlocator *locator)
 
     if (saxreader_cmp(locator, L"?>"))
         return;
+
+    if (locator->saxreader->version < MSXML4 && !saxreader_is_space(*saxreader_get_ptr(locator)))
+        return saxreader_set_error(locator, E_SAX_WHITESPACEORQUESTIONMARK);
 
     saxreader_parse_encdecl(locator);
 
@@ -3406,6 +3636,12 @@ static void saxreader_free_name(struct name *name)
 
 static void saxreader_free_element(struct element *element)
 {
+    for (size_t i = 0; i < element->ns.count; ++i)
+    {
+        SysFreeString(element->ns.entries[i].prefix);
+        SysFreeString(element->ns.entries[i].uri);
+    }
+    free(element->ns.entries);
     saxreader_free_name(&element->name);
     free(element);
 }
@@ -3475,7 +3711,11 @@ static void saxreader_add_attribute(struct saxlocator *locator, const struct nam
         return;
 
     if (saxreader_has_attribute(locator, name->qname))
-        return saxreader_set_error(locator, E_SAX_DUPLICATEATTRIBUTE);
+    {
+        /* said at the end of the tag */
+        locator->duplicate = true;
+        return;
+    }
 
     if (!saxreader_array_reserve(locator, (void **)&locator->attributes.entries, &locator->attributes.capacity,
             locator->attributes.count + 1, sizeof(*locator->attributes.entries)))
@@ -3597,8 +3837,7 @@ static void saxreader_parse_charref(struct saxlocator *locator, struct string_bu
             else
                 return saxreader_set_error(locator, E_SAX_BADCHARINENTREF);
 
-            if (ch > 0x10ffff)
-                return saxreader_set_error(locator, E_SAX_INVALID_UNICODE);
+            if (ch > 0x10ffff) ch = 0x110000;
 
             saxreader_skip(locator, 1);
             ptr = saxreader_get_ptr(locator);
@@ -3612,18 +3851,18 @@ static void saxreader_parse_charref(struct saxlocator *locator, struct string_bu
                 return saxreader_set_error(locator, E_SAX_BADCHARINENTREF);
 
             ch = ch*10 + *ptr - '0';
+            if (ch > 0x10ffff) ch = 0x110000;
+
             saxreader_skip(locator, 1);
             ptr = saxreader_get_ptr(locator);
-
-            if (ch > 0x10ffff)
-                return saxreader_set_error(locator, E_SAX_INVALID_UNICODE);
         }
     }
-    /* For the closing ';' */
-    saxreader_skip(locator, 1);
 
     if (!saxreader_is_char(ch))
         return saxreader_set_error(locator, E_SAX_INVALID_UNICODE);
+
+    /* For the closing ';' */
+    saxreader_skip(locator, 1);
 
     len = saxreader_convert_u32_to_u16(ch, u16);
     saxreader_string_append(locator, buffer, u16, len);
@@ -3686,6 +3925,18 @@ static void saxreader_stringify_entity(struct saxlocator *locator, struct string
     }
 }
 
+/* a character no document may have, at the current place */
+static bool saxreader_is_forbidden(struct saxlocator *locator, WCHAR ch)
+{
+    if (ch < 0x20 && ch != '\t' && ch != '\r' && ch != '\n') return true;
+    if (ch == 0xfffe || ch == 0xffff) return true;
+
+    /* the halves of a letter belong together */
+    if (locator->buffer.utf16.cur)
+        return IS_LOW_SURROGATE(ch) != IS_HIGH_SURROGATE(((const WCHAR *)locator->buffer.utf16.data)[locator->buffer.utf16.cur - 1]);
+    return false;
+}
+
 /* [10] AttValue ::= '"' ([^<&"] | Reference)* '"'
         |  "'" ([^<&'] | Reference)* "'" */
 static BSTR saxreader_parse_attvalue(struct saxlocator *locator)
@@ -3693,6 +3944,7 @@ static BSTR saxreader_parse_attvalue(struct saxlocator *locator)
     struct string_buffer buffer = { 0 };
     struct text_position position;
     WCHAR quote[2] = { 0 }, ch;
+    struct text_position start;
     BSTR name;
 
     if (!(quote[0] = saxreader_is_quote(locator)))
@@ -3701,6 +3953,7 @@ static BSTR saxreader_parse_attvalue(struct saxlocator *locator)
         return NULL;
     }
     saxreader_skip(locator, 1);
+    start = locator->buffer.position;
 
     /* All references are resolved */
 
@@ -3709,9 +3962,19 @@ static BSTR saxreader_parse_attvalue(struct saxlocator *locator)
         if (saxreader_cmp(locator, quote))
             break;
 
-        if (saxreader_cmp(locator, L"<"))
+        ch = *saxreader_get_ptr(locator);
+        if (!ch)
         {
-            saxreader_set_error(locator, E_SAX_BADCHARINSTRING);
+            if (locator->saxreader->version < MSXML4)
+                saxreader_set_error_at(locator, &start, 0, E_SAX_UNCLOSEDSTRING);
+            else
+                saxreader_set_error(locator, E_SAX_UNEXPECTED_EOF);
+            break;
+        }
+
+        if (ch == '<' || saxreader_is_forbidden(locator, ch))
+        {
+            saxreader_set_error(locator, ch == '<' ? E_SAX_BADCHARINSTRING : E_SAX_BADCHARDATA);
             break;
         }
 
@@ -3723,12 +3986,20 @@ static BSTR saxreader_parse_attvalue(struct saxlocator *locator)
         {
             /* Skip '&' */
             saxreader_skip(locator, 1);
+            position = locator->buffer.position;
 
             saxreader_parse_name(locator, &name);
             if (saxreader_cmp(locator, L";"))
-                saxreader_stringify_entity(locator, &buffer, name);
+            {
+                if (name && !saxreader_get_predefined_entity(name) && !saxreader_get_entity(locator, name))
+                    saxreader_set_error_at(locator, &position, 0, E_SAX_UNDEFINEDREF);
+                else if (name)
+                    saxreader_stringify_entity(locator, &buffer, name);
+            }
             else
-                saxreader_set_error(locator, E_SAX_INVALID_UNICODE);
+            {
+                saxreader_set_error(locator, E_SAX_MISSINGSEMICOLON);
+            }
             SysFreeString(name);
         }
         else
@@ -3749,7 +4020,11 @@ static BSTR saxreader_parse_attvalue(struct saxlocator *locator)
         }
     }
 
-    if (locator->status != S_OK) return NULL;
+    if (locator->status != S_OK)
+    {
+        free(buffer.data);
+        return NULL;
+    }
 
     return saxreader_string_to_bstr(locator, &buffer);
 }
@@ -3774,10 +4049,12 @@ static void saxreader_parse_attribute(struct saxlocator *locator, struct element
     BSTR value;
     bool ns;
 
+    bool space;
+
     saxreader_parse_qname(locator, &name);
-    saxreader_skipspaces(locator);
+    space = saxreader_skipspaces(locator);
     if (!saxreader_cmp(locator, L"="))
-        saxreader_set_error(locator, E_SAX_MISSINGEQUALS);
+        saxreader_set_error(locator, space || locator->saxreader->version >= MSXML4 ? E_SAX_MISSINGEQUALS : E_SAX_BADNAMECHAR);
     saxreader_skipspaces(locator);
     value = saxreader_parse_attvalue(locator);
 
@@ -3822,13 +4099,29 @@ static void saxreader_parse_starttag(struct saxlocator *locator)
 {
     struct text_position position = { 0 };
     bool empty_element = false;
+    const bool old = locator->saxreader->version < MSXML4;
     struct element *element;
     struct name name;
+    bool space;
 
+    if (!*saxreader_get_ptr(locator))
+        return saxreader_set_error_nowhere(locator, E_SAX_MISSINGROOT);
+
+    position = locator->buffer.position;
     if (!saxreader_cmp(locator, L"<"))
         return saxreader_set_error(locator, E_SAX_INVALIDATROOTLEVEL);
 
+    if (old && !*saxreader_get_ptr(locator))
+        return saxreader_set_error_at(locator, &position, 0, E_SAX_UNCLOSEDDECL);
+    if (old && saxreader_peek(locator, L"/", 1))
+        return saxreader_set_error_at(locator, &position, 2, E_SAX_UNEXPECTEDENDTAG);
+    if (old && saxreader_peek(locator, L"!", 1))
+        return saxreader_set_error_at(locator, &position, 2, E_SAX_BADDECLNAME);
+
     saxreader_parse_qname(locator, &name);
+
+    if (old && !*saxreader_get_ptr(locator))
+        saxreader_set_error_at(locator, &locator->buffer.position, -1, E_SAX_UNCLOSEDSTARTTAG);
 
     if (bstr_startswith(name.prefix, L"xml", 3))
     {
@@ -3842,9 +4135,10 @@ static void saxreader_parse_starttag(struct saxlocator *locator)
         return;
     }
 
+    locator->duplicate = false;
     while (locator->status == S_OK)
     {
-        saxreader_skipspaces(locator);
+        space = saxreader_skipspaces(locator);
 
         if (saxreader_cmp(locator, L"/>"))
         {
@@ -3859,8 +4153,26 @@ static void saxreader_parse_starttag(struct saxlocator *locator)
             break;
         }
 
+        if (saxreader_cmp(locator, L"/"))
+        {
+            if (old && !*saxreader_get_ptr(locator))
+                saxreader_set_error_at(locator, &locator->buffer.position, -1, E_SAX_UNCLOSEDSTARTTAG);
+            else
+                saxreader_set_error(locator, E_SAX_EXPECTINGSLASHEND);
+            break;
+        }
+
+        if (!space)
+        {
+            saxreader_set_error(locator, E_SAX_MISSINGWHITESPACE);
+            break;
+        }
+
         saxreader_parse_attribute(locator, element);
     }
+
+    if (locator->duplicate)
+        saxreader_set_error(locator, E_SAX_DUPLICATEATTRIBUTE);
 
     /* Append default attributes from DTD. */
     saxreader_add_default_attributes(locator, element);
@@ -3914,7 +4226,10 @@ static void saxreader_parse_endtag(struct saxlocator *locator)
     }
 
     saxreader_free_name(&name);
-    saxreader_set_error(locator, hr);
+    if (FAILED(hr) && locator->saxreader->version < MSXML4)
+        saxreader_set_error_at(locator, &position, 0, hr);
+    else
+        saxreader_set_error(locator, hr);
 }
 
 static bool saxreader_is_xml_pi(BSTR name)
@@ -3936,16 +4251,23 @@ static void saxreader_parse_pi(struct saxlocator *locator)
 
     /* Skip '<?' */
     saxreader_skip(locator, 2);
+    position = locator->buffer.position;
     saxreader_parse_name_strict(locator, &target);
 
     if (saxreader_is_xml_pi(target))
     {
+        const bool lower = !wcscmp(target, L"xml");
+
         SysFreeString(target);
+        if (locator->saxreader->version < MSXML4)
+            return saxreader_set_error_at(locator, &position, 0, lower ? E_SAX_BAD_XMLDECL : E_SAX_BADXMLCASE);
         return saxreader_set_error(locator, E_SAX_PIDECLSYNTAX);
     }
 
     saxreader_skipspaces(locator);
     position = locator->buffer.position;
+    if (!*saxreader_get_ptr(locator))
+        position.column--;
 
     ch = *saxreader_get_ptr_noread(locator);
     while (ch && locator->status == S_OK)
@@ -3976,7 +4298,11 @@ static void saxreader_parse_pi(struct saxlocator *locator)
     }
 
     SysFreeString(target);
-    saxreader_set_error(locator, E_SAX_UNCLOSEDPI);
+    free(buffer.data);
+    if (locator->saxreader->version < MSXML4)
+        saxreader_set_error_at(locator, &position, 0, E_SAX_UNCLOSEDPI);
+    else
+        saxreader_set_error(locator, E_SAX_UNCLOSEDPI);
 }
 
 /* [15] Comment ::= '<!--' ((Char - '-') | ('-' (Char - '-')))* '-->' */
@@ -4024,7 +4350,10 @@ static void saxreader_parse_comment(struct saxlocator *locator)
     }
 
     free(buffer.data);
-    saxreader_set_error(locator, E_SAX_UNEXPECTED_EOF);
+    if (locator->saxreader->version < MSXML4)
+        saxreader_set_error_at(locator, &position, 0, E_SAX_UNCLOSEDCOMMENT);
+    else
+        saxreader_set_error(locator, E_SAX_UNCLOSEDCOMMENT);
 }
 
 static bool saxreader_predefined_entity(struct saxlocator *locator, const struct text_position *position, BSTR name)
@@ -4128,9 +4457,13 @@ static void saxreader_parse_reference(struct saxlocator *locator)
                 else
                     saxlocator_skipped_entity(locator, &position, entity->name);
             }
-            else
+            else if (locator->dtd.external)
             {
                 saxlocator_skipped_entity(locator, &position, str);
+            }
+            else
+            {
+                saxreader_set_error_at(locator, &position, locator->saxreader->version < MSXML4 ? 0 : SysStringLen(str), E_SAX_UNDEFINEDREF);
             }
         }
     }
@@ -4241,11 +4574,19 @@ static void saxreader_parse_chardata(struct saxlocator *locator)
     context.count = locator->buffer.consumed;
     context.ch = *saxreader_get_ptr(locator);
 
-    while (context.ch)
+    while (context.ch && locator->status == S_OK)
     {
+        struct text_position position = locator->buffer.position;
+
         if (saxreader_cmp(locator, L"]]>"))
         {
-            saxreader_set_error(locator, E_SAX_INVALID_CDATACLOSINGTAG);
+            saxreader_set_error_at(locator, &position, locator->saxreader->version < MSXML4 ? 0 : 2, E_SAX_INVALID_CDATACLOSINGTAG);
+            break;
+        }
+
+        if (saxreader_is_forbidden(locator, context.ch))
+        {
+            saxreader_set_error(locator, E_SAX_BADCHARDATA);
             break;
         }
 
@@ -4286,7 +4627,7 @@ static void saxreader_parse_chardata(struct saxlocator *locator)
     }
 
     free(context.buffer.data);
-    saxreader_set_error(locator, E_SAX_UNEXPECTED_EOF);
+    saxreader_set_error_nowhere(locator, E_SAX_UNCLOSEDELEMENT);
 }
 
 /* [18] CDSect ::= CDStart CData CDEnd
@@ -4298,8 +4639,11 @@ static void saxreader_parse_cdata(struct saxlocator *locator)
     struct chardata_context context = { 0 };
     BSTR chars;
 
+    struct text_position start;
+
     /* Skip <![CDATA[ */
     saxreader_skip(locator, 9);
+    start = locator->buffer.position;
 
     context.position = locator->buffer.position;
     context.count = locator->buffer.consumed;
@@ -4341,7 +4685,10 @@ static void saxreader_parse_cdata(struct saxlocator *locator)
     }
 
     free(context.buffer.data);
-    saxreader_set_error(locator, E_SAX_UNCLOSEDCDATA);
+    if (locator->saxreader->version < MSXML4)
+        saxreader_set_error_at(locator, &start, 0, E_SAX_UNCLOSEDCDATA);
+    else
+        saxreader_set_error(locator, E_SAX_UNCLOSEDCDATA);
 }
 
 /* [51] Mixed ::= '(' S? '#PCDATA' (S? '|' S? Name)* S? ')*' | '(' S? '#PCDATA' S? ')' */
@@ -4585,7 +4932,7 @@ static BSTR saxreader_parse_systemliteral(struct saxlocator *locator)
     saxreader_more(locator);
 
     ch = *saxreader_get_ptr_noread(locator);
-    while (ch)
+    while (ch && locator->status == S_OK)
     {
         if (ch == quote)
         {
@@ -4713,7 +5060,7 @@ static void saxreader_parse_entityvalue(struct saxlocator *locator, struct entit
 
     saxreader_more(locator);
     ch = *saxreader_get_ptr_noread(locator);
-    while (ch != quote)
+    while (ch && ch != quote && locator->status == S_OK)
     {
         if (saxreader_peek(locator, L"&#", 2))
         {
@@ -5177,16 +5524,19 @@ static void saxreader_parse_doctype(struct saxlocator *locator)
 {
     BSTR name, sysid, pubid;
 
-    if (locator->saxreader->features & ProhibitDTD)
-        return saxreader_set_error(locator, E_SAX_INVALIDATROOTLEVEL);
+    if (locator->saxreader->features & ProhibitDTD && locator->saxreader->version >= MSXML4)
+        return saxreader_set_error_at(locator, &locator->buffer.position, 8, (HRESULT)0xc00cee4e);
 
     /* Skip <!DOCTYPE */
     saxreader_skip(locator, 9);
     saxreader_skip_required_spaces(locator);
+    if (locator->saxreader->features & ProhibitDTD)
+        return saxreader_set_error(locator, E_SAX_INVALIDATROOTLEVEL);
     saxreader_parse_name(locator, &name);
 
     saxreader_skipspaces(locator);
     saxreader_parse_externalid(locator, &sysid, &pubid, false);
+    locator->dtd.external = !!sysid;
 
     saxreader_skipspaces(locator);
     saxreader_shrink(locator);
@@ -5215,12 +5565,13 @@ static void saxreader_parse_doctype(struct saxlocator *locator)
 
 static enum xmlencoding saxreader_match_encoding(const char *data, size_t size, size_t *bom)
 {
-    const BYTE *b = (const BYTE *)data;
+    BYTE b[4] = { 0 };
 
     *bom = 0;
 
-    if (size < 4)
-        return XML_ENCODING_UNKNOWN;
+    memcpy(b, data, min(size, sizeof(b)));
+    if (size < 2)
+        return XML_ENCODING_UTF8;
 
     if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == '<')
         return XML_ENCODING_UCS4BE;
@@ -5255,7 +5606,12 @@ static enum xmlencoding saxreader_match_encoding(const char *data, size_t size, 
         return XML_ENCODING_UTF16LE;
     }
 
-    return XML_ENCODING_UNKNOWN;
+    /* no document, but what is wrong with it is for the parser to say */
+    if (b[0] && !b[1])
+        return XML_ENCODING_UTF16LE;
+    if (!b[0] && b[1])
+        return XML_ENCODING_UTF16BE;
+    return XML_ENCODING_UTF8;
 }
 
 static void saxreader_detect_encoding(struct saxlocator *locator)
@@ -5280,17 +5636,30 @@ static void saxreader_detect_encoding(struct saxlocator *locator)
         return;
 
     if (!read)
+    {
+        saxlocator_put_document_locator(locator);
+        if (locator->saxreader->version < MSXML4)
+            saxlocator_start_document(locator);
         return saxreader_set_error(locator, E_SAX_MISSINGROOT);
+    }
 
     raw->written = read;
 
     encoding = saxreader_match_encoding(raw->data, read, &bom);
+    if (locator->saxreader->text_input)
+    {
+        if (encoding != XML_ENCODING_UTF16LE) bom = 0;
+        encoding = XML_ENCODING_UTF16LE;
+    }
 
     if (encoding == XML_ENCODING_UNKNOWN)
     {
         WARN("Failed to detect document encoding.\n");
         return saxreader_set_error(locator, E_SAX_INVALIDENCODING);
     }
+
+    if (!bom && !locator->saxreader->text_input && locator->saxreader->version < MSXML4 && (encoding == XML_ENCODING_UTF16LE || encoding == XML_ENCODING_UTF16BE))
+        locator->buffer.problem = E_SAX_BADCHARDATA;
 
     locator->buffer.encoding = encoding;
     locator->buffer.converter = convert_get_converter(encoding);
@@ -5302,11 +5671,12 @@ static void saxreader_detect_encoding(struct saxlocator *locator)
 
     if (encoding == XML_ENCODING_UTF16LE)
     {
-        if (!saxreader_reserve_buffer(locator, utf16, size))
+        if (!saxreader_reserve_buffer(locator, utf16, size + sizeof(WCHAR)))
             return;
 
         memcpy(utf16->data + utf16->written, raw->data + bom, size);
         utf16->written += size;
+        *(WCHAR *)&utf16->data[utf16->written] = 0;
 
         encoded_buffer_cleanup(raw);
     }
@@ -5343,7 +5713,20 @@ static HRESULT saxreader_parse_stream(struct saxreader *reader, ISequentialStrea
                 saxreader_parse_xmldecl(locator);
                 locator->buffer.switched_encoding = true;
                 saxlocator_put_document_locator(locator);
+                if (locator->buffer.problem && locator->saxreader->version >= MSXML4)
+                    saxreader_set_error(locator, locator->buffer.problem);
                 saxlocator_start_document(locator);
+                if (locator->buffer.problem == E_SAX_BADCHARDATA)
+                {
+                    struct text_position second = { 1, 2 };
+
+                    if (locator->buffer.encoding == XML_ENCODING_UTF16LE)
+                        saxreader_set_error_at(locator, &second, 0, locator->buffer.problem);
+                    else
+                        saxreader_set_error_nowhere(locator, locator->buffer.problem);
+                }
+                else if (locator->buffer.problem)
+                    saxreader_set_error(locator, locator->buffer.problem);
                 locator->state = SAX_PARSER_MISC;
                 break;
             case SAX_PARSER_MISC:
@@ -5375,6 +5758,14 @@ static HRESULT saxreader_parse_stream(struct saxreader *reader, ISequentialStrea
 
                 if (locator->state == SAX_PARSER_EPILOG)
                 {
+                    if (*saxreader_get_ptr(locator))
+                    {
+                        if (*saxreader_get_ptr(locator) == '<')
+                            saxreader_set_error_at(locator, &locator->buffer.position, 1, E_SAX_MULTIPLEROOTS);
+                        else
+                            saxreader_set_error(locator, E_SAX_INVALIDATROOTLEVEL);
+                        break;
+                    }
                     locator->state = SAX_PARSER_EOF;
                     saxlocator_end_document(locator);
                 }
@@ -5465,7 +5856,9 @@ static HRESULT saxreader_parse(struct saxreader *reader, VARIANT input, bool vbI
 
             if (FAILED(hr = stream_wrapper_create((const void *)str, SysStringByteLen(str), &stream)))
                 return hr;
+            reader->text_input = true;
             hr = saxreader_parse_stream(reader, stream, vbInterface);
+            reader->text_input = false;
             ISequentialStream_Release(stream);
             break;
         }
@@ -5503,7 +5896,9 @@ static HRESULT saxreader_parse(struct saxreader *reader, VARIANT input, bool vbI
 
                 IXMLDOMDocument_get_xml(xmlDoc, &bstrData);
                 stream_wrapper_create(bstrData, SysStringByteLen(bstrData), &stream);
+                reader->text_input = true;
                 hr = saxreader_parse_stream(reader, stream, vbInterface);
+                reader->text_input = false;
                 ISequentialStream_Release(stream);
                 IXMLDOMDocument_Release(xmlDoc);
                 SysFreeString(bstrData);
@@ -6021,22 +6416,10 @@ static HRESULT WINAPI isaxxmlreader_getFeature(ISAXXMLReader *iface, const WCHAR
 
     TRACE("%p, %s, %p.\n", iface, debugstr_w(name), value);
 
-    feature = get_saxreader_feature(name);
-
-    if (reader->version < MSXML4 && (feature == ExhaustiveErrors || feature == SchemaValidation))
-        return E_INVALIDARG;
-    if (feature == NormalizeLineBreaks && reader->version >= MSXML4)
+    if (!(feature = get_saxreader_feature(reader->version, name)))
         return E_INVALIDARG;
 
-    if (feature == Namespaces ||
-            feature == NamespacePrefixes ||
-            feature == ExhaustiveErrors ||
-            feature == SchemaValidation ||
-            feature == NormalizeLineBreaks)
-        return get_feature_value(reader, feature, value);
-
-    FIXME("%p, %s, %p stub\n", iface, debugstr_w(name), value);
-    return E_NOTIMPL;
+    return get_feature_value(reader, feature, value);
 }
 
 static HRESULT WINAPI isaxxmlreader_putFeature(ISAXXMLReader *iface, const WCHAR *name, VARIANT_BOOL value)
@@ -6046,32 +6429,13 @@ static HRESULT WINAPI isaxxmlreader_putFeature(ISAXXMLReader *iface, const WCHAR
 
     TRACE("%p, %s, %#x.\n", iface, debugstr_w(name), value);
 
-    feature = get_saxreader_feature(name);
-
-    if (feature == NormalizeLineBreaks && reader->version >= MSXML4)
+    if (!(feature = get_saxreader_feature(reader->version, name)))
         return E_INVALIDARG;
 
-    /* accepted cases */
-    if ((feature == ExhaustiveErrors && value == VARIANT_FALSE) ||
-        (feature == SchemaValidation && value == VARIANT_FALSE) ||
-         feature == Namespaces ||
-         feature == NamespacePrefixes ||
-         feature == NormalizeLineBreaks)
-    {
-        return set_feature_value(reader, feature, value);
-    }
+    if (value != VARIANT_FALSE && (feature == ExhaustiveErrors || feature == SchemaValidation || feature == UseInlineSchema || feature == UseSchemaLocation))
+        FIXME("%s has no effect\n", debugstr_w(name));
 
-    if (feature == LexicalHandlerParEntities ||
-            feature == ProhibitDTD ||
-            feature == ExternalGeneralEntities ||
-            feature == ExternalParameterEntities)
-    {
-        FIXME("%p, %s, %#x stub\n", iface, debugstr_w(name), value);
-        return set_feature_value(reader, feature, value);
-    }
-
-    FIXME("%p, %s, %#x stub\n", iface, debugstr_w(name), value);
-    return E_NOTIMPL;
+    return set_feature_value(reader, feature, value);
 }
 
 static HRESULT WINAPI isaxxmlreader_getProperty(ISAXXMLReader *iface, const WCHAR *name, VARIANT *value)
@@ -6231,7 +6595,7 @@ HRESULT SAXXMLReader_create(MSXML_VERSION version, void **obj)
     reader->IVBSAXXMLReader_iface.lpVtbl = &vbsaxxmlreadervtbl;
     reader->ISAXXMLReader_iface.lpVtbl = &saxxmlreadervtbl;
     reader->refcount = 1;
-    reader->features = Namespaces | NamespacePrefixes | NormalizeLineBreaks;
+    reader->features = get_saxreader_default_features(version);
     reader->version = version;
     reader->empty_bstr = SysAllocString(L"");
 
