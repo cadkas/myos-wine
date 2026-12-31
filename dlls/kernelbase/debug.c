@@ -807,104 +807,232 @@ LONG WINAPI UnhandledExceptionFilter( EXCEPTION_POINTERS *epointers )
 }
 
 
+/* MyOS (0275): what a program registers for its error reports.  Nobody sends any; but it is kept, and the answers are those of Windows 11 (measured, 2026-12-29):
+ * the flags of a process are "not found" until something is registered, a removal is "not found" for what is not there and fails before the first registration. */
+enum wer_kind { WER_WORD, WER_FILE, WER_MEMORY, WER_LEFT_OUT, WER_MODULE, WER_PROCESS, WER_DUMPS };
+struct wer_entry
+{
+    struct wer_entry *next;
+    enum wer_kind kind;
+    const void *ptr;                    /* or the number of a process */
+    WCHAR name[1];
+};
+static SRWLOCK wer_lock = SRWLOCK_INIT;
+static struct wer_entry *wer_entries;
+static BOOL wer_in_use;
+static DWORD wer_flags;
+
+static struct wer_entry **wer_find( enum wer_kind kind, const WCHAR *name, const void *ptr )
+{
+    struct wer_entry **e;
+
+    for (e = &wer_entries; *e; e = &(*e)->next)
+        if ((*e)->kind == kind && (*e)->ptr == ptr && !wcsicmp( (*e)->name, name ? name : L"" )) return e;
+    return NULL;
+}
+
+static HRESULT wer_add( enum wer_kind kind, const WCHAR *name, const void *ptr )
+{
+    size_t len = name ? wcslen( name ) : 0;
+    struct wer_entry *e;
+    HRESULT hr = S_OK;
+
+    RtlAcquireSRWLockExclusive( &wer_lock );
+    if (!wer_find( kind, name, ptr ))
+    {
+        if ((e = HeapAlloc( GetProcessHeap(), 0, offsetof( struct wer_entry, name[len + 1] ))))
+        {
+            e->kind = kind;
+            e->ptr = ptr;
+            memcpy( e->name, name ? name : L"", (len + 1) * sizeof(WCHAR) );
+            e->next = wer_entries;
+            wer_entries = e;
+        }
+        else hr = E_OUTOFMEMORY;
+    }
+    if (!hr) wer_in_use = TRUE;
+    RtlReleaseSRWLockExclusive( &wer_lock );
+    return hr;
+}
+
+static HRESULT wer_remove( enum wer_kind kind, const WCHAR *name, const void *ptr )
+{
+    struct wer_entry **e, *gone = NULL;
+    HRESULT hr;
+
+    RtlAcquireSRWLockExclusive( &wer_lock );
+    if (!wer_in_use) hr = E_FAIL;
+    else if (!(e = wer_find( kind, name, ptr ))) hr = HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
+    else
+    {
+        gone = *e;
+        *e = gone->next;
+        hr = S_OK;
+    }
+    RtlReleaseSRWLockExclusive( &wer_lock );
+    HeapFree( GetProcessHeap(), 0, gone );
+    return hr;
+}
+
 /***********************************************************************
  *         WerGetFlags   (kernelbase.@)
  */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerGetFlags( HANDLE process, DWORD *flags )
+HRESULT WINAPI WerGetFlags( HANDLE process, DWORD *flags )
 {
-    FIXME( "(%p, %p) stub\n", process, flags );
-    return E_NOTIMPL;
-}
+    TRACE( "(%p, %p)\n", process, flags );
 
+    if (!process || !flags) return E_INVALIDARG;
+    if (process != GetCurrentProcess() && GetProcessId( process ) != GetCurrentProcessId())
+        return GetProcessId( process ) ? HRESULT_FROM_WIN32( ERROR_NOT_FOUND ) : HRESULT_FROM_WIN32( ERROR_INVALID_HANDLE );
+    if (!wer_in_use)
+    {
+        LONG WINAPI GetCurrentPackageFamilyName( UINT32 *, WCHAR * );
+        UINT32 len = 0;
 
-/***********************************************************************
- *         WerRegisterCustomMetadata  (kernelbase.@)
- */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerRegisterCustomMetadata( const WCHAR *key, const WCHAR *value )
-{
-    FIXME( "(%s, %s) stub\n", debugstr_w(key), debugstr_w(value) );
+        /* Teams (a program with a package) asks before it has registered anything and ends when it hears "not found".  Where Windows has its entry from
+         * is not known: a small program with a package's identity gets "not found" there, too. */
+        if (GetCurrentPackageFamilyName( &len, NULL ) == 15700 /* APPMODEL_ERROR_NO_PACKAGE */) return HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
+    }
+    *flags = wer_flags;
     return S_OK;
 }
-
-
-/***********************************************************************
- *         WerRegisterFile   (kernelbase.@)
- */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerRegisterFile( const WCHAR *file, WER_REGISTER_FILE_TYPE type,
-                                                        DWORD flags )
-{
-    FIXME( "(%s, %d, %ld) stub\n", debugstr_w(file), type, flags );
-    return E_NOTIMPL;
-}
-
-
-/***********************************************************************
- *         WerRegisterMemoryBlock   (kernelbase.@)
- */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerRegisterMemoryBlock( void *block, DWORD size )
-{
-    FIXME( "(%p %ld) stub\n", block, size );
-    return E_NOTIMPL;
-}
-
-
-/***********************************************************************
- *         WerRegisterRuntimeExceptionModule   (kernelbase.@)
- */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerRegisterRuntimeExceptionModule( const WCHAR *dll, void *context )
-{
-    FIXME( "(%s, %p) stub\n", debugstr_w(dll), context );
-    return S_OK;
-}
-
 
 /***********************************************************************
  *         WerSetFlags   (kernelbase.@)
  */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerSetFlags( DWORD flags )
+HRESULT WINAPI WerSetFlags( DWORD flags )
 {
-    FIXME("(%ld) stub\n", flags);
+    TRACE( "(%lx)\n", flags );
+
+    wer_flags = flags;
+    wer_in_use = TRUE;
     return S_OK;
 }
-
 
 /***********************************************************************
- *         WerUnregisterCustomMetadata  (kernelbase.@)
+ *         WerRegisterCustomMetadata   (kernelbase.@)
  */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerUnregisterCustomMetadata( const WCHAR *key )
+HRESULT WINAPI WerRegisterCustomMetadata( const WCHAR *key, const WCHAR *value )
 {
-    FIXME( "(%s) stub\n", debugstr_w(key));
-    return S_OK;
+    TRACE( "(%s, %s)\n", debugstr_w(key), debugstr_w(value) );
+    return key && value ? wer_add( WER_WORD, key, NULL ) : E_INVALIDARG;
 }
 
+/***********************************************************************
+ *         WerUnregisterCustomMetadata   (kernelbase.@)
+ */
+HRESULT WINAPI WerUnregisterCustomMetadata( const WCHAR *key )
+{
+    TRACE( "(%s)\n", debugstr_w(key) );
+    return key ? wer_remove( WER_WORD, key, NULL ) : E_INVALIDARG;
+}
+
+/***********************************************************************
+ *         WerRegisterFile   (kernelbase.@)
+ */
+HRESULT WINAPI WerRegisterFile( const WCHAR *file, WER_REGISTER_FILE_TYPE type, DWORD flags )
+{
+    TRACE( "(%s, %d, %lx)\n", debugstr_w(file), type, flags );
+    return file ? wer_add( WER_FILE, file, NULL ) : E_INVALIDARG;
+}
 
 /***********************************************************************
  *         WerUnregisterFile   (kernelbase.@)
  */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerUnregisterFile( const WCHAR *file )
+HRESULT WINAPI WerUnregisterFile( const WCHAR *file )
 {
-    FIXME( "(%s) stub\n", debugstr_w(file) );
-    return E_NOTIMPL;
+    TRACE( "(%s)\n", debugstr_w(file) );
+    return file ? wer_remove( WER_FILE, file, NULL ) : E_INVALIDARG;
 }
 
+/***********************************************************************
+ *         WerRegisterMemoryBlock   (kernelbase.@)
+ */
+HRESULT WINAPI WerRegisterMemoryBlock( void *block, DWORD size )
+{
+    TRACE( "(%p, %lx)\n", block, size );
+    return block && size ? wer_add( WER_MEMORY, NULL, block ) : E_INVALIDARG;
+}
 
 /***********************************************************************
  *         WerUnregisterMemoryBlock   (kernelbase.@)
  */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerUnregisterMemoryBlock( void *block )
+HRESULT WINAPI WerUnregisterMemoryBlock( void *block )
 {
-    FIXME( "(%p) stub\n", block );
-    return E_NOTIMPL;
+    TRACE( "(%p)\n", block );
+    return block ? wer_remove( WER_MEMORY, NULL, block ) : E_INVALIDARG;
 }
 
+/***********************************************************************
+ *         WerRegisterExcludedMemoryBlock   (kernelbase.@)
+ */
+HRESULT WINAPI WerRegisterExcludedMemoryBlock( const void *block, DWORD size )
+{
+    TRACE( "(%p, %lx)\n", block, size );
+    return block && size ? wer_add( WER_LEFT_OUT, NULL, block ) : E_INVALIDARG;
+}
+
+/***********************************************************************
+ *         WerUnregisterExcludedMemoryBlock   (kernelbase.@)
+ */
+HRESULT WINAPI WerUnregisterExcludedMemoryBlock( const void *block )
+{
+    TRACE( "(%p)\n", block );
+    return block ? wer_remove( WER_LEFT_OUT, NULL, block ) : E_INVALIDARG;
+}
+
+/***********************************************************************
+ *         WerRegisterRuntimeExceptionModule   (kernelbase.@)
+ */
+HRESULT WINAPI WerRegisterRuntimeExceptionModule( const WCHAR *dll, void *context )
+{
+    TRACE( "(%s, %p)\n", debugstr_w(dll), context );
+    return dll ? wer_add( WER_MODULE, dll, context ) : E_INVALIDARG;
+}
 
 /***********************************************************************
  *         WerUnregisterRuntimeExceptionModule   (kernelbase.@)
  */
-HRESULT WINAPI /* DECLSPEC_HOTPATCH */ WerUnregisterRuntimeExceptionModule( const WCHAR *dll, void *context )
+HRESULT WINAPI WerUnregisterRuntimeExceptionModule( const WCHAR *dll, void *context )
 {
-    FIXME( "(%s, %p) stub\n", debugstr_w(dll), context );
-    return S_OK;
+    TRACE( "(%s, %p)\n", debugstr_w(dll), context );
+    return dll ? wer_remove( WER_MODULE, dll, context ) : E_INVALIDARG;
+}
+
+/***********************************************************************
+ *         WerRegisterAdditionalProcess   (kernelbase.@)
+ */
+HRESULT WINAPI WerRegisterAdditionalProcess( DWORD pid, DWORD thread )
+{
+    TRACE( "(%lx, %lx)\n", pid, thread );
+    return pid ? wer_add( WER_PROCESS, NULL, ULongToPtr( pid )) : E_INVALIDARG;
+}
+
+/***********************************************************************
+ *         WerUnregisterAdditionalProcess   (kernelbase.@)
+ */
+HRESULT WINAPI WerUnregisterAdditionalProcess( DWORD pid )
+{
+    TRACE( "(%lx)\n", pid );
+    return pid ? wer_remove( WER_PROCESS, NULL, ULongToPtr( pid )) : E_INVALIDARG;
+}
+
+/***********************************************************************
+ *         WerRegisterAppLocalDump   (kernelbase.@)
+ */
+HRESULT WINAPI WerRegisterAppLocalDump( const WCHAR *path )
+{
+    TRACE( "(%s)\n", debugstr_w(path) );
+    return path ? wer_add( WER_DUMPS, NULL, NULL ) : E_INVALIDARG;
+}
+
+/***********************************************************************
+ *         WerUnregisterAppLocalDump   (kernelbase.@)
+ */
+HRESULT WINAPI WerUnregisterAppLocalDump( void )
+{
+    TRACE( "\n" );
+    return wer_remove( WER_DUMPS, NULL, NULL );
 }
 
 

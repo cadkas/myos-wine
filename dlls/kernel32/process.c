@@ -31,6 +31,7 @@
 #include "winbase.h"
 #include "winnls.h"
 #include "wincon.h"
+#include "werapi.h"
 #include "kernel_private.h"
 #include "psapi.h"
 #include "ddk/wdm.h"
@@ -523,6 +524,14 @@ BOOL WINAPI CmdBatNotification( BOOL bBatchRunning )
     return FALSE;
 }
 
+/* MyOS (0275): from now on the process has data for error reports: WerGetFlags knows it */
+static HRESULT keep_for_reports(void)
+{
+    DWORD flags;
+
+    return WerGetFlags( GetCurrentProcess(), &flags ) ? WerSetFlags( 0 ) : S_OK;
+}
+
 /***********************************************************************
  *           RegisterApplicationRestart       (KERNEL32.@)
  */
@@ -530,7 +539,7 @@ HRESULT WINAPI RegisterApplicationRestart(PCWSTR pwzCommandLine, DWORD dwFlags)
 {
     FIXME("(%s,%ld)\n", debugstr_w(pwzCommandLine), dwFlags);
 
-    return S_OK;
+    return keep_for_reports();
 }
 
 /**********************************************************************
@@ -594,7 +603,7 @@ HRESULT WINAPI ApplicationRecoveryInProgress(PBOOL canceled)
 HRESULT WINAPI RegisterApplicationRecoveryCallback(APPLICATION_RECOVERY_CALLBACK callback, PVOID param, DWORD pingint, DWORD flags)
 {
     FIXME("%p, %p, %ld, %ld: stub, faking success\n", callback, param, pingint, flags);
-    return S_OK;
+    return keep_for_reports();
 }
 
 static SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *get_logical_processor_info(void)
@@ -853,9 +862,17 @@ BOOL WINAPI GetProcessDEPPolicy(HANDLE process, LPDWORD flags, PBOOL permanent)
  */
 HRESULT WINAPI UnregisterApplicationRestart(void)
 {
-    FIXME(": stub\n");
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return S_OK;
+    TRACE("\n");
+    return keep_for_reports();
+}
+
+/***********************************************************************
+ *           UnregisterApplicationRecoveryCallback       (KERNEL32.@)
+ */
+HRESULT WINAPI UnregisterApplicationRecoveryCallback(void)
+{
+    TRACE("\n");
+    return keep_for_reports();
 }
 
 /***********************************************************************

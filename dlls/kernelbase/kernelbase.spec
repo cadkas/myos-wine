@@ -1775,11 +1775,17 @@
 @ stdcall WakeByAddressSingle(ptr) ntdll.RtlWakeAddressSingle
 @ stdcall WakeConditionVariable(ptr) ntdll.RtlWakeConditionVariable
 @ stdcall WerGetFlags(ptr ptr)
+@ stdcall WerRegisterAdditionalProcess(long long)
+@ stdcall WerRegisterAppLocalDump(wstr)
+@ stdcall WerRegisterExcludedMemoryBlock(ptr long)
 @ stdcall WerRegisterCustomMetadata(wstr wstr)
 @ stdcall WerRegisterFile(wstr long long)
 @ stdcall WerRegisterMemoryBlock(ptr long)
 @ stdcall WerRegisterRuntimeExceptionModule(wstr ptr)
 @ stdcall WerSetFlags(long)
+@ stdcall WerUnregisterAdditionalProcess(long)
+@ stdcall WerUnregisterAppLocalDump()
+@ stdcall WerUnregisterExcludedMemoryBlock(ptr)
 @ stdcall WerUnregisterCustomMetadata(wstr)
 @ stdcall WerUnregisterFile(wstr)
 @ stdcall WerUnregisterMemoryBlock(ptr)
