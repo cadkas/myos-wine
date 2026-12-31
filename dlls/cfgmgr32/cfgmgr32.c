@@ -372,6 +372,68 @@ static LSTATUS open_endpoint_key( const struct device_interface *iface, HKEY *hk
     return ERROR_FILE_NOT_FOUND;
 }
 
+/* MyOS (0363): the camera is the kernel's own (drivers/usb_uvc.c), no driver of Windows registers it.  Its interface is made from what the kernel says, so it is there as long as the camera is.
+ * Only the class programs of the Store look for (KSCATEGORY_VIDEO_CAMERA): who finds it in the older ones (KSCATEGORY_CAPTURE, _VIDEO) wants to talk to a driver of kernel streaming. */
+static const WCHAR camera_classW[] = L"{e5323777-f976-4f5b-9b55-b94699c46e44}";
+static const WCHAR camera_refW[] = L"#GLOBAL";
+
+static BOOL camera_present( WCHAR *instance )       /* USB\\VID_xxxx&PID_xxxx&MI_00\\..., room for MAX_PATH */
+{
+    static int (__cdecl *camera_ctl)( int op, void *arg );
+    static int (__cdecl *device_enum)( unsigned int index, void *info );
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static WCHAR known[MAX_PATH];
+    static DWORD when;
+    struct { UINT bus, vendor, device, subsys, class_code, location, irq, flags; char driver[24]; } dev;
+    UINT info[131] = {0}, vendor = 0, product = 0, place = 0;
+
+    if (!camera_ctl)
+    {
+        HMODULE ntdll = GetModuleHandleW( L"ntdll.dll" );
+        device_enum = (void *)GetProcAddress( ntdll, "__myos_device_enum" );
+        if (!(camera_ctl = (void *)GetProcAddress( ntdll, "__myos_camera_ctl" ))) return FALSE;
+    }
+    if (camera_ctl( 0, info ) < 0 || !info[0]) return FALSE;
+    AcquireSRWLockExclusive( &lock );
+    if (!known[0] || GetTickCount() - when > 1000)      /* every property asks; the kernel looks through all buses of the machine for its first device */
+    {
+        for (UINT i = 0; device_enum && i < 1024 && !device_enum( i, &dev ); i++)
+        {
+            if (dev.bus != 2 || strncmp( dev.driver, "usb-video", sizeof(dev.driver) )) continue;       /* the one the kernel has taken */
+            vendor = dev.vendor;
+            product = dev.device;
+            place = dev.location;
+            break;
+        }
+        swprintf( known, ARRAY_SIZE(known), L"USB\\VID_%04X&PID_%04X&MI_00\\6&%X&0&0000", vendor & 0xffff, product & 0xffff, place );
+        when = GetTickCount();
+    }
+    wcscpy( instance, known );
+    ReleaseSRWLockExclusive( &lock );
+    return TRUE;
+}
+
+static void camera_interface( const WCHAR *instance, struct device_interface *iface )
+{
+    WCHAR *p;
+
+    swprintf( iface->name, ARRAY_SIZE(iface->name), L"##?#%s#%s", instance, camera_classW );
+    for (p = wcschr( iface->name, '\\' ); p; p = wcschr( p, '\\' )) *p = '#';
+    wcscpy( iface->refstr, camera_refW );
+    wcscpy( iface->class, camera_classW );
+    guid_from_string( iface->class, &iface->class_guid );
+}
+
+static BOOL is_camera( const struct device_interface *iface )       /* the one that is there */
+{
+    struct device_interface camera;
+    WCHAR instance[MAX_PATH];
+
+    if (wcsicmp( iface->class, camera_classW ) || !camera_present( instance )) return FALSE;
+    camera_interface( instance, &camera );
+    return !wcsicmp( iface->name, camera.name ) && !wcsicmp( iface->refstr, camera.refstr );
+}
+
 LSTATUS init_device_interface( struct device_interface *iface, const WCHAR *name )
 {
     WCHAR *tmp;
@@ -392,6 +454,7 @@ LSTATUS open_device_interface_key( const struct device_interface *iface, REGSAM 
 {
     WCHAR path[MAX_PATH];
     if (open && is_endpoint( iface )) return open_endpoint_key( iface, hkey );
+    if (open && is_camera( iface )) return RegOpenKeyExW( HKEY_LOCAL_MACHINE, L"System", 0, KEY_READ, hkey );      /* (any key: nothing is read from it) */
     swprintf( path, ARRAY_SIZE(path), L"%s\\%s", iface->class, iface->name );
     return open_device_classes_key( HKEY_LOCAL_MACHINE, path, access, open, hkey );
 }
@@ -403,6 +466,7 @@ static DEVPROP_BOOLEAN device_interface_enabled( HKEY hkey, const struct device_
 
     if (is_endpoint( iface ))       /* DeviceState: 1 = it works */
         return !RegGetValueW( hkey, NULL, L"DeviceState", RRF_RT_DWORD, NULL, &linked, &linked_size ) && linked == 1 ? DEVPROP_TRUE : DEVPROP_FALSE;
+    if (is_camera( iface )) return DEVPROP_TRUE;
 
     swprintf( control, ARRAY_SIZE(control), L"%s\\Control", iface->refstr );
     if (RegGetValueW( hkey, control, L"Linked", RRF_RT_DWORD, NULL, &linked, &linked_size )) return DEVPROP_FALSE;
@@ -480,6 +544,19 @@ static LSTATUS enum_endpoint_interfaces( const WCHAR *class, const WCHAR *instan
     return err;
 }
 
+static LSTATUS enum_camera_interface( const WCHAR *class, const WCHAR *instance_id, enum_objects_cb callback, void *context )
+{
+    struct device_interface iface = {0};
+    WCHAR path[MAX_PATH], instance[MAX_PATH];
+    UINT len;
+
+    if (class && wcsicmp( class, camera_classW )) return ERROR_SUCCESS;
+    if (!camera_present( instance ) || (instance_id && wcsicmp( instance_id, instance ))) return ERROR_SUCCESS;
+    camera_interface( instance, &iface );
+    len = swprintf( path, ARRAY_SIZE(path), L"\\\\?\\%s\\%s", iface.name + 4, iface.refstr + 1 );
+    return callback( NULL, &iface, path, len + 1, context );
+}
+
 LSTATUS enum_device_interfaces( BOOL all, enum_objects_cb callback, void *context )
 {
     struct device_interface iface;
@@ -487,6 +564,7 @@ LSTATUS enum_device_interfaces( BOOL all, enum_objects_cb callback, void *contex
     HKEY root, class_key;
 
     if ((err = enum_endpoint_interfaces( NULL, NULL, all, callback, context ))) return err;
+    if ((err = enum_camera_interface( NULL, NULL, callback, context ))) return err;
     if ((root = cache_root_key( HKEY_LOCAL_MACHINE, device_classesW, NULL )) == (HKEY)-1) return ERROR_SUCCESS;
 
     for (UINT i = 0; !err && !(err = RegEnumKeyW( root, i, iface.class, ARRAY_SIZE(iface.class) )); i++)
@@ -511,12 +589,13 @@ static LSTATUS enum_device_interface_list( GUID *class, DEVINSTID_W instance_id,
 
     guid_string( class, iface.class, ARRAY_SIZE(iface.class) );
     if ((err = enum_endpoint_interfaces( iface.class, instance_id, all, callback, context ))) return err;
+    if ((err = enum_camera_interface( iface.class, instance_id, callback, context ))) return err;
     if (!(err = open_device_classes_key( HKEY_LOCAL_MACHINE, iface.class, KEY_ENUMERATE_SUB_KEYS, TRUE, &class_key )))
     {
         err = enum_class_device_interfaces( class_key, &iface, instance_id, all, callback, context );
         RegCloseKey( class_key );
     }
-    else if (!wcsicmp( iface.class, endpoint_flows[0].class ) || !wcsicmp( iface.class, endpoint_flows[1].class )) err = ERROR_SUCCESS;
+    else if (!wcsicmp( iface.class, endpoint_flows[0].class ) || !wcsicmp( iface.class, endpoint_flows[1].class ) || !wcsicmp( iface.class, camera_classW )) err = ERROR_SUCCESS;
     else return err;
 
     if (!err) callback( NULL, NULL, L"", 1, context );
@@ -552,17 +631,33 @@ static LSTATUS query_endpoint_property( HKEY hkey, const struct device_interface
     return ERROR_NOT_FOUND;
 }
 
+static LSTATUS query_camera_property( struct property *prop )
+{
+    static const GUID computer = {0x00000000,0x0000,0x0000,{0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff}};
+    static const WCHAR nameW[] = L"USB Camera";     /* (the kernel does not read the camera's own name so far) */
+    WCHAR instance[MAX_PATH];
+
+    if (!memcmp( &DEVPKEY_Device_InstanceId, &prop->key, sizeof(prop->key) ))
+        return camera_present( instance ) ? return_property( prop, DEVPROP_TYPE_STRING, instance, (wcslen( instance ) + 1) * sizeof(WCHAR) ) : ERROR_NOT_FOUND;
+    if (!memcmp( &DEVPKEY_DeviceInterface_FriendlyName, &prop->key, sizeof(prop->key) ) || !memcmp( &DEVPKEY_NAME, &prop->key, sizeof(prop->key) ))
+        return return_property( prop, DEVPROP_TYPE_STRING, nameW, sizeof(nameW) );
+    if (!memcmp( &DEVPKEY_Device_ContainerId, &prop->key, sizeof(prop->key) )) return return_property( prop, DEVPROP_TYPE_GUID, &computer, sizeof(computer) );
+    return ERROR_NOT_FOUND;
+}
+
 LSTATUS query_device_interface_property( HKEY hkey, const struct device_interface *iface, struct property *prop )
 {
     WCHAR prefix[MAX_PATH];
+    BOOL camera = is_camera( iface );
 
     if (!memcmp( &DEVPKEY_DeviceInterface_Enabled, &prop->key, sizeof(prop->key) ))
         return return_property_bool( prop, device_interface_enabled( hkey, iface ) );
     if (!memcmp( &DEVPKEY_Device_InstanceId, &prop->key, sizeof(prop->key) ))
-        return is_endpoint( iface ) ? query_endpoint_property( hkey, iface, prop ) : query_named_property( hkey, L"DeviceInstance", DEVPROP_TYPE_STRING, prop );
+        return camera ? query_camera_property( prop ) : is_endpoint( iface ) ? query_endpoint_property( hkey, iface, prop ) : query_named_property( hkey, L"DeviceInstance", DEVPROP_TYPE_STRING, prop );
     if (!memcmp( &DEVPKEY_DeviceInterface_ClassGuid, &prop->key, sizeof(prop->key) ))
         return return_property( prop, DEVPROP_TYPE_GUID, &iface->class_guid, sizeof(iface->class_guid) );
     if (is_endpoint( iface )) return query_endpoint_property( hkey, iface, prop );
+    if (camera) return query_camera_property( prop );
 
     swprintf( prefix, ARRAY_SIZE(prefix), L"%s\\Properties\\", iface->refstr );
     for (UINT i = 0; i < ARRAY_SIZE(device_interface_properties); i++)
@@ -605,7 +700,7 @@ LSTATUS enum_device_interface_property_keys( HKEY hkey, const struct device_inte
     if (capacity < ++count || !buffer) err = ERROR_MORE_DATA;
     else buffer[count - 1] = DEVPKEY_DeviceInterface_ClassGuid;
 
-    if (is_endpoint( iface ))
+    if (is_endpoint( iface ) || is_camera( iface ))
     {
         const DEVPROPKEY more[] = { DEVPKEY_DeviceInterface_FriendlyName, DEVPKEY_NAME, DEVPKEY_Device_ContainerId };
         for (UINT i = 0; i < ARRAY_SIZE(more); i++)
