@@ -2256,10 +2256,11 @@ static HRESULT WINAPI ShellDispatch_BrowseForFolder(IShellDispatch6 *iface,
 static HRESULT WINAPI ShellDispatch_Windows(IShellDispatch6 *iface,
         IDispatch **ppid)
 {
-    FIXME("(%p,%p)\n", iface, ppid);
+    TRACE("(%p,%p)\n", iface, ppid);
 
+    /* MyOS (0271): the shell's list of its windows; a program that looks for the folder it was started from (ImageGlass) ended with an error */
     *ppid = NULL;
-    return E_NOTIMPL;
+    return CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_LOCAL_SERVER, &IID_IDispatch, (void **)ppid);
 }
 
 static HRESULT WINAPI ShellDispatch_Open(IShellDispatch6 *iface, VARIANT dir)

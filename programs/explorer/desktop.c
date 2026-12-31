@@ -1433,23 +1433,67 @@ static HRESULT WINAPI shellwindows_Invoke(IShellWindows *iface,
     return hr;
 }
 
+/* MyOS (0271): Register() keeps no objects of the windows, so there are none a program could be given: the list is empty, which every program can deal
+ * with (on Windows it is, too, as long as no folder is open) */
+static HRESULT WINAPI empty_enum_QueryInterface(IEnumVARIANT *iface, REFIID riid, void **out)
+{
+    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IEnumVARIANT))
+    {
+        *out = iface;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI empty_enum_AddRef(IEnumVARIANT *iface) { return 2; }
+static ULONG WINAPI empty_enum_Release(IEnumVARIANT *iface) { return 1; }
+
+static HRESULT WINAPI empty_enum_Next(IEnumVARIANT *iface, ULONG count, VARIANT *items, ULONG *fetched)
+{
+    ULONG i;
+
+    for (i = 0; i < count; i++) VariantInit(&items[i]);
+    if (fetched) *fetched = 0;
+    return count ? S_FALSE : S_OK;
+}
+
+static HRESULT WINAPI empty_enum_Skip(IEnumVARIANT *iface, ULONG count) { return count ? S_FALSE : S_OK; }
+static HRESULT WINAPI empty_enum_Reset(IEnumVARIANT *iface) { return S_OK; }
+static HRESULT WINAPI empty_enum_Clone(IEnumVARIANT *iface, IEnumVARIANT **out) { *out = iface; return S_OK; }
+
+static const IEnumVARIANTVtbl empty_enum_vtbl =
+{
+    empty_enum_QueryInterface,
+    empty_enum_AddRef,
+    empty_enum_Release,
+    empty_enum_Next,
+    empty_enum_Skip,
+    empty_enum_Reset,
+    empty_enum_Clone
+};
+static IEnumVARIANT empty_enum = { &empty_enum_vtbl };
+
 static HRESULT WINAPI shellwindows_get_Count(IShellWindows *iface, LONG *count)
 {
-    FIXME("%p\n", count);
-    return E_NOTIMPL;
+    TRACE("%p\n", count);
+    *count = 0;
+    return S_OK;
 }
 
 static HRESULT WINAPI shellwindows_Item(IShellWindows *iface, VARIANT index,
     IDispatch **folder)
 {
-    FIXME("%s %p\n", debugstr_variant(&index), folder);
-    return E_NOTIMPL;
+    TRACE("%s %p\n", debugstr_variant(&index), folder);
+    *folder = NULL;
+    return S_FALSE;
 }
 
 static HRESULT WINAPI shellwindows__NewEnum(IShellWindows *iface, IUnknown **ppunk)
 {
-    FIXME("%p\n", ppunk);
-    return E_NOTIMPL;
+    TRACE("%p\n", ppunk);
+    *ppunk = (IUnknown *)&empty_enum;
+    return S_OK;
 }
 
 static HRESULT WINAPI shellwindows_Register(IShellWindows *iface,
