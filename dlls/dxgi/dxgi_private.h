@@ -189,7 +189,27 @@ struct d3d11_swapchain
     /* MyOS (0162): counts the frames a program may still queue; made when it asks for the waitable object */
     HANDLE frame_latency_semaphore;
     LONG frame_latency;
+    /* MyOS (0277): a swap chain for composition */
+    IUnknown partner_iface;             /* what the composition engine of the Windows App SDK asks for; not all of IUnknown's rest */
+    BOOL composition;
+    DXGI_ALPHA_MODE alpha;              /* as the program has asked for them */
+    DXGI_SWAP_EFFECT effect;
+    DXGI_MATRIX_3X2_F matrix;
+    UINT source_width, source_height;   /* ~0u: all of it */
+    HANDLE surface_handle;
+    struct composition_page *surface_page;
 };
+
+/* The memory behind the handle of such a swap chain; dcomp/tree.c looks into it. */
+struct composition_page
+{
+    DWORD magic;
+    DWORD process;
+    ULONGLONG swapchain;                /* IDXGISwapChain1 *, 0 when it is gone */
+};
+#define COMPOSITION_PAGE_MAGIC 0x43536d79
+
+void d3d11_swapchain_for_composition(IDXGISwapChain1 *iface, const DXGI_SWAP_CHAIN_DESC1 *desc);
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,
         struct wined3d_swapchain_desc *desc);

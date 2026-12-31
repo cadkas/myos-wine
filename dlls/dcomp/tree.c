@@ -26,6 +26,8 @@
  * the commit counts as shown at the next tick of a clock with 60 ticks a second - programs that draw one picture after
  * the other wait for that.
  *
+ * A swap chain for composition is a surface, too: each picture it presents is copied into one (chain_picture).
+ *
  * Not here: animations run (a property gets the value its animation ends with), 3D (only the flat part of a matrix),
  * round corners of clips, effects other than opacity, trees of other processes. */
 
@@ -165,9 +167,13 @@ struct factory
     IUnknown *rendering_device;
 };
 
+struct chain_sink;
+
 struct surface
 {
     struct object object;       /* IDCompositionVirtualSurface */
+    struct chain_sink *sink;    /* its pictures come from a swap chain ... */
+    D2D1_MATRIX_3X2_F matrix;   /* ... which has a matrix of its own */
     struct face size_face;
     struct device *device;
     struct renderer *renderer;
@@ -767,7 +773,7 @@ static HRESULT surface_resize(struct surface *s, UINT width, UINT height)
 
     if (s->drawing)
         return DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
-    if (s->width == width && s->height == height)
+    if ((s->width == width && s->height == height) || s->sink)
         return S_OK;
     SetRect(&all, 0, 0, width, height);
     if (!s->is_virtual)
@@ -878,6 +884,9 @@ static HRESULT surface_begin_draw(void *iface, const RECT *rect, REFIID iid, voi
     if (!out || !offset)
         return E_INVALIDARG;
     *out = NULL;
+
+    if (s->sink)
+        return DXGI_ERROR_INVALID_CALL;         /* the swap chain draws */
 
     EnterCriticalSection(&dc_cs);
     SetRect(&whole, 0, 0, s->width, s->height);
@@ -1756,10 +1765,269 @@ static HRESULT WINAPI visual_SetClip(void *iface, const D2D1_RECT_F *rect)
     return S_OK;
 }
 
+/* ---- swap chains ---- */
+
+/* MyOS (0277): dxgi.dll hands every picture of a swap chain for composition to this object, which lies in the swap chain's
+ * private data (dxgi/swapchain.c, struct composition_sink). */
+struct chain_sink
+{
+    const void *vtbl;
+    LONG ref;
+    struct surface *surface;    /* dc_cs; NULL: gone */
+};
+
+static const GUID chain_sink_guid = {0xa1c6e2f0, 0x5d3b, 0x4f6e, {0x9a, 0x27, 0x4d, 0x59, 0x4f, 0x53, 0x00, 0x02}};
+
+/* what lies behind the handle of a swap chain (dxgi_private.h, struct composition_page) */
+struct chain_page
+{
+    DWORD magic;
+    DWORD process;
+    ULONGLONG swapchain;
+};
+
+#define CHAIN_PAGE_MAGIC 0x43536d79
+
+static HRESULT target_show(struct target *t);
+static void pictures_shown(void);
+
+static HRESULT WINAPI chain_sink_QueryInterface(struct chain_sink *sink, REFIID iid, void **out)
+{
+    *out = NULL;
+    if (!IsEqualGUID(iid, &IID_IUnknown))
+        return E_NOINTERFACE;
+    InterlockedIncrement(&sink->ref);
+    *out = sink;
+    return S_OK;
+}
+
+static ULONG WINAPI chain_sink_AddRef(struct chain_sink *sink)
+{
+    return InterlockedIncrement(&sink->ref);
+}
+
+/* (called with Direct3D's lock held when a swap chain goes: nothing may be waited for here) */
+static ULONG WINAPI chain_sink_Release(struct chain_sink *sink)
+{
+    ULONG ref = InterlockedDecrement(&sink->ref);
+
+    if (!ref)
+        free(sink);
+    return ref;
+}
+
+/* The picture of a swap chain goes into its surface.  dc_cs held */
+static HRESULT chain_picture(struct surface *s, ID3D11Texture2D *picture, const D2D1_MATRIX_3X2_F *matrix, UINT width, UINT height)
+{
+    D3D11_BOX box = {0, 0, 0, 0, 0, 1};
+    ID3D11Texture2D *texture;
+    D3D11_TEXTURE2D_DESC desc;
+    HRESULT hr;
+
+    ID3D11Texture2D_GetDesc(picture, &desc);
+    box.right = max(1, min(width, desc.Width));
+    box.bottom = max(1, min(height, desc.Height));
+    if (!s->texture || s->width != box.right || s->height != box.bottom || s->format != desc.Format)
+    {
+        s->format = desc.Format;
+        if (FAILED(hr = surface_make_texture(s, box.right, box.bottom, &texture)))
+        {
+            ERR("No texture for a swap chain with %ux%u, format %u, hr %#lx.\n", box.right, box.bottom, desc.Format, hr);
+            return hr;
+        }
+        surface_forget_copy(s);
+        if (s->bitmap)
+            ID2D1Bitmap1_Release(s->bitmap);
+        s->bitmap = NULL;
+        if (s->texture)
+            ID3D11Texture2D_Release(s->texture);
+        s->texture = texture;
+        s->width = box.right;
+        s->height = box.bottom;
+        SetRect(&s->kept, 0, 0, box.right, box.bottom);
+    }
+    ID3D11DeviceContext_CopySubresourceRegion(s->renderer->immediate, (ID3D11Resource *)s->texture, 0, 0, 0, 0,
+            (ID3D11Resource *)picture, 0, &box);
+    s->matrix = *matrix;
+    s->dirty = s->kept;
+    ++s->version;
+    return S_OK;
+}
+
+static BOOL target_shows(const struct target *t, const struct surface *s)
+{
+    UINT i;
+
+    for (i = 0; i < t->shown_count; ++i)
+        if (t->shown[i].surface == s)
+            return TRUE;
+    return FALSE;
+}
+
+static void WINAPI chain_sink_Picture(struct chain_sink *sink, IUnknown *picture, const D2D1_MATRIX_3X2_F *matrix, UINT width, UINT height)
+{
+    ID3D11Texture2D *texture;
+    struct surface *s;
+    struct target *t;
+
+    if (FAILED(IUnknown_QueryInterface(picture, &IID_ID3D11Texture2D, (void **)&texture)))
+        return;
+    EnterCriticalSection(&dc_cs);
+    if ((s = sink->surface) && SUCCEEDED(chain_picture(s, texture, matrix, width, height)))
+    {
+        LIST_FOR_EACH_ENTRY(t, &targets, struct target, entry)
+            if (t->window && target_shows(t, s))
+                target_show(t);
+        pictures_shown();
+    }
+    LeaveCriticalSection(&dc_cs);
+    ID3D11Texture2D_Release(texture);
+}
+
+static const struct
+{
+    void *f[4];
+} chain_sink_vtbl =
+{{
+    chain_sink_QueryInterface, chain_sink_AddRef, chain_sink_Release, chain_sink_Picture,
+}};
+
+static BOOL object_use_alive(struct object *object)
+{
+    LONG uses = object->uses, was;
+
+    while (uses)
+    {
+        if ((was = InterlockedCompareExchange(&object->uses, uses + 1, uses)) == uses)
+            return TRUE;
+        uses = was;
+    }
+    return FALSE;
+}
+
+/* The surface a swap chain's pictures go to; the caller gets a use of it.  dc_cs held */
+static HRESULT surface_of_chain(IDXGISwapChain1 *chain, struct surface **out)
+{
+    D2D1_MATRIX_3X2_F matrix = identity;
+    struct chain_sink *sink = NULL;
+    UINT size = sizeof(sink), count = 0, width = ~0u, height = ~0u;
+    DXGI_SWAP_CHAIN_DESC1 desc;
+    IDXGISwapChain2 *chain2;
+    ID3D11Texture2D *texture;
+    ID3D11Device *device;
+    struct surface *s;
+    HRESULT hr;
+
+    *out = NULL;
+    if (SUCCEEDED(IDXGISwapChain1_GetPrivateData(chain, &chain_sink_guid, &size, &sink)) && sink)
+    {
+        s = sink->surface;
+        if (s && !object_use_alive(&s->object))
+            s = NULL;
+        chain_sink_Release(sink);
+        if ((*out = s))
+            return S_OK;
+    }
+
+    if (FAILED(hr = IDXGISwapChain1_GetDevice(chain, &IID_ID3D11Device, (void **)&device)))
+    {
+        ERR("Swap chain %p is not one of Direct3D 11, hr %#lx: not shown.\n", chain, hr);
+        return hr;
+    }
+    s = calloc(1, sizeof(*s));
+    sink = calloc(1, sizeof(*sink));
+    if (!s || !sink)
+    {
+        ID3D11Device_Release(device);
+        free(s);
+        free(sink);
+        return E_OUTOFMEMORY;
+    }
+    sink->vtbl = &chain_sink_vtbl;
+    sink->ref = 1;
+    sink->surface = s;
+    object_init(&s->object, KIND_SURFACE, &surface_vtbl);
+    s->object.ref = 0;          /* no program has it yet */
+    face_init(&s->size_face, &surface_size_vtbl, s);
+    s->sink = sink;
+    s->matrix = identity;
+    IDXGISwapChain1_GetDesc1(chain, &desc);
+    s->format = desc.Format;
+    s->alpha = desc.AlphaMode;
+    hr = renderer_for_device(device, &s->renderer);
+    ID3D11Device_Release(device);
+
+    /* What it has presented so far; its surface has the right size in any case, or it would not count as a part of the picture. */
+    if (SUCCEEDED(hr))
+    {
+        if (SUCCEEDED(IDXGISwapChain1_QueryInterface(chain, &IID_IDXGISwapChain2, (void **)&chain2)))
+        {
+            IDXGISwapChain2_GetMatrixTransform(chain2, (DXGI_MATRIX_3X2_F *)&matrix);
+            IDXGISwapChain2_GetSourceSize(chain2, &width, &height);
+            IDXGISwapChain2_Release(chain2);
+        }
+        IDXGISwapChain1_GetLastPresentCount(chain, &count);
+        if (SUCCEEDED(hr = IDXGISwapChain1_GetBuffer(chain, 0, &IID_ID3D11Texture2D, (void **)&texture)))     /* (keeps the last picture) */
+        {
+            hr = chain_picture(s, texture, &matrix, width, height);
+            ID3D11Texture2D_Release(texture);
+        }
+    }
+    if (SUCCEEDED(hr))
+        hr = IDXGISwapChain1_SetPrivateDataInterface(chain, &chain_sink_guid, (IUnknown *)sink);
+    if (FAILED(hr))
+    {
+        ERR("Swap chain %p, %ux%u, format %u, is not shown, hr %#lx.\n", chain, desc.Width, desc.Height, desc.Format, hr);
+        object_unuse(&s->object);
+        return hr;
+    }
+    TRACE("swap chain %p, %ux%u, alpha %u, %u presents so far: surface %p.\n", chain, desc.Width, desc.Height, desc.AlphaMode, count, s);
+    *out = s;
+    return S_OK;
+}
+
+/* the swap chain behind a handle (dxgi's private interface gives it to Microsoft's composition engine); the caller releases it */
+static IDXGISwapChain1 *chain_behind(HANDLE handle)
+{
+    struct chain_page *page = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, sizeof(*page));
+    IDXGISwapChain1 *chain = NULL;
+
+    if (!page)
+        return NULL;
+    if (page->magic == CHAIN_PAGE_MAGIC)
+    {
+        if (page->process != GetCurrentProcessId())
+            ERR("Handle %p is a swap chain of process %04lx: not shown.\n", handle, page->process);
+        else if ((chain = (IDXGISwapChain1 *)(ULONG_PTR)page->swapchain))
+            IDXGISwapChain1_AddRef(chain);
+    }
+    UnmapViewOfFile(page);
+    return chain;
+}
+
+/* dc_cs held; S_FALSE: the handle is no swap chain */
+static HRESULT open_chain(HANDLE handle, IUnknown **out)
+{
+    IDXGISwapChain1 *chain = chain_behind(handle);
+    struct surface *s;
+    HRESULT hr;
+
+    if (!chain)
+        return S_FALSE;
+    if (SUCCEEDED(hr = surface_of_chain(chain, &s)))
+    {
+        hr = object_QueryInterface(&s->object.face, &IID_IUnknown, (void **)out);
+        object_unuse(&s->object);
+    }
+    IDXGISwapChain1_Release(chain);
+    return hr;
+}
+
 static HRESULT WINAPI visual_SetContent(void *iface, IUnknown *content)
 {
     struct visual *v = object_of(iface);
     struct object *known = NULL;
+    struct surface *chain_surface = NULL;
     IUnknown *old;
 
     TRACE("visual %p, content %p.\n", v, content);
@@ -1777,8 +2045,11 @@ static HRESULT WINAPI visual_SetContent(void *iface, IUnknown *content)
         known = NULL;
         if (FAILED(IUnknown_QueryInterface(content, &IID_IDXGISwapChain1, (void **)&swapchain)))
             return E_INVALIDARG;
+        EnterCriticalSection(&dc_cs);
+        if (SUCCEEDED(surface_of_chain(swapchain, &chain_surface)))
+            known = &chain_surface->object;
+        LeaveCriticalSection(&dc_cs);
         IDXGISwapChain1_Release(swapchain);
-        ERR("Swap chain %p of visual %p is not shown.\n", content, v);
     }
     EnterCriticalSection(&dc_cs);
     if (content)
@@ -1791,6 +2062,8 @@ static HRESULT WINAPI visual_SetContent(void *iface, IUnknown *content)
         object_unuse(v->known);
     v->known = known;
     LeaveCriticalSection(&dc_cs);
+    if (chain_surface)
+        object_unuse(&chain_surface->object);
     if (old)
         IUnknown_Release(old);
     return S_OK;
@@ -2240,9 +2513,9 @@ static void walk(struct picture *p, const struct visual *v, const struct visual 
         leaf.rect.top = s->kept.top;
         leaf.rect.right = s->kept.right;
         leaf.rect.bottom = s->kept.bottom;
-        leaf.matrix = m;
+        leaf.matrix = s->sink ? multiply(&s->matrix, &m) : m;
         leaf.opacity = opacity;
-        r = transform_rect(&leaf.rect, &m);
+        r = transform_rect(&leaf.rect, &leaf.matrix);
         leaf.clip = intersect(&clip, &r);
         picture_add(p, &leaf);
     }
@@ -2890,11 +3163,15 @@ static HRESULT target_show(struct target *t)
         return S_OK;
     }
 
+    /* (the device of a swap chain is the program's own: only when there is no other) */
     for (i = 0; i < picture.count && !renderer; ++i)
-        if (picture.leaves[i].surface)
+        if (picture.leaves[i].surface && !picture.leaves[i].surface->sink)
             InterlockedIncrement(&(renderer = picture.leaves[i].surface->renderer)->ref);
     if (!renderer && t->renderer)
         InterlockedIncrement(&(renderer = t->renderer)->ref);
+    for (i = 0; i < picture.count && !renderer; ++i)
+        if (picture.leaves[i].surface)
+            InterlockedIncrement(&(renderer = picture.leaves[i].surface->renderer)->ref);
     if (!renderer && FAILED(hr = renderer_of_our_own(&renderer)))
         ERR("No device of our own, hr %#lx.\n", hr);
     if (SUCCEEDED(hr))
@@ -3062,6 +3339,32 @@ static void device_expect_tick(struct device *d)
     SetThreadpoolTimer(d->timer, &due, 0, 0);
 }
 
+/* The targets have been shown: those beside a new one again, and what is known about changes is used up.  dc_cs held */
+static void pictures_shown(void)
+{
+    struct target *t;
+    UINT i;
+
+    LIST_FOR_EACH_ENTRY(t, &targets, struct target, entry)
+    {
+        if (t->new_neighbour)
+        {
+            t->new_neighbour = FALSE;
+            target_show(t);
+        }
+
+        for (i = 0; i < t->shown_count; ++i)
+        {
+            struct surface *s = t->shown[i].surface;
+
+            if (!s || t->shown[i].version != s->version)
+                continue;
+            SetRectEmpty(&s->dirty);
+            s->dirty_since = s->version;
+        }
+    }
+}
+
 static HRESULT WINAPI device_Commit(void *iface)
 {
     struct device *d = object_of(iface);
@@ -3082,26 +3385,7 @@ static HRESULT WINAPI device_Commit(void *iface)
     LIST_FOR_EACH_ENTRY(t, &targets, struct target, entry)
         if (t->device == d || t->shows_shared || t->shows_others || (!t->device && t->shared))
             target_show(t);
-    LIST_FOR_EACH_ENTRY(t, &targets, struct target, entry)
-    {
-        UINT i;
-
-        if (t->new_neighbour)
-        {
-            t->new_neighbour = FALSE;
-            target_show(t);
-        }
-
-        for (i = 0; i < t->shown_count; ++i)
-        {
-            struct surface *s = t->shown[i].surface;
-
-            if (!s || t->shown[i].version != s->version)
-                continue;
-            SetRectEmpty(&s->dirty);
-            s->dirty_since = s->version;
-        }
-    }
+    pictures_shown();
     d->committed = d->current++;
     device_expect_tick(d);
     LeaveCriticalSection(&dc_cs);
@@ -3271,9 +3555,19 @@ static HRESULT WINAPI device_CreateTargetForHwnd(void *iface, HWND window, BOOL 
 
 static HRESULT WINAPI device_CreateSurfaceFromHandle(void *iface, HANDLE handle, IUnknown **surface)
 {
+    HRESULT hr;
+
+    TRACE("device %p, handle %p, surface %p.\n", object_of(iface), handle, surface);
+
+    if (!surface)
+        return E_INVALIDARG;
+    *surface = NULL;
+    EnterCriticalSection(&dc_cs);
+    hr = open_chain(handle, surface);
+    LeaveCriticalSection(&dc_cs);
+    if (hr != S_FALSE)
+        return hr;
     ERR("device %p, handle %p: surfaces of other programs do not exist here.\n", object_of(iface), handle);
-    if (surface)
-        *surface = NULL;
     return E_NOTIMPL;
 }
 
@@ -3566,6 +3860,7 @@ HRESULT WINAPI DCompositionCreateTargetForHandle(HANDLE handle, IDCompositionTar
 static HRESULT WINAPI device_OpenSharedObject(void *iface, HANDLE handle, REFIID iid, void **out)
 {
     struct device *d = object_of(iface);
+    IDXGISwapChain1 *chain;
     struct shared *s;
     HRESULT hr;
 
@@ -3575,6 +3870,11 @@ static HRESULT WINAPI device_OpenSharedObject(void *iface, HANDLE handle, REFIID
     if (!out)
         return E_INVALIDARG;
     *out = NULL;
+    if ((chain = chain_behind(handle)))
+    {
+        IDXGISwapChain1_Release(chain);
+        return E_INVALIDARG;            /* (as on Windows: only CreateSurfaceFromHandle takes it) */
+    }
     EnterCriticalSection(&dc_cs);
     if (!(s = find_shared(handle)))
     {
@@ -4025,6 +4325,11 @@ static void object_unuse(struct object *object)
             struct surface *s = (struct surface *)object;
 
             forget_surface(s);
+            if (s->sink)
+            {
+                s->sink->surface = NULL;
+                chain_sink_Release(s->sink);
+            }
             if (!IsRectEmpty(&s->pending))
                 list_remove(&s->drawn_entry);
             owner = s->device;

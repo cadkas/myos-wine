@@ -185,6 +185,10 @@ static inline struct d3d11_swapchain *d3d11_swapchain_from_IDXGISwapChain4(IDXGI
     return CONTAINING_RECORD(iface, struct d3d11_swapchain, IDXGISwapChain4_iface);
 }
 
+/* MyOS (0277): the private interface of a swap chain that Microsoft's composition engine (dcompi.dll of the Windows App SDK)
+ * asks for: number 11 gives the handle of the swap chain's pictures.  It stays the swap chain's own. */
+static const GUID IID_composition_partner = {0x7652c85a, 0x0df5, 0x4567, {0xbc, 0xdd, 0x81, 0x76, 0xa3, 0x32, 0xb9, 0x9b}};
+
 /* IUnknown methods */
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_QueryInterface(IDXGISwapChain4 *iface, REFIID riid, void **object)
@@ -202,6 +206,13 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_QueryInterface(IDXGISwapChain4 
     {
         IUnknown_AddRef(iface);
         *object = iface;
+        return S_OK;
+    }
+
+    if (IsEqualGUID(riid, &IID_composition_partner))
+    {
+        IUnknown_AddRef(iface);
+        *object = &d3d11_swapchain_from_IDXGISwapChain4(iface)->partner_iface;
         return S_OK;
     }
 
@@ -308,6 +319,40 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDevice(IDXGISwapChain4 *ifac
 static const GUID WINE_DXGI_COMPOSITION_TARGET_WINDOW =
         {0xa1c6e2f0, 0x5d3b, 0x4f6e, {0x9a, 0x27, 0x4d, 0x59, 0x4f, 0x53, 0x00, 0x01}};
 
+/* MyOS (0277): who takes the pictures of a swap chain for composition that is one of many things in a window: an object of
+ * dcomp.dll (dcomp/tree.c, struct chain_sink), in the private data */
+static const GUID WINE_DXGI_COMPOSITION_SINK =
+        {0xa1c6e2f0, 0x5d3b, 0x4f6e, {0x9a, 0x27, 0x4d, 0x59, 0x4f, 0x53, 0x00, 0x02}};
+
+struct composition_sink
+{
+    const struct
+    {
+        HRESULT (WINAPI *QueryInterface)(struct composition_sink *, REFIID, void **);
+        ULONG (WINAPI *AddRef)(struct composition_sink *);
+        ULONG (WINAPI *Release)(struct composition_sink *);
+        void (WINAPI *Picture)(struct composition_sink *, IUnknown *texture, const DXGI_MATRIX_3X2_F *matrix, UINT width, UINT height);
+    } *vtbl;
+};
+
+/* no locks held: the sink draws */
+static void d3d11_swapchain_give_picture(struct d3d11_swapchain *swapchain)
+{
+    IDXGISwapChain4 *iface = &swapchain->IDXGISwapChain4_iface;
+    struct composition_sink *sink = NULL;
+    UINT size = sizeof(sink);
+    IUnknown *texture;
+
+    if (!swapchain->composition || FAILED(IDXGISwapChain4_GetPrivateData(iface, &WINE_DXGI_COMPOSITION_SINK, &size, &sink)) || !sink)
+        return;
+    if (SUCCEEDED(IDXGISwapChain4_GetBuffer(iface, 0, &IID_IUnknown, (void **)&texture)))
+    {
+        sink->vtbl->Picture(sink, texture, &swapchain->matrix, swapchain->source_width, swapchain->source_height);
+        IUnknown_Release(texture);
+    }
+    sink->vtbl->Release(sink);
+}
+
 static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
         unsigned int sync_interval, unsigned int flags)
 {
@@ -341,6 +386,7 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
             memcpy(&target, data->content.data, sizeof(target));
         wined3d_mutex_unlock();
         if (target && !IsWindow(target)) target = NULL;
+        if (!target) d3d11_swapchain_give_picture(swapchain);
 
         if (SUCCEEDED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, target, sync_interval, 0)))
             InterlockedIncrement(&swapchain->present_count);
@@ -573,6 +619,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_ResizeBuffers(IDXGISwapChain4 *
      * and therefore they are not actually holding a reference to the wined3d
      * swapchain, and will not do anything with it when they are destroyed. */
     d3d11_swapchain_create_d3d11_textures(swapchain, swapchain->device, &wined3d_desc);
+    swapchain->source_width = swapchain->source_height = ~0u;   /* MyOS (0277) */
     wined3d_mutex_unlock();
 
     return hr;
@@ -647,7 +694,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDesc1(IDXGISwapChain4 *iface
     wined3d_swapchain_get_desc(swapchain->wined3d_swapchain, &wined3d_desc);
     wined3d_mutex_unlock();
 
-    FIXME("Ignoring Stereo, Scaling and AlphaMode.\n");
+    if (!swapchain->composition)
+        FIXME("Ignoring Stereo, Scaling and AlphaMode.\n");
 
     desc->Width = wined3d_desc.backbuffer_width;
     desc->Height = wined3d_desc.backbuffer_height;
@@ -660,6 +708,11 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDesc1(IDXGISwapChain4 *iface
     desc->Scaling = DXGI_SCALING_STRETCH;
     desc->SwapEffect = dxgi_swap_effect_from_wined3d(wined3d_desc.swap_effect);
     desc->AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    if (swapchain->composition)         /* MyOS (0277) */
+    {
+        desc->AlphaMode = swapchain->alpha;
+        desc->SwapEffect = swapchain->effect;
+    }
     desc->Flags = dxgi_swapchain_flags_from_wined3d(wined3d_desc.flags);
 
     return S_OK;
@@ -788,6 +841,18 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetRotation(IDXGISwapChain4 *if
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetSourceSize(IDXGISwapChain4 *iface, UINT width, UINT height)
 {
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    DXGI_SWAP_CHAIN_DESC1 desc;
+
+    if (swapchain->composition && SUCCEEDED(IDXGISwapChain4_GetDesc1(iface, &desc)))
+    {
+        TRACE("iface %p, width %u, height %u.\n", iface, width, height);
+        if (width > desc.Width || height > desc.Height)
+            return DXGI_ERROR_INVALID_CALL;
+        swapchain->source_width = width;
+        swapchain->source_height = height;
+        return S_OK;
+    }
     FIXME("iface %p, width %u, height %u stub!\n", iface, width, height);
 
     return E_NOTIMPL;
@@ -795,6 +860,15 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetSourceSize(IDXGISwapChain4 *
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetSourceSize(IDXGISwapChain4 *iface, UINT *width, UINT *height)
 {
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    DXGI_SWAP_CHAIN_DESC1 desc;
+
+    if (swapchain->composition && width && height && SUCCEEDED(IDXGISwapChain4_GetDesc1(iface, &desc)))
+    {
+        *width = min(swapchain->source_width, desc.Width);
+        *height = min(swapchain->source_height, desc.Height);
+        return S_OK;
+    }
     FIXME("iface %p, width %p, height %p stub!\n", iface, width, height);
 
     return E_NOTIMPL;
@@ -848,6 +922,18 @@ static HANDLE STDMETHODCALLTYPE d3d11_swapchain_GetFrameLatencyWaitableObject(ID
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMatrixTransform(IDXGISwapChain4 *iface,
         const DXGI_MATRIX_3X2_F *matrix)
 {
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+
+    if (swapchain->composition)
+    {
+        TRACE("iface %p, matrix %p.\n", iface, matrix);
+        if (!matrix)
+            return E_INVALIDARG;
+        if (matrix->_12 != 0.0f || matrix->_21 != 0.0f)
+            return DXGI_ERROR_INVALID_CALL;
+        swapchain->matrix = *matrix;    /* counts from the next picture on */
+        return S_OK;
+    }
     FIXME("iface %p, matrix %p stub!\n", iface, matrix);
 
     return E_NOTIMPL;
@@ -856,6 +942,16 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMatrixTransform(IDXGISwapCha
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetMatrixTransform(IDXGISwapChain4 *iface,
         DXGI_MATRIX_3X2_F *matrix)
 {
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+
+    if (swapchain->composition)
+    {
+        TRACE("iface %p, matrix %p.\n", iface, matrix);
+        if (!matrix)
+            return E_INVALIDARG;
+        *matrix = swapchain->matrix;
+        return S_OK;
+    }
     FIXME("iface %p, matrix %p stub!\n", iface, matrix);
 
     return E_NOTIMPL;
@@ -961,9 +1057,112 @@ static const struct IDXGISwapChain4Vtbl d3d11_swapchain_vtbl =
     d3d11_swapchain_SetHDRMetaData,
 };
 
+/* MyOS (0277): the private interface for the composition engine */
+static struct d3d11_swapchain *d3d11_swapchain_from_partner(IUnknown *iface)
+{
+    return CONTAINING_RECORD(iface, struct d3d11_swapchain, partner_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE composition_partner_QueryInterface(IUnknown *iface, REFIID iid, void **out)
+{
+    return IDXGISwapChain4_QueryInterface(&d3d11_swapchain_from_partner(iface)->IDXGISwapChain4_iface, iid, out);
+}
+
+static ULONG STDMETHODCALLTYPE composition_partner_AddRef(IUnknown *iface)
+{
+    return IDXGISwapChain4_AddRef(&d3d11_swapchain_from_partner(iface)->IDXGISwapChain4_iface);
+}
+
+static ULONG STDMETHODCALLTYPE composition_partner_Release(IUnknown *iface)
+{
+    return IDXGISwapChain4_Release(&d3d11_swapchain_from_partner(iface)->IDXGISwapChain4_iface);
+}
+
+static HRESULT composition_partner_missing(unsigned int slot)
+{
+    ERR("Function %u of the private interface was called and does not exist here.\n", slot);
+    return E_NOTIMPL;
+}
+
+#define MISSING(n) static HRESULT STDMETHODCALLTYPE composition_partner_##n(IUnknown *iface) { return composition_partner_missing(n); }
+MISSING(3) MISSING(4) MISSING(5) MISSING(6) MISSING(7) MISSING(8) MISSING(9) MISSING(10) MISSING(12) MISSING(13) MISSING(14) MISSING(15)
+#undef MISSING
+
+/* A section whose kind is "Composition" when somebody asks (0x00100000: MyOS' ntdll, NtCreateSection); dcomp.dll finds the
+ * swap chain through what it holds.  Not for other programs.  (64 bit are written in 32-bit programs, too.) */
+static HRESULT STDMETHODCALLTYPE composition_partner_GetSurfaceHandle(IUnknown *iface, ULONGLONG *handle)
+{
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_partner(iface);
+    LONG (WINAPI *create)(HANDLE *, ACCESS_MASK, void *, LARGE_INTEGER *, ULONG, ULONG, HANDLE);
+    LARGE_INTEGER size = {.QuadPart = sizeof(struct composition_page)};
+    struct composition_page *page;
+    HANDLE section = NULL;
+    HRESULT hr = S_OK;
+
+    TRACE("iface %p, handle %p.\n", iface, handle);
+
+    if (!handle)
+        return E_INVALIDARG;
+    *handle = 0;
+    if (!swapchain->composition)
+        return DXGI_ERROR_INVALID_CALL;
+    wined3d_mutex_lock();
+    if (!swapchain->surface_handle)
+    {
+        create = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateSection");
+        if (!create || create(&section, SECTION_ALL_ACCESS, NULL, &size, PAGE_READWRITE, SEC_COMMIT | 0x00100000, NULL) || !section)
+            hr = E_OUTOFMEMORY;
+        else if (!(page = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, sizeof(*page))))
+        {
+            CloseHandle(section);
+            hr = E_OUTOFMEMORY;
+        }
+        else
+        {
+            page->magic = COMPOSITION_PAGE_MAGIC;
+            page->process = GetCurrentProcessId();
+            page->swapchain = (ULONG_PTR)&swapchain->IDXGISwapChain4_iface;
+            swapchain->surface_page = page;
+            swapchain->surface_handle = section;
+        }
+    }
+    *handle = (ULONG_PTR)swapchain->surface_handle;
+    wined3d_mutex_unlock();
+    return hr;
+}
+
+static const void * const composition_partner_vtbl[] =
+{
+    composition_partner_QueryInterface, composition_partner_AddRef, composition_partner_Release,
+    composition_partner_3, composition_partner_4, composition_partner_5, composition_partner_6, composition_partner_7,
+    composition_partner_8, composition_partner_9, composition_partner_10, composition_partner_GetSurfaceHandle,
+    composition_partner_12, composition_partner_13, composition_partner_14, composition_partner_15,
+};
+
+void d3d11_swapchain_for_composition(IDXGISwapChain1 *iface, const DXGI_SWAP_CHAIN_DESC1 *desc)
+{
+    struct d3d11_swapchain *swapchain;
+
+    if (iface->lpVtbl != (const IDXGISwapChain1Vtbl *)&d3d11_swapchain_vtbl)
+        return;                 /* (Direct3D 12 has its own) */
+    swapchain = d3d11_swapchain_from_IDXGISwapChain4((IDXGISwapChain4 *)iface);
+    swapchain->alpha = desc->AlphaMode;
+    swapchain->effect = desc->SwapEffect;
+    swapchain->matrix._11 = swapchain->matrix._22 = 1.0f;
+    swapchain->source_width = swapchain->source_height = ~0u;
+    swapchain->composition = TRUE;
+}
+
 static void STDMETHODCALLTYPE d3d11_swapchain_wined3d_object_released(void *parent)
 {
     struct d3d11_swapchain *swapchain = parent;
+
+    if (swapchain->surface_page)
+    {
+        swapchain->surface_page->swapchain = 0;
+        UnmapViewOfFile(swapchain->surface_page);
+        CloseHandle(swapchain->surface_handle);
+    }
 
     wined3d_private_store_cleanup(&swapchain->private_store);
     free(parent);
@@ -1052,6 +1251,7 @@ HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_devi
     IWineDXGIDevice_AddRef(swapchain->device = &device->IWineDXGIDevice_iface);
 
     swapchain->IDXGISwapChain4_iface.lpVtbl = &d3d11_swapchain_vtbl;
+    swapchain->partner_iface.lpVtbl = (const IUnknownVtbl *)composition_partner_vtbl;   /* MyOS (0277) */
     swapchain->state_parent.ops = &d3d11_swapchain_state_parent_ops;
     swapchain->refcount = 1;
     wined3d_mutex_lock();

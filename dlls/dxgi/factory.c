@@ -554,6 +554,9 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWin
     hwnd_desc = *desc;
     if (hwnd_desc.AlphaMode == DXGI_ALPHA_MODE_PREMULTIPLIED || hwnd_desc.AlphaMode == DXGI_ALPHA_MODE_STRAIGHT)
         hwnd_desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;      /* a window swap chain takes no alpha mode */
+    /* MyOS (0277): the last picture has to stay: a tree may take the swap chain only after it has been presented */
+    if (hwnd_desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD)
+        hwnd_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     if (SUCCEEDED(hr = IWineDXGIFactory_CreateSwapChainForHwnd(iface, device, owner->hwnd, &hwnd_desc,
             NULL, output, swapchain)))
     {
@@ -563,6 +566,8 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWin
             IDXGISwapChain1_Release(*swapchain);
             *swapchain = NULL;
         }
+        else
+            d3d11_swapchain_for_composition(*swapchain, desc);
     }
     IUnknown_Release(&owner->IUnknown_iface);
     return hr;
