@@ -1512,13 +1512,14 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
                 cb->type = D2D_BRUSH_TYPE_BITMAP;
             }
 
-            /* Scale for bitmap size and dpi. */
+            /* Scale for bitmap size and dpi.  (MyOS, 0286: before the matrix, not after it: the difference is seen when it turns
+             * or slants; build/apptest/apps/d2dturn.cpp.) */
             b = brush->transform;
             dpi_scale = bitmap->pixel_size.width * (96.0f / bitmap->dpi_x);
             b._11 *= dpi_scale;
-            b._21 *= dpi_scale;
-            dpi_scale = bitmap->pixel_size.height * (96.0f / bitmap->dpi_y);
             b._12 *= dpi_scale;
+            dpi_scale = bitmap->pixel_size.height * (96.0f / bitmap->dpi_y);
+            b._21 *= dpi_scale;
             b._22 *= dpi_scale;
 
             /* Invert the matrix. (Because the matrix is applied to the
