@@ -675,17 +675,25 @@ struct apartment * apartment_findfromoxid(OXID oxid)
     return result;
 }
 
+/* MyOS: an IPID has 16 bits for the thread that made the apartment, and numbers of threads only grow here: from the 65536th thread since the start on nobody found an
+ * object in a single-threaded apartment any more (RPC_E_INVALID_OBJECT, RPC_E_DISCONNECTED; a web view that starts its browser through the shell crashed).  0 stands for the
+ * multi-threaded apartment, 0xffff for IRemUnknown. */
+USHORT apartment_short_tid(DWORD tid)
+{
+    return tid && tid < 0xffff ? tid : 1 + tid % 0xfffe;
+}
+
 /* gets the apartment which has a given creator thread ID. The caller must
  * release the reference from the apartment as soon as the apartment pointer
  * is no longer required. */
-struct apartment * apartment_findfromtid(DWORD tid)
+struct apartment * apartment_findfromtid(USHORT short_tid)
 {
     struct apartment *result = NULL, *apt;
 
     EnterCriticalSection(&apt_cs);
     LIST_FOR_EACH_ENTRY(apt, &apts, struct apartment, entry)
     {
-        if (apt != mta && apt->tid == tid)
+        if (apt != mta && apartment_short_tid(apt->tid) == short_tid)
         {
             result = apt;
             apartment_addref(result);
@@ -693,7 +701,7 @@ struct apartment * apartment_findfromtid(DWORD tid)
         }
     }
 
-    if (!result && mta && mta->tid == tid)
+    if (!result && mta && apartment_short_tid(mta->tid) == short_tid)
     {
         result = mta;
         apartment_addref(result);

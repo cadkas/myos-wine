@@ -188,7 +188,8 @@ IUnknown *com_get_registered_class_object(const struct apartment *apartment, REF
         DWORD clscontext, BOOL use);
 void apartment_revoke_all_classes(const struct apartment *apt);
 struct apartment * apartment_findfromoxid(OXID oxid);
-struct apartment * apartment_findfromtid(DWORD tid);
+USHORT apartment_short_tid(DWORD tid);
+struct apartment * apartment_findfromtid(USHORT short_tid);
 
 HRESULT marshal_object(struct apartment *apt, STDOBJREF *stdobjref, REFIID riid, IUnknown *object,
         DWORD dest_context, void *dest_context_data, MSHLFLAGS mshlflags);
