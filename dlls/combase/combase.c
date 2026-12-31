@@ -2148,7 +2148,7 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
     BOOL check_apc = !!(flags & COWAIT_ALERTABLE), message_loop;
     const BOOL all = !!(flags & COWAIT_DISPATCH_WINDOW_MESSAGES);
     struct { BOOL post; UINT code; } quit = { .post = FALSE };
-    DWORD start_time, wait_flags = 0;
+    DWORD start_time, wait_flags = 0, before;
     struct tlsdata *tlsdata;
     struct apartment *apt;
     HRESULT hr;
@@ -2158,6 +2158,7 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
     if (!index)
         return E_INVALIDARG;
 
+    before = *index;
     *index = 0;
 
     if (!handles)
@@ -2288,10 +2289,27 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
         break;
     }
     if (quit.post) PostQuitMessage(quit.code);
+    if (hr == RPC_S_CALLPENDING) *index = message_loop ? before : WAIT_TIMEOUT;        /* MyOS (0329): as Windows 11 leaves it */
 
     TRACE("-- %#lx\n", hr);
 
     return hr;
+}
+
+/***********************************************************************
+ *           CoWaitForMultipleObjects    (combase.@)
+ *
+ * MyOS (0329): the same wait with fewer choices.  Microsoft's example for programs that run only once uses it: the second start hands its address to
+ * the first one and waits for that.  Measured on Windows 11 (build/apptest/apps/cowmo.c): two flags, at most 56 objects, the index is always written.
+ */
+HRESULT WINAPI CoWaitForMultipleObjects(DWORD flags, DWORD timeout, ULONG count, const HANDLE *handles, DWORD *index)
+{
+    TRACE("%#lx, %#lx, %lu, %p, %p\n", flags, timeout, count, handles, index);
+
+    *index = 0;
+    if (flags & ~(CWMO_DISPATCH_CALLS | CWMO_DISPATCH_WINDOW_MESSAGES) || count > CWMO_MAX_HANDLES) return E_INVALIDARG;
+    return CoWaitForMultipleHandles((flags & CWMO_DISPATCH_CALLS ? COWAIT_DISPATCH_CALLS : 0) | (flags & CWMO_DISPATCH_WINDOW_MESSAGES ? COWAIT_DISPATCH_WINDOW_MESSAGES : 0),
+            timeout, count, (HANDLE *)handles, index);
 }
 
 /******************************************************************************

@@ -416,6 +416,15 @@ typedef enum tagCOWAIT_FLAGS
 
 WINOLE32API HRESULT WINAPI CoWaitForMultipleHandles(DWORD dwFlags,DWORD dwTimeout,ULONG cHandles,LPHANDLE pHandles,LPDWORD lpdwindex);
 
+typedef enum CWMO_FLAGS
+{
+    CWMO_DEFAULT = 0,
+    CWMO_DISPATCH_CALLS = 1,
+    CWMO_DISPATCH_WINDOW_MESSAGES = 2
+} CWMO_FLAGS;
+#define CWMO_MAX_HANDLES 56
+WINOLE32API HRESULT WINAPI CoWaitForMultipleObjects(DWORD dwFlags,DWORD dwTimeout,ULONG cHandles,const HANDLE *pHandles,LPDWORD lpdwindex);
+
 /*****************************************************************************
  *	GUID API
  */
