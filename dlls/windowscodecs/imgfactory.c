@@ -182,7 +182,20 @@ static HRESULT find_decoder(IStream *pIStream, const GUID *pguidVendor,
     }
 
     IEnumUnknown_Release(enumdecoders);
-    if (!found) res = WINCODEC_ERR_COMPONENTNOTFOUND;
+    if (!found)
+    {
+        /* MyOS (0325): what it begins with, or nobody ever learns which format is missing (with a vendor's name this is the first try only) */
+        static const LARGE_INTEGER start;
+        BYTE b[16] = {0};
+        ULONG n = 0;
+
+        IStream_Seek(pIStream, start, STREAM_SEEK_SET, NULL);
+        IStream_Read(pIStream, b, sizeof(b), &n);
+        IStream_Seek(pIStream, start, STREAM_SEEK_SET, NULL);
+        if (!pguidVendor) ERR("no decoder for a picture of %lu+ bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", n,
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+        res = WINCODEC_ERR_COMPONENTNOTFOUND;
+    }
     return res;
 }
 
