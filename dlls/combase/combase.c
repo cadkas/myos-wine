@@ -2120,13 +2120,23 @@ HRESULT WINAPI CoRevokeInitializeSpy(ULARGE_INTEGER cookie)
     return S_OK;
 }
 
-static BOOL com_peek_message(struct apartment *apt, MSG *msg)
+/* MyOS (0324): the window library is told that it is COM who takes messages and waits for them.  What has arrived at the thread's completion port of messages
+ * stays there meanwhile, and the queue of a thread with XAML of a program of the Store does not run at all (measured on Windows 11:
+ * build/apptest/apps/cowaitdq.cpp; wine/win32u_myos/coreport.h knows the two bits).  XAML ends a program whose queue runs inside of its own work. */
+#define MYOS_PM_COM 0x4000
+#define MYOS_QS_COM 0x40000000
+#define COWAIT_DISPATCH_CALLS 8                 /* (combaseapi.h does not have the two yet) */
+#define COWAIT_DISPATCH_WINDOW_MESSAGES 0x10
+
+static BOOL com_peek_message(struct apartment *apt, MSG *msg, BOOL all)
 {
+    const UINT flags = PM_REMOVE | PM_NOYIELD | MYOS_PM_COM;
+
     /* First try to retrieve messages for incoming COM calls to the apartment window */
-    return (apt->win && PeekMessageW(msg, apt->win, 0, 0, PM_REMOVE | PM_NOYIELD)) ||
+    return (apt->win && PeekMessageW(msg, apt->win, 0, 0, flags)) ||
             /* Next retrieve other messages necessary for the app to remain responsive */
-            PeekMessageW(msg, NULL, WM_DDE_FIRST, WM_DDE_LAST, PM_REMOVE | PM_NOYIELD) ||
-            PeekMessageW(msg, NULL, 0, 0, PM_QS_PAINT | PM_QS_SENDMESSAGE | PM_REMOVE | PM_NOYIELD);
+            PeekMessageW(msg, NULL, WM_DDE_FIRST, WM_DDE_LAST, flags) ||
+            PeekMessageW(msg, NULL, 0, 0, all ? flags : PM_QS_PAINT | PM_QS_SENDMESSAGE | flags);
 }
 
 /***********************************************************************
@@ -2136,6 +2146,7 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
         DWORD *index)
 {
     BOOL check_apc = !!(flags & COWAIT_ALERTABLE), message_loop;
+    const BOOL all = !!(flags & COWAIT_DISPATCH_WINDOW_MESSAGES);
     struct { BOOL post; UINT code; } quit = { .post = FALSE };
     DWORD start_time, wait_flags = 0;
     struct tlsdata *tlsdata;
@@ -2154,6 +2165,8 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
 
     if (!handle_count)
         return RPC_E_NO_SYNC;
+
+    if (all && !(flags & COWAIT_DISPATCH_CALLS)) return CO_E_NOT_SUPPORTED;     /* MyOS (0324): the one only together with the other */
 
     if (FAILED(hr = com_get_tlsdata(&tlsdata)))
         return hr;
@@ -2191,7 +2204,7 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
             if (res == WAIT_TIMEOUT)
                 res = MsgWaitForMultipleObjectsEx(handle_count, handles,
                         timeout == INFINITE ? INFINITE : start_time + timeout - now,
-                        QS_SENDMESSAGE | QS_ALLPOSTMESSAGE | QS_PAINT, wait_flags);
+                        (all ? QS_ALLINPUT : QS_SENDMESSAGE | QS_ALLPOSTMESSAGE | QS_PAINT) | MYOS_QS_COM, wait_flags);
 
             if (res == WAIT_OBJECT_0 + handle_count)  /* messages available */
             {
@@ -2233,7 +2246,7 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
 
                 /* Some apps (e.g. Visio 2010) don't handle WM_PAINT properly and loop forever,
                  * so after processing 100 messages we go back to checking the wait handles */
-                while (msg_count++ < 100 && com_peek_message(apt, &msg))
+                while (msg_count++ < 100 && com_peek_message(apt, &msg, all))
                 {
                     if (msg.message == WM_QUIT)
                     {
