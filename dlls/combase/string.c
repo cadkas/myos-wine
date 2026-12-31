@@ -137,6 +137,21 @@ HRESULT WINAPI WindowsCreateStringReference(LPCWSTR ptr, UINT32 len,
     return S_OK;
 }
 
+/* MyOS: programs in C++/CX write
+ *     auto text = object->Text->Data();
+ * and use the text although the string behind it is gone.  With the heap of Windows, which takes a freed block again
+ * at random and rarely soon, that goes well (the Calculator puts together the formulas of its graphs that way); here the next
+ * string got the memory at once.  So the last strings rest before their memory is given back. */
+static void free_string(struct hstring_private *priv)
+{
+    static struct hstring_private *resting[256];
+    static LONG next;
+
+    if (priv->header.length <= 16384)
+        priv = InterlockedExchangePointer((void **)&resting[InterlockedIncrement(&next) & (ARRAYSIZE(resting) - 1)], priv);
+    free(priv);
+}
+
 /***********************************************************************
  *      WindowsDeleteString (combase.@)
  */
@@ -151,7 +166,7 @@ HRESULT WINAPI WindowsDeleteString(HSTRING str)
     if (priv->header.flags & HSTRING_REFERENCE_FLAG)
         return S_OK;
     if (InterlockedDecrement(&priv->refcount) == 0)
-        free(priv);
+        free_string(priv);
     return S_OK;
 }
 
