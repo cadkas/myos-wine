@@ -17,6 +17,10 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 #define COBJMACROS
+#include <stdio.h>
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
+#include "winternl.h"
 #include "objbase.h"
 #include "initguid.h"
 #include "roapi.h"
@@ -855,12 +859,65 @@ HRESULT WINAPI RoGetAgileReference(enum AgileReferenceOptions option, REFIID rii
     return S_OK;
 }
 
+/* MyOS (0276): the errors a program has met before it gives up, each with the calls that led there.  Windows puts them into its error report; here they go into the log
+ * (numbers and names of modules only, no texts of the program). */
+struct stowed_exception
+{
+    ULONG size;
+    ULONG signature;                    /* 'SE01', 'SE02' */
+    HRESULT hr;
+    ULONG form : 2;                     /* 1 = with the calls, 2 = a text */
+    ULONG thread : 30;
+    void *address;
+    ULONG word_size;
+    ULONG words;
+    void **trace;
+};
+
+static BOOL readable( const void *ptr, SIZE_T size )
+{
+    MEMORY_BASIC_INFORMATION info;
+
+    return ptr && VirtualQuery( ptr, &info, sizeof(info) ) && info.State == MEM_COMMIT && !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+           (const char *)ptr + size <= (const char *)info.BaseAddress + info.RegionSize;
+}
+
+static void tell_stowed( struct stowed_exception **list, ULONG count )
+{
+    ULONG i, j;
+
+    if (!readable( list, count * sizeof(*list) )) return;
+    for (i = 0; i < min( count, 6 ); i++)
+    {
+        struct stowed_exception *e = list[i];
+        char line[900];
+        int pos = 0;
+
+        if (!readable( e, sizeof(*e) ) || (e->signature & 0xffffff00) != 0x53453000) continue;
+        if (e->form == 1 && e->word_size == sizeof(void *) && e->words && readable( e->trace, sizeof(void *) ))
+        {
+            for (j = 0; j < min( e->words, 16 ) && readable( e->trace + j, sizeof(void *) ) && pos < sizeof(line) - 60; j++)
+            {
+                WCHAR path[MAX_PATH], *leaf;
+                void *base;
+
+                if (!RtlPcToFileHeader( e->trace[j], &base ) || !GetModuleFileNameW( base, path, ARRAY_SIZE(path) )) continue;
+                leaf = wcsrchr( path, '\\' );
+                pos += snprintf( line + pos, sizeof(line) - pos, " %.40ls+%Ix", leaf ? leaf + 1 : path, (char *)e->trace[j] - (char *)base );
+            }
+        }
+        line[pos] = 0;
+        ERR( "error %lu of %lu: %#lx in thread %04lx:%s\n", i + 1, count, e->hr, (ULONG)e->thread << 2, line );
+    }
+}
+
 /***********************************************************************
  *      RoFailFastWithErrorContextInternal2 (combase.@)
  */
 void WINAPI RoFailFastWithErrorContextInternal2(HRESULT error, ULONG exception_count, /* PSTOWED_EXCEPTION_INFORMATION_V2 */void *information)
 {
-    FIXME("%#lx, %lu, %p stub.\n", error, exception_count, information);
+    ERR( "the program gives up: %#lx, %lu errors before\n", error, exception_count );
+    tell_stowed( information, exception_count );
     RaiseFailFastException(NULL, NULL, 0);
 }
 
