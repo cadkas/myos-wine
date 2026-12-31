@@ -1540,13 +1540,23 @@ static HRESULT WINAPI dwritefontface1_GetKerningPairAdjustments(IDWriteFontFace5
 
     TRACE("%p, %u, %p, %p.\n", iface, count, glyphs, values);
 
-    if (!(glyphs || values) || !count)
+    if (!(glyphs || values))
         return E_INVALIDARG;
 
-    if (!glyphs || count == 1)
+    if (!glyphs)
     {
         memset(values, 0, count * sizeof(*values));
         return E_INVALIDARG;
+    }
+
+    /* MyOS (0279): nothing to do and a single glyph are no errors on Windows 11 (measured: build/apptest/apps/dwkern.cpp); WinUI asks for every text
+     * of a font with kerning pairs and gives up the frame when this fails */
+    if (!count)
+        return S_OK;
+    if (count == 1)
+    {
+        values[0] = 0;
+        return S_OK;
     }
 
     return opentype_get_kerning_pairs(fontface, count, glyphs, values);
