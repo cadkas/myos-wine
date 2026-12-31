@@ -1368,8 +1368,9 @@ static int d2d_arc_to_bezier(const D2D_POINT_2F *start_point, const D2D1_ARC_SEG
     m._32 = 0.5f * (arc->point.y + start_point->y);
     if (!zero_center)
     {
-        m._31 += (m._11 * center.x + m._12 * center.x);
-        m._32 += (m._21 * center.x + m._22 * center.y);
+        /* MyOS (0278): (the centre of a turned arc was somewhere else) */
+        m._31 += (m._11 * center.x + m._21 * center.y);
+        m._32 += (m._12 * center.x + m._22 * center.y);
     }
 
     cPieces = d2d_arc_get_piece_count(&ptStart, &ptEnd, large_arc, sweep_up, &rCosArcAngle, &rSinArcAngle);
@@ -3800,7 +3801,10 @@ static HRESULT d2d_geometry_resolve_beziers(struct d2d_geometry *geometry)
         d2d_geometry_get_first_bezier_segment_idx(geometry, &idx_q);
         while (idx_q.figure_idx < idx_p.figure_idx || idx_q.vertex_idx < idx_p.vertex_idx)
         {
-            while (d2d_geometry_check_bezier_overlap(geometry, &idx_p, &idx_q))
+            unsigned int splits = 0;
+
+            /* MyOS (0278): (curves that lie on each other do so for ever) */
+            while (splits++ < 16 && d2d_geometry_check_bezier_overlap(geometry, &idx_p, &idx_q))
             {
                 if (fabsf(d2d_geometry_bezier_ccw(geometry, &idx_q)) > fabsf(d2d_geometry_bezier_ccw(geometry, &idx_p)))
                 {
@@ -3877,7 +3881,6 @@ static HRESULT d2d_geometry_resolve_beziers(struct d2d_geometry *geometry)
 static HRESULT STDMETHODCALLTYPE d2d_geometry_sink_Close(ID2D1GeometrySink *iface)
 {
     struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
-    HRESULT hr = E_FAIL;
 
     TRACE("iface %p.\n", iface);
 
@@ -3892,23 +3895,45 @@ static HRESULT STDMETHODCALLTYPE d2d_geometry_sink_Close(ID2D1GeometrySink *ifac
 
     geometry->u.path.state = D2D_GEOMETRY_STATE_CLOSED;
 
-    if (!d2d_geometry_intersect_self(geometry))
-        goto done;
-    if (FAILED(hr = d2d_geometry_resolve_beziers(geometry)))
-        goto done;
-    if (FAILED(hr = d2d_path_geometry_triangulate(geometry)))
-        goto done;
+    /* MyOS (0278): the triangles are made when somebody needs them, d2d_geometry_prepare_fill() */
+    geometry->fill_pending = 1;
+    return S_OK;
+}
 
-done:
-    if (FAILED(hr))
+/* MyOS (0278): Shapes with smooth edges are drawn without triangles (mask.c), and for a path with many curves these take long:
+ * they are made for the first one who asks. */
+static CRITICAL_SECTION d2d_fill_cs;
+static CRITICAL_SECTION_DEBUG d2d_fill_cs_debug =
+{
+    0, 0, &d2d_fill_cs,
+    { &d2d_fill_cs_debug.ProcessLocksList, &d2d_fill_cs_debug.ProcessLocksList },
+    0, 0, { (DWORD_PTR)(__FILE__ ": d2d_fill_cs") }
+};
+static CRITICAL_SECTION d2d_fill_cs = { &d2d_fill_cs_debug, -1, 0, 0, 0, 0 };
+
+void d2d_geometry_prepare_fill(struct d2d_geometry *geometry)
+{
+    if (!InterlockedCompareExchange(&geometry->fill_pending, 0, 0))
+        return;
+    EnterCriticalSection(&d2d_fill_cs);
+    if (geometry->fill_pending && geometry->fill_source)
     {
-        free(geometry->fill.bezier_vertices);
-        geometry->fill.bezier_vertices = NULL;
-        geometry->fill.bezier_vertex_count = 0;
-        d2d_path_geometry_free_figures(geometry);
-        d2d_geometry_set_error(geometry, hr);
+        d2d_geometry_prepare_fill(geometry->fill_source);
+        geometry->fill = geometry->fill_source->fill;
     }
-    return hr;
+    else if (geometry->fill_pending)
+    {
+        if (!d2d_geometry_intersect_self(geometry) || FAILED(d2d_geometry_resolve_beziers(geometry))
+                || FAILED(d2d_path_geometry_triangulate(geometry)))
+        {
+            ERR("Path %p is not filled.\n", geometry);
+            free(geometry->fill.bezier_vertices);
+            geometry->fill.bezier_vertices = NULL;
+            geometry->fill.bezier_vertex_count = 0;
+        }
+    }
+    InterlockedExchange(&geometry->fill_pending, 0);
+    LeaveCriticalSection(&d2d_fill_cs);
 }
 
 static void STDMETHODCALLTYPE d2d_geometry_sink_AddLine(ID2D1GeometrySink *iface, D2D1_POINT_2F point)
@@ -4288,6 +4313,7 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_FillContainsPoint(ID2D1PathGe
         d2d_point_transform(&point, &g_i, point.x, point.y);
     }
 
+    d2d_geometry_prepare_fill(geometry);
     *contains = !!d2d_path_geometry_point_inside(geometry, &point, FALSE);
 
     TRACE("-> %#x.\n", *contains);
@@ -4495,6 +4521,7 @@ static HRESULT d2d_geometry_tessellate(ID2D1Geometry *geometry, const D2D1_MATRI
         struct d2d_geometry *path_impl = unsafe_impl_from_ID2D1Geometry((ID2D1Geometry *)path_geometry);
         D2D1_TRIANGLE t;
 
+        d2d_geometry_prepare_fill(path_impl);
         for (size_t i = 0; i < path_impl->fill.face_count; ++i)
         {
             const struct d2d_face *face = &path_impl->fill.faces[i];
@@ -4536,6 +4563,7 @@ static HRESULT d2d_geometry_compute_area(ID2D1Geometry *geometry, const D2D1_MAT
         struct d2d_geometry *path_impl = unsafe_impl_from_ID2D1Geometry((ID2D1Geometry *)path_geometry);
         D2D1_TRIANGLE t;
 
+        d2d_geometry_prepare_fill(path_impl);
         for (size_t i = 0; i < path_impl->fill.face_count; ++i)
         {
             const struct d2d_face *face = &path_impl->fill.faces[i];
@@ -6493,6 +6521,8 @@ void d2d_transformed_geometry_init(struct d2d_geometry *geometry, ID2D1Factory *
     ID2D1Geometry_AddRef(geometry->u.transformed.src_geometry = src_geometry);
     geometry->u.transformed.transform = *transform;
     geometry->fill = src_impl->fill;
+    geometry->fill_source = src_impl;
+    geometry->fill_pending = 1;
     geometry->outline = src_impl->outline;
 }
 
@@ -6826,6 +6856,8 @@ HRESULT d2d_geometry_group_init(struct d2d_geometry *geometry, ID2D1Factory *fac
         struct d2d_geometry *path_impl = unsafe_impl_from_ID2D1Geometry((ID2D1Geometry *)geometry->u.group.path);
 
         geometry->fill = path_impl->fill;
+        geometry->fill_source = path_impl;
+        geometry->fill_pending = 1;
         geometry->outline = path_impl->outline;
     }
 

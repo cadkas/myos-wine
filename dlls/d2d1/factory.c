@@ -25,15 +25,12 @@
 WINE_DECLARE_DEBUG_CHANNEL(winediag);
 WINE_DEFAULT_DEBUG_CHANNEL(d2d);
 
-/* MyOS: the interfaces of Windows 10 1703 and later (ID2D1Factory6/7, ID2D1Device5/6,
- * ID2D1DeviceContext5/6) are not offered by default: their own methods - SVG documents, colour
- * contexts from DXGI colour spaces, BlendImage - are stubs here, and a program that is handed the
- * interface relies on them (Microsoft Office asserts when CreateSvgDocument fails), while it has
- * its own path for a Direct2D without them.  "max_version_factory" 7 in the registry
- * (HKCU\\Software\\Wine\\Direct2D) offers them again. */
+/* MyOS: the interfaces of Windows 10 1809 and later (ID2D1Factory7, ID2D1Device6, ID2D1DeviceContext6: BlendImage) are not offered: their own methods
+ * are stubs here, and a program that is handed the interface relies on them, while it has its own path for a Direct2D without them.  Those of 1703 (6, 5,
+ * 5) are there since SVG documents work (0278).  "max_version_factory" 7 in the registry (HKCU\\Software\\Wine\\Direct2D) offers all of them. */
 struct d2d_settings d2d_settings =
 {
-    5,      /* MyOS: see above; upstream has no limit (~0u). */
+    6,      /* MyOS: see above; upstream has no limit (~0u). */
 };
 
 static void d2d_effect_registration_cleanup(struct d2d_effect_registration *reg)

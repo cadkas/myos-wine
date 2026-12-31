@@ -267,6 +267,10 @@ typedef HRESULT (STDMETHODCALLTYPE *d2d_custom_render)(void *object);
 void d2d_device_context_draw_custom(struct d2d_device_context *context, d2d_custom_render render, void *object);
 void d2d_private_init_context(struct d2d_device_context *context);
 
+/* MyOS (0278): svg.c */
+HRESULT d2d_svg_document_create(ID2D1Factory *factory, IStream *stream, D2D1_SIZE_F viewport, ID2D1SvgDocument **out);
+void d2d_svg_document_draw(ID2D1DeviceContext *context, ID2D1SvgDocument *document);
+
 HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,
         const struct d2d_device_context_ops *ops, const D2D1_RENDER_TARGET_PROPERTIES *desc,
         void **render_target);
@@ -356,10 +360,16 @@ struct d2d_gradient
     ID3D11ShaderResourceView *view;
     D2D1_GRADIENT_STOP *stops;
     UINT32 stop_count;
+    /* MyOS (0278): the table is that of ID2D1GradientStopCollection1 */
+    D2D1_GAMMA gamma;
+    D2D1_EXTEND_MODE extend_mode;
+    D2D1_COLOR_INTERPOLATION_MODE interpolation_mode;
+    D2D1_COLOR_SPACE pre_space, post_space;
+    D2D1_BUFFER_PRECISION precision;
 };
 
 HRESULT d2d_gradient_create(ID2D1Factory *factory, ID3D11Device1 *device, const D2D1_GRADIENT_STOP *stops,
-        UINT32 stop_count, D2D1_GAMMA gamma, D2D1_EXTEND_MODE extend_mode,
+        UINT32 stop_count, D2D1_GAMMA gamma, D2D1_EXTEND_MODE extend_mode, D2D1_COLOR_INTERPOLATION_MODE interpolation_mode,
         struct d2d_gradient **gradient);
 
 struct d2d_brush
@@ -591,6 +601,9 @@ struct d2d_geometry
         size_t arc_vertices_size;
         size_t arc_vertex_count;
     } fill;
+    /* MyOS (0278): "fill" is not there yet; it comes from this one (NULL: a path makes its own) */
+    LONG fill_pending;
+    struct d2d_geometry *fill_source;
 
     struct
     {
@@ -664,6 +677,7 @@ struct d2d_geometry
     } u;
 };
 
+void d2d_geometry_prepare_fill(struct d2d_geometry *geometry);
 HRESULT d2d_ellipse_geometry_init(struct d2d_geometry *geometry,
         ID2D1Factory *factory, const D2D1_ELLIPSE *ellipse);
 void d2d_path_geometry_init(struct d2d_geometry *geometry, ID2D1Factory *factory);

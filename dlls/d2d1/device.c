@@ -601,7 +601,7 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateGradientStopCollection
             iface, stops, stop_count, gamma, extend_mode, gradient);
 
     if (SUCCEEDED(hr = d2d_gradient_create(render_target->factory, render_target->d3d_device,
-            stops, stop_count, gamma, extend_mode, &object)))
+            stops, stop_count, gamma, extend_mode, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT, &object)))
         *gradient = &object->ID2D1GradientStopCollection_iface;
 
     return hr;
@@ -1137,6 +1137,8 @@ static void d2d_device_context_fill_geometry_faces(struct d2d_device_context *re
     ID3D11Buffer *ib, *vb;
     HRESULT hr;
 
+    d2d_geometry_prepare_fill((struct d2d_geometry *)geometry);
+
     buffer_desc.Usage = D3D11_USAGE_DEFAULT;
     buffer_desc.CPUAccessFlags = 0;
     buffer_desc.MiscFlags = 0;
@@ -1299,7 +1301,7 @@ static void d2d_device_context_get_pixel_transform(const struct d2d_device_conte
     clip->bottom = min(scissor.bottom, (LONG)context->pixel_size.height);
 }
 
-/* an upright rectangle has no edges that need it */
+/* an upright rectangle */
 static BOOL d2d_geometry_is_upright_box(ID2D1Geometry *geometry, const D2D1_MATRIX_3X2_F *m, D2D1_RECT_F *rect)
 {
     ID2D1RectangleGeometry *box;
@@ -1357,6 +1359,93 @@ static void d2d_device_context_draw_geometry(struct d2d_device_context *context,
     d2d_mask_free(&mask);
 }
 
+/* MyOS (0278): one side of a box in pixels: up to three spans that are covered alike, in eighths of a pixel (as on Windows 11) */
+struct d2d_span { int from, to; float cover; };
+
+static unsigned int d2d_box_spans(float from, float to, int size, struct d2d_span *spans)
+{
+    int a = (int)floorf(max(-1.0f, min(from, size + 1.0f)) * 8.0f + 0.5f), b = (int)floorf(max(-1.0f, min(to, size + 1.0f)) * 8.0f + 0.5f), p, q;
+    unsigned int count = 0;
+
+    if (a >= b)
+        return 0;
+    p = a >> 3;
+    q = b >> 3;
+    if (p == q)
+    {
+        spans[0].from = p;
+        spans[0].to = p + 1;
+        spans[0].cover = (b - a) / 8.0f;
+        return 1;
+    }
+    if (a & 7)
+    {
+        spans[count].from = p;
+        spans[count].to = p + 1;
+        spans[count++].cover = (8 - (a & 7)) / 8.0f;
+        ++p;
+    }
+    if (p < q)
+    {
+        spans[count].from = p;
+        spans[count].to = q;
+        spans[count++].cover = 1.0f;
+    }
+    if (b & 7)
+    {
+        spans[count].from = q;
+        spans[count].to = q + 1;
+        spans[count++].cover = (b & 7) / 8.0f;
+    }
+    return count;
+}
+
+/* An upright box whose edges lie between pixels.  FALSE: they do not. */
+static BOOL d2d_device_context_fill_box(struct d2d_device_context *context, const D2D1_MATRIX_3X2_F *m, const D2D1_RECT_F *box, struct d2d_brush *brush)
+{
+    static const D2D1_MATRIX_3X2_F identity = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
+    D2D1_MATRIX_3X2_F transform = context->drawing_state.transform, brush_transform = brush->transform, scale = identity, b;
+    float dpi_x = context->desc.dpiX, dpi_y = context->desc.dpiY, opacity = brush->opacity;
+    struct d2d_span columns[3], rows[3];
+    ID2D1RectangleGeometry *geometry;
+    unsigned int i, j, w, h;
+    D2D1_POINT_2F p, q;
+    D2D1_RECT_F rect;
+
+    d2d_point_transform(&p, m, box->left, box->top);
+    d2d_point_transform(&q, m, box->right, box->bottom);
+    if (d2d_is_whole_pixel(p.x) && d2d_is_whole_pixel(p.y) && d2d_is_whole_pixel(q.x) && d2d_is_whole_pixel(q.y))
+        return FALSE;
+    w = d2d_box_spans(min(p.x, q.x), max(p.x, q.x), context->pixel_size.width, columns);
+    h = d2d_box_spans(min(p.y, q.y), max(p.y, q.y), context->pixel_size.height, rows);
+    scale._11 = dpi_x / 96.0f;
+    scale._22 = dpi_y / 96.0f;
+    b = brush_transform;
+    d2d_matrix_multiply(&b, &transform);
+    d2d_matrix_multiply(&b, &scale);
+    brush->transform = b;
+    context->drawing_state.transform = identity;
+    context->desc.dpiX = context->desc.dpiY = 96.0f;
+    for (j = 0; j < h; ++j)
+    {
+        for (i = 0; i < w; ++i)
+        {
+            d2d_rect_set(&rect, columns[i].from, rows[j].from, columns[i].to, rows[j].to);
+            if (FAILED(ID2D1Factory_CreateRectangleGeometry(context->factory, &rect, &geometry)))
+                continue;
+            brush->opacity = max(0.0f, min(opacity, 1.0f)) * columns[i].cover * rows[j].cover;
+            d2d_device_context_fill_geometry_faces(context, unsafe_impl_from_ID2D1Geometry((ID2D1Geometry *)geometry), brush, NULL);
+            ID2D1RectangleGeometry_Release(geometry);
+        }
+    }
+    brush->opacity = opacity;
+    brush->transform = brush_transform;
+    context->drawing_state.transform = transform;
+    context->desc.dpiX = dpi_x;
+    context->desc.dpiY = dpi_y;
+    return TRUE;
+}
+
 static void d2d_device_context_fill_geometry(struct d2d_device_context *context, const struct d2d_geometry *geometry,
         struct d2d_brush *brush, struct d2d_brush *opacity_brush)
 {
@@ -1367,6 +1456,9 @@ static void d2d_device_context_fill_geometry(struct d2d_device_context *context,
     RECT clip;
 
     d2d_device_context_get_pixel_transform(context, &m, &clip);
+    if (!opacity_brush && context->drawing_state.antialiasMode == D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
+            && d2d_geometry_is_upright_box(iface, &m, &rect) && d2d_device_context_fill_box(context, &m, &rect, brush))
+        return;
     if (opacity_brush || context->drawing_state.antialiasMode != D2D1_ANTIALIAS_MODE_PER_PRIMITIVE
             || d2d_geometry_is_upright_box(iface, &m, &rect) || FAILED(d2d_mask_create_fill(iface, &m, TRUE, &clip, &mask)))
     {
@@ -2806,12 +2898,26 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_ID2D1DeviceContext_CreateGra
         D2D1_BUFFER_PRECISION buffer_precision, D2D1_EXTEND_MODE extend_mode,
         D2D1_COLOR_INTERPOLATION_MODE color_interpolation_mode, ID2D1GradientStopCollection1 **gradient)
 {
-    FIXME("iface %p, stops %p, stop_count %u, preinterpolation_space %#x, postinterpolation_space %#x, "
-            "buffer_precision %#x, extend_mode %#x, color_interpolation_mode %#x, gradient %p stub!\n",
+    struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+    struct d2d_gradient *object;
+    HRESULT hr;
+
+    TRACE("iface %p, stops %p, stop_count %u, preinterpolation_space %#x, postinterpolation_space %#x, "
+            "buffer_precision %#x, extend_mode %#x, color_interpolation_mode %#x, gradient %p.\n",
             iface, stops, stop_count, preinterpolation_space, postinterpolation_space,
             buffer_precision, extend_mode, color_interpolation_mode, gradient);
 
-    return E_NOTIMPL;
+    if (preinterpolation_space == D2D1_COLOR_SPACE_SCRGB)
+        FIXME("Colours are mixed as sRGB.\n");
+    if (SUCCEEDED(hr = d2d_gradient_create(context->factory, context->d3d_device, stops, stop_count, D2D1_GAMMA_2_2, extend_mode,
+            color_interpolation_mode, &object)))
+    {
+        object->pre_space = preinterpolation_space;
+        object->post_space = postinterpolation_space;
+        object->precision = buffer_precision;
+        *gradient = (ID2D1GradientStopCollection1 *)&object->ID2D1GradientStopCollection_iface;
+    }
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateImageBrush(ID2D1DeviceContext6 *iface,
@@ -3866,16 +3972,20 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_GetSvgGlyphImage(ID2D1Device
 static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateSvgDocument(ID2D1DeviceContext6 *iface,
         IStream *input_xml_stream, D2D1_SIZE_F viewport_size, ID2D1SvgDocument **svg_document)
 {
-    FIXME("iface %p, input_xml_stream %p, svg_document %p stub!\n", iface, input_xml_stream,
-            svg_document);
+    struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, input_xml_stream %p, viewport_size %.8ex%.8e, svg_document %p.\n", iface, input_xml_stream,
+            viewport_size.width, viewport_size.height, svg_document);
+
+    return d2d_svg_document_create(context->factory, input_xml_stream, viewport_size, svg_document);
 }
 
 static void STDMETHODCALLTYPE d2d_device_context_DrawSvgDocument(ID2D1DeviceContext6 *iface,
         ID2D1SvgDocument *svg_document)
 {
-    FIXME("iface %p, svg_document %p stub!\n", iface, svg_document);
+    TRACE("iface %p, svg_document %p.\n", iface, svg_document);
+
+    d2d_svg_document_draw((ID2D1DeviceContext *)iface, svg_document);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateColorContextFromDxgiColorSpace(
@@ -4734,7 +4844,7 @@ static const char shape_ps_code[] =
     "    nointerpolation float2x2 stroke_transform : STROKE_TRANSFORM;\n"
     "};\n"
     "\n"
-    "float4 sample_gradient(Buffer<float4> gradient, uint stop_count, float position)\n"
+    "float4 find_gradient(Buffer<float4> gradient, uint stop_count, float position)\n"
     "{\n"
     "    float4 c_low, c_high;\n"
     "    float p_low, p_high;\n"
@@ -4754,13 +4864,29 @@ static const char shape_ps_code[] =
     "        c_high = gradient.Load(i * 2 + 1);\n"
     "\n"
     "        if (position >= p_low && position <= p_high)\n"
-    "            return lerp(c_low, c_high, (position - p_low) / (p_high - p_low));\n"
+    "            return lerp(c_low, c_high, (position - p_low) / max(p_high - p_low, 1.0e-6f));\n"
     "\n"
     "        p_low = p_high;\n"
     "        c_low = c_high;\n"
     "    }\n"
     "\n"
     "    return c_high;\n"
+    "}\n"
+    "\n"
+    /* MyOS (0278): info: d2d_gradient_info() */
+    "float4 sample_gradient(Buffer<float4> gradient, uint info, float position)\n"
+    "{\n"
+    "    uint extend = (info >> 16) & 3;\n"
+    "    float4 colour;\n"
+    "\n"
+    "    if (extend == 1)\n"
+    "        position = frac(position);\n"
+    "    else if (extend == 2)\n"
+    "        position = 1.0f - abs(2.0f * frac(0.5f * position) - 1.0f);\n"
+    "    colour = find_gradient(gradient, info & 0xffff, position);\n"
+    "    if (((info >> 18) & 1) == 0)\n"
+    "        colour.rgb *= colour.a;\n"
+    "    return colour;\n"
     "}\n"
     "\n"
     "float4 brush_linear(struct brush brush, Buffer<float4> gradient, float2 position)\n"

@@ -31,6 +31,7 @@ static HRESULT STDMETHODCALLTYPE d2d_gradient_QueryInterface(ID2D1GradientStopCo
     TRACE("iface %p, iid %s, out %p.\n", iface, debugstr_guid(iid), out);
 
     if (IsEqualGUID(iid, &IID_ID2D1GradientStopCollection)
+            || IsEqualGUID(iid, &IID_ID2D1GradientStopCollection1)
             || IsEqualGUID(iid, &IID_ID2D1Resource)
             || IsEqualGUID(iid, &IID_IUnknown))
     {
@@ -103,19 +104,40 @@ static void STDMETHODCALLTYPE d2d_gradient_GetGradientStops(ID2D1GradientStopCol
 
 static D2D1_GAMMA STDMETHODCALLTYPE d2d_gradient_GetColorInterpolationGamma(ID2D1GradientStopCollection *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
-    return D2D1_GAMMA_1_0;
+    return impl_from_ID2D1GradientStopCollection(iface)->gamma;
 }
 
 static D2D1_EXTEND_MODE STDMETHODCALLTYPE d2d_gradient_GetExtendMode(ID2D1GradientStopCollection *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
-    return D2D1_EXTEND_MODE_CLAMP;
+    return impl_from_ID2D1GradientStopCollection(iface)->extend_mode;
 }
 
-static const struct ID2D1GradientStopCollectionVtbl d2d_gradient_vtbl =
+/* MyOS (0278): ID2D1GradientStopCollection1 */
+static D2D1_COLOR_SPACE STDMETHODCALLTYPE d2d_gradient_GetPreInterpolationSpace(ID2D1GradientStopCollection *iface)
+{
+    return impl_from_ID2D1GradientStopCollection(iface)->pre_space;
+}
+
+static D2D1_COLOR_SPACE STDMETHODCALLTYPE d2d_gradient_GetPostInterpolationSpace(ID2D1GradientStopCollection *iface)
+{
+    return impl_from_ID2D1GradientStopCollection(iface)->post_space;
+}
+
+static D2D1_BUFFER_PRECISION STDMETHODCALLTYPE d2d_gradient_GetBufferPrecision(ID2D1GradientStopCollection *iface)
+{
+    return impl_from_ID2D1GradientStopCollection(iface)->precision;
+}
+
+static D2D1_COLOR_INTERPOLATION_MODE STDMETHODCALLTYPE d2d_gradient_GetColorInterpolationMode(ID2D1GradientStopCollection *iface)
+{
+    return impl_from_ID2D1GradientStopCollection(iface)->interpolation_mode;
+}
+
+static const void * const d2d_gradient_vtbl[] =
 {
     d2d_gradient_QueryInterface,
     d2d_gradient_AddRef,
@@ -125,10 +147,16 @@ static const struct ID2D1GradientStopCollectionVtbl d2d_gradient_vtbl =
     d2d_gradient_GetGradientStops,
     d2d_gradient_GetColorInterpolationGamma,
     d2d_gradient_GetExtendMode,
+    d2d_gradient_GetGradientStops,
+    d2d_gradient_GetPreInterpolationSpace,
+    d2d_gradient_GetPostInterpolationSpace,
+    d2d_gradient_GetBufferPrecision,
+    d2d_gradient_GetColorInterpolationMode,
 };
 
 HRESULT d2d_gradient_create(ID2D1Factory *factory, ID3D11Device1 *device, const D2D1_GRADIENT_STOP *stops,
-        UINT32 stop_count, D2D1_GAMMA gamma, D2D1_EXTEND_MODE extend_mode, struct d2d_gradient **out)
+        UINT32 stop_count, D2D1_GAMMA gamma, D2D1_EXTEND_MODE extend_mode, D2D1_COLOR_INTERPOLATION_MODE interpolation_mode,
+        struct d2d_gradient **out)
 {
     D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc;
     D3D11_SUBRESOURCE_DATA buffer_data;
@@ -154,6 +182,12 @@ HRESULT d2d_gradient_create(ID2D1Factory *factory, ID3D11Device1 *device, const 
         data[i * 2 + 1].y = stops[i].color.g;
         data[i * 2 + 1].z = stops[i].color.b;
         data[i * 2 + 1].w = stops[i].color.a;
+        if (interpolation_mode == D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED)      /* (else the shader does it, behind the interpolation) */
+        {
+            data[i * 2 + 1].x *= stops[i].color.a;
+            data[i * 2 + 1].y *= stops[i].color.a;
+            data[i * 2 + 1].z *= stops[i].color.a;
+        }
     }
 
     buffer_desc.ByteWidth = 2 * stop_count * sizeof(*data);
@@ -195,10 +229,13 @@ HRESULT d2d_gradient_create(ID2D1Factory *factory, ID3D11Device1 *device, const 
 
     if (gamma != D2D1_GAMMA_2_2)
         FIXME("Ignoring gamma %#x.\n", gamma);
-    if (extend_mode != D2D1_EXTEND_MODE_CLAMP)
-        FIXME("Ignoring extend mode %#x.\n", extend_mode);
 
-    gradient->ID2D1GradientStopCollection_iface.lpVtbl = &d2d_gradient_vtbl;
+    gradient->gamma = gamma;
+    gradient->extend_mode = extend_mode;
+    gradient->interpolation_mode = interpolation_mode;
+    gradient->pre_space = gradient->post_space = D2D1_COLOR_SPACE_SRGB;
+    gradient->precision = D2D1_BUFFER_PRECISION_8BPC_UNORM;
+    gradient->ID2D1GradientStopCollection_iface.lpVtbl = (const struct ID2D1GradientStopCollectionVtbl *)d2d_gradient_vtbl;
     gradient->refcount = 1;
     ID2D1Factory_AddRef(gradient->factory = factory);
     gradient->view = view;
@@ -221,7 +258,7 @@ static struct d2d_gradient *unsafe_impl_from_ID2D1GradientStopCollection(ID2D1Gr
 {
     if (!iface)
         return NULL;
-    assert(iface->lpVtbl == &d2d_gradient_vtbl);
+    assert(iface->lpVtbl == (const struct ID2D1GradientStopCollectionVtbl *)d2d_gradient_vtbl);
     return CONTAINING_RECORD(iface, struct d2d_gradient, ID2D1GradientStopCollection_iface);
 }
 
@@ -1369,6 +1406,13 @@ static D3D11_TEXTURE_ADDRESS_MODE texture_address_mode_from_extend_mode(D2D1_EXT
     }
 }
 
+/* MyOS (0278): the number of stops, what comes beyond the ends, and how colours are mixed, in one number for the shader */
+static unsigned int d2d_gradient_info(const struct d2d_gradient *gradient)
+{
+    return min(gradient->stop_count, 0xffff) | (gradient->extend_mode & 3) << 16
+            | (gradient->interpolation_mode == D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED) << 18;
+}
+
 BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
 {
     float theta, sin_theta, cos_theta;
@@ -1403,7 +1447,7 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
             b = brush->transform;
             d2d_point_transform(&cb->u.linear.start, &b, brush->u.linear.start.x, brush->u.linear.start.y);
             d2d_point_transform(&cb->u.linear.end, &b, brush->u.linear.end.x, brush->u.linear.end.y);
-            cb->u.linear.stop_count = brush->u.linear.gradient->stop_count;
+            cb->u.linear.stop_count = d2d_gradient_info(brush->u.linear.gradient);
 
             return TRUE;
 
@@ -1445,7 +1489,7 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
             t = sqrtf(s1 - s2);
             d2d_point_set(&cb->u.radial.rb, t * -sin_theta, t * cos_theta);
 
-            cb->u.radial.stop_count = brush->u.radial.gradient->stop_count;
+            cb->u.radial.stop_count = d2d_gradient_info(brush->u.radial.gradient);
 
             return TRUE;
 
