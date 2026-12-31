@@ -13,6 +13,7 @@ SOURCES = \
 	clsfactory.c \
 	colorcontext.c \
 	colortransform.c \
+	convany.c \
 	converter.c \
 	ddsformat.c \
 	decoder.c \

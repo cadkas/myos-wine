@@ -90,6 +90,7 @@ typedef struct FormatConverter {
     LONG ref;
     IWICBitmapSource *source;
     const struct pixelformatinfo *dst_format, *src_format;
+    const struct wic_any *any_src, *any_dst;    /* MyOS (0297): this way instead */
     WICBitmapDitherType dither;
     double alpha_threshold;
     IWICPalette *palette;
@@ -2670,7 +2671,7 @@ static HRESULT WINAPI FormatConverter_GetPixelFormat(IWICFormatConverter *iface,
     TRACE("(%p,%p)\n", iface, pPixelFormat);
 
     if (This->source)
-        memcpy(pPixelFormat, This->dst_format->guid, sizeof(GUID));
+        memcpy(pPixelFormat, This->any_dst ? wic_any_guid(This->any_dst) : This->dst_format->guid, sizeof(GUID));
     else
         return WINCODEC_ERR_NOTINITIALIZED;
 
@@ -2702,7 +2703,7 @@ static HRESULT WINAPI FormatConverter_CopyPalette(IWICFormatConverter *iface,
 
     if (!This->palette)
     {
-        if (This->dst_format->is_indexed_format) return WINCODEC_ERR_WRONGSTATE;
+        if (!This->any_dst && This->dst_format->is_indexed_format) return WINCODEC_ERR_WRONGSTATE;
         return IWICBitmapSource_CopyPalette(This->source, palette);
     }
 
@@ -2731,11 +2732,40 @@ static HRESULT WINAPI FormatConverter_CopyPixels(IWICFormatConverter *iface,
             prc = &rc;
         }
 
+        if (This->any_dst)
+            return wic_any_copy(This->source, This->any_src, This->any_dst, prc, cbStride, cbBufferSize, pbBuffer);
         return This->dst_format->copy_function(This, prc, cbStride, cbBufferSize,
             pbBuffer, This->src_format->format);
     }
     else
         return WINCODEC_ERR_WRONGSTATE;
+}
+
+/* MyOS (0297): how one format becomes the other: by the functions above, by convany.c, or in two steps over 32bppBGRA */
+enum converter_way { WAY_NONE, WAY_OWN, WAY_ANY, WAY_BGRA_ANY, WAY_BGRA_OWN };
+
+static BOOL converter_has(FormatConverter *This, const struct pixelformatinfo *src, const struct pixelformatinfo *dst)
+{
+    return src && dst && dst->copy_function && SUCCEEDED(dst->copy_function(This, NULL, 0, 0, NULL, src->format));
+}
+
+static enum converter_way converter_find_way(FormatConverter *This, const GUID *src, const GUID *dst)
+{
+    const struct pixelformatinfo *srcinfo = get_formatinfo(src), *dstinfo = get_formatinfo(dst),
+            *bgra = get_formatinfo(&GUID_WICPixelFormat32bppBGRA);
+    const struct wic_any *any_src = wic_any_get(src), *any_dst = wic_any_get(dst);
+    BOOL own;
+
+    if (IsEqualGUID(src, dst) && srcinfo && dstinfo && converter_has(This, srcinfo, dstinfo)) return WAY_OWN;
+    if (srcinfo && srcinfo->is_indexed_format && IsEqualGUID(dst, &GUID_WICPixelFormatBlackWhite) && converter_has(This, srcinfo, bgra))
+        return WAY_BGRA_ANY;                    /* the colours decide, not the numbers */
+    if (wic_any_is_better(any_src, any_dst)) return WAY_ANY;
+    own = converter_has(This, srcinfo, dstinfo);
+    if (own) return WAY_OWN;
+    if (wic_any_can(any_src, any_dst)) return WAY_ANY;
+    if (wic_any_can(wic_any_get(&GUID_WICPixelFormat32bppBGRA), any_dst) && converter_has(This, srcinfo, bgra)) return WAY_BGRA_ANY;
+    if (wic_any_can(any_src, wic_any_get(&GUID_WICPixelFormat32bppBGRA)) && converter_has(This, bgra, dstinfo)) return WAY_BGRA_OWN;
+    return WAY_NONE;
 }
 
 static HRESULT WINAPI FormatConverter_Initialize(IWICFormatConverter *iface,
@@ -2745,13 +2775,14 @@ static HRESULT WINAPI FormatConverter_Initialize(IWICFormatConverter *iface,
     FormatConverter *This = impl_from_IWICFormatConverter(iface);
     const struct pixelformatinfo *srcinfo, *dstinfo;
     GUID srcFormat;
+    enum converter_way way;
     HRESULT res;
 
     TRACE("(%p,%p,%s,%u,%p,%0.3f,%u)\n", iface, source, debugstr_guid(dstFormat),
         dither, palette, alpha_threshold, palette_type);
 
     dstinfo = get_formatinfo(dstFormat);
-    if (!dstinfo)
+    if (!dstinfo && !wic_any_get(dstFormat))
     {
         FIXME("Unsupported destination format %s\n", debugstr_guid(dstFormat));
         return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
@@ -2773,19 +2804,19 @@ static HRESULT WINAPI FormatConverter_Initialize(IWICFormatConverter *iface,
             palette = NULL;
 
             /* Indexed types require a palette */
-            if (dstinfo->is_indexed_format)
+            if (dstinfo && dstinfo->is_indexed_format)
                 return E_INVALIDARG;
             break;
 
         case WICBitmapPaletteTypeMedianCut:
         {
-            if (dstinfo->is_indexed_format)
+            if (dstinfo && dstinfo->is_indexed_format)
                 res = IWICPalette_InitializeFromBitmap(palette, source, 1 << bpp, FALSE);
             break;
         }
 
         default:
-            if (dstinfo->is_indexed_format)
+            if (dstinfo && dstinfo->is_indexed_format)
                 res = IWICPalette_InitializePredefined(palette, palette_type, FALSE);
             break;
         }
@@ -2811,28 +2842,46 @@ static HRESULT WINAPI FormatConverter_Initialize(IWICFormatConverter *iface,
     if (FAILED(res)) goto end;
 
     srcinfo = get_formatinfo(&srcFormat);
-    if (!srcinfo)
+    way = converter_find_way(This, &srcFormat, dstFormat);
+    IWICBitmapSource_AddRef(source);
+    if (way == WAY_BGRA_ANY || way == WAY_BGRA_OWN)
     {
-        res = WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
-        FIXME("Unsupported source format %s\n", debugstr_guid(&srcFormat));
-        goto end;
+        IWICFormatConverter *between;
+
+        res = FormatConverter_CreateInstance(&IID_IWICFormatConverter, (void **)&between);
+        if (SUCCEEDED(res))
+        {
+            res = IWICFormatConverter_Initialize(between, source, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, NULL,
+                    alpha_threshold, WICBitmapPaletteTypeCustom);
+            IWICBitmapSource_Release(source);
+            source = (IWICBitmapSource *)between;
+            srcinfo = get_formatinfo(&GUID_WICPixelFormat32bppBGRA);
+            srcFormat = GUID_WICPixelFormat32bppBGRA;
+        }
+    }
+    else if (way == WAY_NONE)
+    {
+        FIXME("Unsupported conversion %s -> %s\n", debugstr_guid(&srcFormat), debugstr_guid(dstFormat));
+        res = !srcinfo && !wic_any_get(&srcFormat) ? WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT : WINCODEC_ERR_UNSUPPORTEDOPERATION;
     }
 
-    if (dstinfo->copy_function)
+    if (SUCCEEDED(res))
     {
-        IWICBitmapSource_AddRef(source);
         This->src_format = srcinfo;
         This->dst_format = dstinfo;
+        if (way == WAY_ANY || way == WAY_BGRA_ANY)
+        {
+            This->any_src = wic_any_get(&srcFormat);
+            This->any_dst = wic_any_get(dstFormat);
+        }
         This->dither = dither;
         This->alpha_threshold = alpha_threshold;
         This->palette = palette;
         This->source = source;
+        res = S_OK;
     }
     else
-    {
-        FIXME("Unsupported conversion %s -> %s\n", debugstr_guid(&srcFormat), debugstr_guid(dstFormat));
-        res = WINCODEC_ERR_UNSUPPORTEDOPERATION;
-    }
+        IWICBitmapSource_Release(source);
 
 end:
 
@@ -2855,25 +2904,10 @@ static HRESULT WINAPI FormatConverter_CanConvert(IWICFormatConverter *iface,
         debugstr_guid(dstPixelFormat), pfCanConvert);
 
     srcinfo = get_formatinfo(srcPixelFormat);
-    if (!srcinfo)
-    {
-        *pfCanConvert = FALSE;
-        return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
-    }
-
     dstinfo = get_formatinfo(dstPixelFormat);
-    if (!dstinfo)
+    if ((!srcinfo && !wic_any_get(srcPixelFormat)) || (!dstinfo && !wic_any_get(dstPixelFormat))
+            || converter_find_way(This, srcPixelFormat, dstPixelFormat) == WAY_NONE)
     {
-        *pfCanConvert = FALSE;
-        return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
-    }
-
-    if (!dstinfo->copy_function ||
-        FAILED(dstinfo->copy_function(This, NULL, 0, 0, NULL, srcinfo->format)))
-    {
-        if (dstinfo->format != format_32bppR10G10B10A2 &&
-                srcinfo->format != format_32bppCMYK && dstinfo->format != format_32bppCMYK)
-            FIXME("Unsupported conversion %s -> %s\n", debugstr_guid(srcPixelFormat), debugstr_guid(dstPixelFormat));
         *pfCanConvert = FALSE;
         return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
     }
@@ -2911,6 +2945,7 @@ HRESULT FormatConverter_CreateInstance(REFIID iid, void** ppv)
     This->ref = 1;
     This->source = NULL;
     This->palette = NULL;
+    This->any_src = This->any_dst = NULL;
     InitializeCriticalSectionEx(&This->lock, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
     This->lock.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": FormatConverter.lock");
 

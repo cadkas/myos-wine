@@ -467,4 +467,16 @@ extern HRESULT CommonDecoder_CreateInstance(struct decoder *decoder,
 extern HRESULT CommonEncoder_CreateInstance(struct encoder *encoder,
     const struct encoder_info *encoder_info, REFIID iid, void** ppv);
 
+/* MyOS (0297): convany.c */
+struct wic_any;
+const struct wic_any *wic_any_get(const GUID *guid);
+const GUID *wic_any_guid(const struct wic_any *a);
+BOOL wic_any_can(const struct wic_any *src, const struct wic_any *dst);
+BOOL wic_any_is_better(const struct wic_any *src, const struct wic_any *dst);
+HRESULT wic_any_copy(IWICBitmapSource *source, const struct wic_any *src, const struct wic_any *dst, const WICRect *prc,
+        UINT stride, UINT size, BYTE *buffer);
+void wic_any_describe(const struct wic_any *a, UINT *bpp, UINT *channels, BOOL *transparent,
+        WICPixelFormatNumericRepresentation *numbers, WCHAR name[64]);
+UINT wic_any_mask(const struct wic_any *a, UINT channel, BYTE mask[16]);
+
 #endif /* WINCODECS_PRIVATE_H */

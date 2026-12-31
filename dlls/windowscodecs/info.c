@@ -1174,6 +1174,7 @@ static HRESULT FormatConverterInfo_Constructor(HKEY classkey, REFCLSID clsid, Co
 
 typedef struct {
     ComponentInfo base;
+    const struct wic_any *any;          /* MyOS (0297): not in the registry; Windows has more formats than Wine writes there */
 } PixelFormatInfo;
 
 static inline PixelFormatInfo *impl_from_IWICPixelFormatInfo2(IWICPixelFormatInfo2 *iface)
@@ -1266,6 +1267,19 @@ static HRESULT WINAPI PixelFormatInfo_GetSigningStatus(IWICPixelFormatInfo2 *ifa
     return S_OK;
 }
 
+static HRESULT pixelformat_string(const WCHAR *text, UINT cap, WCHAR *out, UINT *actual)
+{
+    UINT len = lstrlenW(text) + 1;
+
+    if (!actual) return E_INVALIDARG;
+    *actual = len;
+    if (!cap && !out) return S_OK;
+    if (cap && !out) return E_INVALIDARG;
+    if (cap < len) return WINCODEC_ERR_INSUFFICIENTBUFFER;
+    memcpy(out, text, len * sizeof(WCHAR));
+    return S_OK;
+}
+
 static HRESULT WINAPI PixelFormatInfo_GetAuthor(IWICPixelFormatInfo2 *iface, UINT cchAuthor,
     WCHAR *wzAuthor, UINT *pcchActual)
 {
@@ -1273,6 +1287,7 @@ static HRESULT WINAPI PixelFormatInfo_GetAuthor(IWICPixelFormatInfo2 *iface, UIN
 
     TRACE("(%p,%u,%p,%p)\n", iface, cchAuthor, wzAuthor, pcchActual);
 
+    if (This->any) return pixelformat_string(L"The Wine Project", cchAuthor, wzAuthor, pcchActual);
     return ComponentInfo_GetStringValue(&This->base, L"Author", cchAuthor, wzAuthor, pcchActual);
 }
 
@@ -1282,6 +1297,12 @@ static HRESULT WINAPI PixelFormatInfo_GetVendorGUID(IWICPixelFormatInfo2 *iface,
 
     TRACE("(%p,%p)\n", iface, pguidVendor);
 
+    if (This->any)
+    {
+        if (!pguidVendor) return E_INVALIDARG;
+        *pguidVendor = GUID_VendorMicrosoft;
+        return S_OK;
+    }
     return ComponentInfo_GetGUIDValue(&This->base, L"Vendor", pguidVendor);
 }
 
@@ -1292,6 +1313,7 @@ static HRESULT WINAPI PixelFormatInfo_GetVersion(IWICPixelFormatInfo2 *iface, UI
 
     TRACE("(%p,%u,%p,%p)\n", iface, cchVersion, wzVersion, pcchActual);
 
+    if (This->any) return pixelformat_string(L"1.0.0.0", cchVersion, wzVersion, pcchActual);
     return ComponentInfo_GetStringValue(&This->base, L"Version",
         cchVersion, wzVersion, pcchActual);
 }
@@ -1303,6 +1325,7 @@ static HRESULT WINAPI PixelFormatInfo_GetSpecVersion(IWICPixelFormatInfo2 *iface
 
     TRACE("(%p,%u,%p,%p)\n", iface, cchSpecVersion, wzSpecVersion, pcchActual);
 
+    if (This->any) return pixelformat_string(L"1.0.0.0", cchSpecVersion, wzSpecVersion, pcchActual);
     return ComponentInfo_GetStringValue(&This->base, L"SpecVersion",
         cchSpecVersion, wzSpecVersion, pcchActual);
 }
@@ -1311,9 +1334,18 @@ static HRESULT WINAPI PixelFormatInfo_GetFriendlyName(IWICPixelFormatInfo2 *ifac
     WCHAR *wzFriendlyName, UINT *pcchActual)
 {
     PixelFormatInfo *This = impl_from_IWICPixelFormatInfo2(iface);
+    WICPixelFormatNumericRepresentation numbers;
+    WCHAR name[64];
+    UINT bpp, channels;
+    BOOL transparent;
 
     TRACE("(%p,%u,%p,%p)\n", iface, cchFriendlyName, wzFriendlyName, pcchActual);
 
+    if (This->any)
+    {
+        wic_any_describe(This->any, &bpp, &channels, &transparent, &numbers, name);
+        return pixelformat_string(name, cchFriendlyName, wzFriendlyName, pcchActual);
+    }
     return ComponentInfo_GetStringValue(&This->base, L"FriendlyName",
         cchFriendlyName, wzFriendlyName, pcchActual);
 }
@@ -1342,9 +1374,20 @@ static HRESULT WINAPI PixelFormatInfo_GetBitsPerPixel(IWICPixelFormatInfo2 *ifac
     UINT *puiBitsPerPixel)
 {
     PixelFormatInfo *This = impl_from_IWICPixelFormatInfo2(iface);
+    WICPixelFormatNumericRepresentation numbers;
+    WCHAR name[64];
+    UINT bpp, channels;
+    BOOL transparent;
 
     TRACE("(%p,%p)\n", iface, puiBitsPerPixel);
 
+    if (This->any)
+    {
+        wic_any_describe(This->any, &bpp, &channels, &transparent, &numbers, name);
+        if (!puiBitsPerPixel) return E_INVALIDARG;
+        *puiBitsPerPixel = bpp;
+        return S_OK;
+    }
     return ComponentInfo_GetUINTValue(&This->base, L"BitLength", puiBitsPerPixel);
 }
 
@@ -1352,9 +1395,20 @@ static HRESULT WINAPI PixelFormatInfo_GetChannelCount(IWICPixelFormatInfo2 *ifac
     UINT *puiChannelCount)
 {
     PixelFormatInfo *This = impl_from_IWICPixelFormatInfo2(iface);
+    WICPixelFormatNumericRepresentation numbers;
+    WCHAR name[64];
+    UINT bpp, channels;
+    BOOL transparent;
 
     TRACE("(%p,%p)\n", iface, puiChannelCount);
 
+    if (This->any)
+    {
+        wic_any_describe(This->any, &bpp, &channels, &transparent, &numbers, name);
+        if (!puiChannelCount) return E_INVALIDARG;
+        *puiChannelCount = channels;
+        return S_OK;
+    }
     return ComponentInfo_GetUINTValue(&This->base, L"ChannelCount", puiChannelCount);
 }
 
@@ -1377,6 +1431,17 @@ static HRESULT WINAPI PixelFormatInfo_GetChannelMask(IWICPixelFormatInfo2 *iface
 
     if (SUCCEEDED(hr) && uiChannelIndex >= channel_count)
         hr = E_INVALIDARG;
+
+    if (SUCCEEDED(hr) && This->any)
+    {
+        BYTE mask[16];
+
+        *pcbActual = wic_any_mask(This->any, uiChannelIndex, mask);
+        if (!cbMaskBuffer && !pbMaskBuffer) return S_OK;
+        if (cbMaskBuffer < *pcbActual) return WINCODEC_ERR_INSUFFICIENTBUFFER;
+        memcpy(pbMaskBuffer, mask, *pcbActual);
+        return S_OK;
+    }
 
     if (SUCCEEDED(hr))
     {
@@ -1402,9 +1467,20 @@ static HRESULT WINAPI PixelFormatInfo_SupportsTransparency(IWICPixelFormatInfo2 
     BOOL *pfSupportsTransparency)
 {
     PixelFormatInfo *This = impl_from_IWICPixelFormatInfo2(iface);
+    WICPixelFormatNumericRepresentation numbers;
+    WCHAR name[64];
+    UINT bpp, channels;
+    BOOL transparent;
 
     TRACE("(%p,%p)\n", iface, pfSupportsTransparency);
 
+    if (This->any)
+    {
+        wic_any_describe(This->any, &bpp, &channels, &transparent, &numbers, name);
+        if (!pfSupportsTransparency) return E_INVALIDARG;
+        *pfSupportsTransparency = transparent;
+        return S_OK;
+    }
     return ComponentInfo_GetUINTValue(&This->base, L"SupportsTransparency", pfSupportsTransparency);
 }
 
@@ -1412,9 +1488,20 @@ static HRESULT WINAPI PixelFormatInfo_GetNumericRepresentation(IWICPixelFormatIn
     WICPixelFormatNumericRepresentation *pNumericRepresentation)
 {
     PixelFormatInfo *This = impl_from_IWICPixelFormatInfo2(iface);
+    WICPixelFormatNumericRepresentation numbers;
+    WCHAR name[64];
+    UINT bpp, channels;
+    BOOL transparent;
 
     TRACE("(%p,%p)\n", iface, pNumericRepresentation);
 
+    if (This->any)
+    {
+        wic_any_describe(This->any, &bpp, &channels, &transparent, &numbers, name);
+        if (!pNumericRepresentation) return E_INVALIDARG;
+        *pNumericRepresentation = numbers;
+        return S_OK;
+    }
     return ComponentInfo_GetUINTValue(&This->base, L"NumericRepresentation", pNumericRepresentation);
 }
 
@@ -1448,6 +1535,7 @@ static HRESULT PixelFormatInfo_Constructor(HKEY classkey, REFCLSID clsid, Compon
         return E_OUTOFMEMORY;
 
     component_info_init(&This->base, classkey, clsid, (const IWICComponentInfoVtbl *)&PixelFormatInfo_Vtbl);
+    This->any = classkey ? NULL : wic_any_get(clsid);
 
     *ret = &This->base;
     return S_OK;
@@ -2308,6 +2396,19 @@ HRESULT CreateComponentInfo(REFCLSID clsid, IWICComponentInfo **ppIInfo)
             RegCloseKey(catidkey);
         }
         if (found) break;
+    }
+
+    if (!found && wic_any_get(clsid))           /* MyOS (0297) */
+    {
+        hr = PixelFormatInfo_Constructor(NULL, clsid, &info);
+        if (SUCCEEDED(hr))
+        {
+            wine_rb_put(&component_info_cache, clsid, &info->entry);
+            IWICComponentInfo_AddRef(*ppIInfo = &info->IWICComponentInfo_iface);
+        }
+        RegCloseKey(clsidkey);
+        LeaveCriticalSection(&component_info_cache_cs);
+        return hr;
     }
 
     if (found)
