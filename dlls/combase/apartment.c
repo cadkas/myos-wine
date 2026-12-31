@@ -287,7 +287,7 @@ static HRESULT WINAPI local_server_QueryService(IServiceProvider *iface, REFGUID
 {
     struct local_server *local_server = impl_from_IServiceProvider(iface);
     struct apartment *apt = com_get_current_apt();
-    HRESULT hr = E_FAIL;
+    HRESULT hr = REGDB_E_CLASSNOTREG;             /* (one for a single use is gone when somebody got it) */
     IUnknown *unk;
 
     TRACE("%p, %s, %s, %p\n", iface, debugstr_guid(guid), debugstr_guid(riid), obj);
@@ -295,7 +295,7 @@ static HRESULT WINAPI local_server_QueryService(IServiceProvider *iface, REFGUID
     if (!local_server->apt)
         return E_UNEXPECTED;
 
-    if ((unk = com_get_registered_class_object(apt, guid, CLSCTX_LOCAL_SERVER)))
+    if ((unk = com_get_registered_class_object(apt, guid, CLSCTX_LOCAL_SERVER, TRUE)))
     {
         hr = IUnknown_QueryInterface(unk, riid, obj);
         IUnknown_Release(unk);

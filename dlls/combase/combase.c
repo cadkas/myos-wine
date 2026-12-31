@@ -123,6 +123,7 @@ struct registered_class
     DWORD flags;
     unsigned int cookie;
     unsigned int rpcss_cookie;
+    BOOL used;                  /* it was for a single use (REGCLS_SINGLEUSE), and somebody got it */
 };
 
 static struct list registered_classes = LIST_INIT(registered_classes);
@@ -136,7 +137,9 @@ static CRITICAL_SECTION_DEBUG registered_classes_cs_debug =
 };
 static CRITICAL_SECTION registered_classes_cs = { &registered_classes_cs_debug, -1, 0, 0, 0, 0 };
 
-IUnknown * com_get_registered_class_object(const struct apartment *apt, REFCLSID rclsid, DWORD clscontext)
+/* The class a program has registered itself; use: for somebody who wants to work with it.  An agile one belongs to no apartment, every thread
+ * of the process gets the object itself. */
+IUnknown * com_get_registered_class_object(const struct apartment *apt, REFCLSID rclsid, DWORD clscontext, BOOL use)
 {
     struct registered_class *cur;
     IUnknown *object = NULL;
@@ -145,11 +148,12 @@ IUnknown * com_get_registered_class_object(const struct apartment *apt, REFCLSID
 
     LIST_FOR_EACH_ENTRY(cur, &registered_classes, struct registered_class, entry)
     {
-        if ((apt->oxid == cur->apartment_id) &&
-            (clscontext & cur->clscontext) &&
+        if ((apt->oxid == cur->apartment_id || (cur->flags & REGCLS_AGILE)) &&
+            (clscontext & cur->clscontext) && !cur->used &&
             IsEqualGUID(&cur->clsid, rclsid))
         {
             object = cur->object;
+            if (use && !(cur->flags & (REGCLS_MULTIPLEUSE | REGCLS_MULTI_SEPARATE))) cur->used = TRUE;
             IUnknown_AddRef(cur->object);
             break;
         }
@@ -1816,7 +1820,7 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
      * First, try and see if we can't match the class ID with one of the
      * registered classes.
      */
-    if (!(clscontext & CLSCTX_APPCONTAINER) && (registered_obj = com_get_registered_class_object(apt, rclsid, clscontext)))
+    if (!(clscontext & CLSCTX_APPCONTAINER) && (registered_obj = com_get_registered_class_object(apt, rclsid, clscontext, TRUE)))
     {
         hr = IUnknown_QueryInterface(registered_obj, riid, obj);
         IUnknown_Release(registered_obj);
@@ -3216,6 +3220,18 @@ HRESULT WINAPI CoGetApartmentType(APTTYPE *type, APTTYPEQUALIFIER *qualifier)
  *  MSDN claims that multiple interface registrations are legal, but we
  *  can't do that with our current implementation.
  */
+static BOOL is_free_threaded(IUnknown *object)
+{
+    IMarshal *marshal;
+    CLSID clsid;
+    HRESULT hr;
+
+    if (FAILED(IUnknown_QueryInterface(object, &IID_IMarshal, (void **)&marshal))) return FALSE;
+    hr = IMarshal_GetUnmarshalClass(marshal, &IID_IUnknown, object, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL, &clsid);
+    IMarshal_Release(marshal);
+    return SUCCEEDED(hr) && IsEqualGUID(&clsid, &CLSID_InProcFreeMarshaler);
+}
+
 HRESULT WINAPI CoRegisterClassObject(REFCLSID rclsid, IUnknown *object, DWORD clscontext,
         DWORD flags, DWORD *cookie)
 {
@@ -3229,6 +3245,9 @@ HRESULT WINAPI CoRegisterClassObject(REFCLSID rclsid, IUnknown *object, DWORD cl
     TRACE("%s, %p, %#lx, %#lx, %p\n", debugstr_guid(rclsid), object, clscontext, flags, cookie);
 
     if (!cookie || !object)
+        return E_INVALIDARG;
+
+    if ((flags & REGCLS_AGILE) && !is_free_threaded(object))
         return E_INVALIDARG;
 
     if (!(apt = apartment_get_current_or_mta()))
@@ -3248,7 +3267,7 @@ HRESULT WINAPI CoRegisterClassObject(REFCLSID rclsid, IUnknown *object, DWORD cl
      * First, check if the class is already registered.
      * If it is, this should cause an error.
      */
-    if ((found_object = com_get_registered_class_object(apt, rclsid, clscontext)))
+    if ((found_object = com_get_registered_class_object(apt, rclsid, clscontext, FALSE)))
     {
         if (flags & REGCLS_MULTIPLEUSE)
         {

@@ -185,7 +185,7 @@ HRESULT apartment_get_inproc_class_object(struct apartment *apt, const struct cl
         REFCLSID rclsid, REFIID riid, DWORD class_context, void **ppv);
 HRESULT apartment_get_local_server_stream(struct apartment *apt, IStream **ret);
 IUnknown *com_get_registered_class_object(const struct apartment *apartment, REFCLSID rclsid,
-        DWORD clscontext);
+        DWORD clscontext, BOOL use);
 void apartment_revoke_all_classes(const struct apartment *apt);
 struct apartment * apartment_findfromoxid(OXID oxid);
 struct apartment * apartment_findfromtid(DWORD tid);
