@@ -585,6 +585,7 @@ static BOOL may_have_tree(const void *caller)
     name = name ? name + 1 : path;
     return !wcsicmp(name, L"dwmcorei.dll") || !wcsicmp(name, L"dcompi.dll") || !wcsnicmp(name, L"Microsoft.", 10)
             || !wcsicmp(name, L"EmbeddedBrowserWebView.dll")
+            || !wcsicmp(name, L"windows.ui.xaml.dll")  /* MyOS (0316): it hangs the browser's picture into the tree of an old program */
             || (!wcsicmp(name, L"msedge.dll") && is_web_view_browser());
 }
 
