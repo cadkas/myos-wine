@@ -92,25 +92,29 @@ HRESULT write_source(IWICBitmapFrameEncode *iface,
     INT width, INT height)
 {
     IWICBitmapSource *converted_source;
+    UINT src_width, src_height;
     HRESULT hr=S_OK;
-    WICRect rc;
+    WICRect rc = {0};
     UINT stride;
     BYTE* pixeldata;
 
-    if (!prc)
+    /* MyOS (0332): a frame that has been given a size takes that much from the beginning of the part, as on Windows 11 (build/apptest/apps/wicimg.cpp). */
+    hr = IWICBitmapSource_GetSize(source, &src_width, &src_height);
+    if (FAILED(hr)) return hr;
+    if (prc)
+        rc = *prc;
+    else
     {
-        UINT src_width, src_height;
-        hr = IWICBitmapSource_GetSize(source, &src_width, &src_height);
-        if (FAILED(hr)) return hr;
-        rc.X = 0;
-        rc.Y = 0;
         rc.Width = src_width;
         rc.Height = src_height;
-        prc = &rc;
     }
-
-    if (prc->Width != width || prc->Height <= 0)
+    if (rc.Width <= 0 || rc.Height <= 0)
         return E_INVALIDARG;
+    if (rc.Width < width || rc.X < 0 || rc.Y < 0 || rc.X + (INT64)rc.Width > src_width || rc.Y + (INT64)rc.Height > src_height)
+        return WINCODEC_ERR_SOURCERECTDOESNOTMATCHDIMENSIONS;
+    rc.Width = width;
+    rc.Height = min(rc.Height, height);
+    prc = &rc;
 
     hr = WICConvertBitmapSource(format, source, &converted_source);
     if (FAILED(hr))

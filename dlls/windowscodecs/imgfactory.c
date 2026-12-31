@@ -27,6 +27,7 @@
 #include "winreg.h"
 #include "objbase.h"
 #include "shellapi.h"
+#include "d2d1_1.h"
 
 #include "wincodecs_private.h"
 
@@ -1039,10 +1040,301 @@ static HRESULT WINAPI ImagingFactory_CreateQueryWriterFromReader(IWICImagingFact
     return create_metadata_query_writer_from_reader(query_reader, vendor, query_writer);
 }
 
+/* MyOS (0332): what Direct2D draws becomes a picture: the frame of a file is handed a source with the pixels and nothing else, as Windows 11 does it
+ * (build/apptest/apps/wicimg.cpp). */
+struct image_encoder
+{
+    IWICImageEncoder IWICImageEncoder_iface;
+    LONG ref;
+    ID2D1Device *device;
+};
+
+static inline struct image_encoder *impl_from_IWICImageEncoder(IWICImageEncoder *iface)
+{
+    return CONTAINING_RECORD(iface, struct image_encoder, IWICImageEncoder_iface);
+}
+
+static HRESULT WINAPI image_encoder_QueryInterface(IWICImageEncoder *iface, REFIID iid, void **out)
+{
+    TRACE("%p,%s,%p\n", iface, debugstr_guid(iid), out);
+
+    if (IsEqualGUID(iid, &IID_IWICImageEncoder) || IsEqualGUID(iid, &IID_IUnknown))
+    {
+        IWICImageEncoder_AddRef(*out = iface);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI image_encoder_AddRef(IWICImageEncoder *iface)
+{
+    return InterlockedIncrement(&impl_from_IWICImageEncoder(iface)->ref);
+}
+
+static ULONG WINAPI image_encoder_Release(IWICImageEncoder *iface)
+{
+    struct image_encoder *encoder = impl_from_IWICImageEncoder(iface);
+    ULONG ref = InterlockedDecrement(&encoder->ref);
+
+    if (!ref)
+    {
+        ID2D1Device_Release(encoder->device);
+        free(encoder);
+    }
+    return ref;
+}
+
+/* The pixels are premultiplied whatever the format says about them. */
+static const GUID *image_encoder_get_format(const D2D1_PIXEL_FORMAT *format, UINT *pixel_size)
+{
+    static const struct
+    {
+        DXGI_FORMAT format;
+        UINT pixel_size;
+        const GUID *guids[3];           /* premultiplied, straight, ignore */
+    }
+    formats[] =
+    {
+        {DXGI_FORMAT_B8G8R8A8_UNORM, 4, {&GUID_WICPixelFormat32bppPBGRA, &GUID_WICPixelFormat32bppBGRA, &GUID_WICPixelFormat32bppBGR}},
+        {DXGI_FORMAT_R8G8B8A8_UNORM, 4, {&GUID_WICPixelFormat32bppPRGBA, &GUID_WICPixelFormat32bppRGBA, &GUID_WICPixelFormat32bppRGB}},
+        {DXGI_FORMAT_R16G16B16A16_UNORM, 8, {&GUID_WICPixelFormat64bppPRGBA, &GUID_WICPixelFormat64bppRGBA, &GUID_WICPixelFormat64bppRGB}},
+        {DXGI_FORMAT_R16G16B16A16_FLOAT, 8, {&GUID_WICPixelFormat64bppPRGBAHalf, &GUID_WICPixelFormat64bppRGBAHalf, &GUID_WICPixelFormat64bppRGBHalf}},
+        {DXGI_FORMAT_R32G32B32A32_FLOAT, 16, {&GUID_WICPixelFormat128bppPRGBAFloat, &GUID_WICPixelFormat128bppRGBAFloat, &GUID_WICPixelFormat128bppRGBFloat}},
+        {DXGI_FORMAT_A8_UNORM, 1, {&GUID_WICPixelFormat8bppAlpha, &GUID_WICPixelFormat8bppAlpha}},
+    };
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(formats); ++i)
+    {
+        if (formats[i].format != format->format || format->alphaMode < D2D1_ALPHA_MODE_PREMULTIPLIED || format->alphaMode > D2D1_ALPHA_MODE_IGNORE)
+            continue;
+        *pixel_size = formats[i].pixel_size;
+        return formats[i].guids[format->alphaMode - D2D1_ALPHA_MODE_PREMULTIPLIED];
+    }
+    return NULL;
+}
+
+/* Everything in pieces: a picture may be larger than a texture.  The pixels of a bitmap are taken as they are (whatever its resolution) if it has the format and the part lies
+ * within it. */
+static HRESULT image_encoder_draw(ID2D1DeviceContext *context, ID2D1Image *image, const WICImageParameters *p, UINT pixel_size, BYTE *data, UINT stride)
+{
+    static const UINT32 piece = 2048;
+    const float dpi_x = p->DpiX > 0.0f && p->DpiY > 0.0f ? p->DpiX : 96.0f, dpi_y = p->DpiX > 0.0f && p->DpiY > 0.0f ? p->DpiY : 96.0f;
+    const D2D1_SIZE_U size = {min(piece, p->PixelWidth), min(piece, p->PixelHeight)};
+    ID2D1Bitmap1 *target = NULL, *copy = NULL;
+    D2D1_BITMAP_PROPERTIES1 desc;
+    ID2D1Bitmap *bitmap = NULL;
+    D2D1_MAPPED_RECT mapped;
+    UINT32 x, y, row;
+    HRESULT hr;
+
+    if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1Bitmap, (void **)&bitmap)))
+    {
+        const D2D1_SIZE_U whole = ID2D1Bitmap_GetPixelSize(bitmap);
+
+        if (ID2D1Bitmap_GetPixelFormat(bitmap).format != p->PixelFormat.format || !(p->Left >= 0.0f && p->Left + p->PixelWidth <= whole.width)
+                || !(p->Top >= 0.0f && p->Top + p->PixelHeight <= whole.height) || p->Left != (UINT32)p->Left || p->Top != (UINT32)p->Top)
+        {
+            ID2D1Bitmap_Release(bitmap);
+            bitmap = NULL;
+        }
+    }
+
+    memset(&desc, 0, sizeof(desc));
+    desc.pixelFormat.format = p->PixelFormat.format;
+    desc.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    desc.dpiX = dpi_x;
+    desc.dpiY = dpi_y;
+    desc.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+    if (SUCCEEDED(hr = ID2D1DeviceContext_CreateBitmap(context, size, NULL, 0, &desc, &target)))
+    {
+        desc.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+        hr = ID2D1DeviceContext_CreateBitmap(context, size, NULL, 0, &desc, &copy);
+    }
+    if (SUCCEEDED(hr))
+    {
+        ID2D1DeviceContext_SetTarget(context, (ID2D1Image *)target);
+        ID2D1DeviceContext_SetDpi(context, dpi_x, dpi_y);
+    }
+
+    for (y = 0; SUCCEEDED(hr) && y < p->PixelHeight; y += size.height)
+    {
+        for (x = 0; SUCCEEDED(hr) && x < p->PixelWidth; x += size.width)
+        {
+            const UINT32 width = min(size.width, p->PixelWidth - x), height = min(size.height, p->PixelHeight - y);
+
+            if (bitmap)
+            {
+                const D2D1_RECT_U part = {(UINT32)p->Left + x, (UINT32)p->Top + y, (UINT32)p->Left + x + width, (UINT32)p->Top + y + height};
+
+                hr = ID2D1Bitmap1_CopyFromBitmap(copy, NULL, bitmap, &part);
+            }
+            else
+            {
+                const D2D1_POINT_2F offset = {-(p->Left + x) * 96.0f / dpi_x, -(p->Top + y) * 96.0f / dpi_y};
+
+                ID2D1DeviceContext_BeginDraw(context);
+                ID2D1DeviceContext_Clear(context, NULL);
+                ID2D1DeviceContext_DrawImage(context, image, &offset, NULL, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                if (SUCCEEDED(hr = ID2D1DeviceContext_EndDraw(context, NULL, NULL)))
+                    hr = ID2D1Bitmap1_CopyFromBitmap(copy, NULL, (ID2D1Bitmap *)target, NULL);
+            }
+            if (FAILED(hr) || FAILED(hr = ID2D1Bitmap1_Map(copy, D2D1_MAP_OPTIONS_READ, &mapped)))
+                break;
+            for (row = 0; row < height; ++row)
+                memcpy(data + (SIZE_T)(y + row) * stride + (SIZE_T)x * pixel_size, mapped.bits + (SIZE_T)row * mapped.pitch, width * pixel_size);
+            ID2D1Bitmap1_Unmap(copy);
+        }
+    }
+
+    ID2D1DeviceContext_SetTarget(context, NULL);
+    if (bitmap)
+        ID2D1Bitmap_Release(bitmap);
+    if (copy)
+        ID2D1Bitmap1_Release(copy);
+    if (target)
+        ID2D1Bitmap1_Release(target);
+    return hr;
+}
+
+static HRESULT image_encoder_create_source(struct image_encoder *encoder, ID2D1Image *image, const WICImageParameters *parameters, IWICBitmap **source)
+{
+    WICImageParameters p = {{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 96.0f, 96.0f};
+    UINT pixel_size, stride, data_size;
+    ID2D1DeviceContext *context;
+    IWICBitmapLock *lock;
+    D2D1_RECT_F bounds;
+    const GUID *format;
+    BYTE *data;
+    HRESULT hr;
+
+    *source = NULL;
+    if (parameters)
+        p = *parameters;
+    if (!(format = image_encoder_get_format(&p.PixelFormat, &pixel_size)))
+        return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
+    if (FAILED(hr = ID2D1Device_CreateDeviceContext(encoder->device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context)))
+        return hr;
+
+    /* The whole image: it begins where it begins, its size is rounded. */
+    if (!parameters && SUCCEEDED(hr = ID2D1DeviceContext_GetImageLocalBounds(context, image, &bounds)))
+    {
+        const float width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+
+        if (width >= 0.0f && height >= 0.0f && width < 2147483648.0f && height < 2147483648.0f)
+        {
+            p.Left = bounds.left;
+            p.Top = bounds.top;
+            p.PixelWidth = width + 0.5f;
+            p.PixelHeight = height + 0.5f;
+        }
+        else
+            hr = HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
+    }
+    if (SUCCEEDED(hr) && (!p.PixelWidth || !p.PixelHeight))
+        hr = E_INVALIDARG;
+    if (SUCCEEDED(hr) && SUCCEEDED(hr = BitmapImpl_Create(p.PixelWidth, p.PixelHeight, 0, 0, NULL, 0, format, WICBitmapCacheOnLoad, source)))
+    {
+        IWICBitmap_SetResolution(*source, p.DpiX, p.DpiY);
+        if (SUCCEEDED(hr = IWICBitmap_Lock(*source, NULL, WICBitmapLockWrite, &lock)))
+        {
+            if (SUCCEEDED(hr = IWICBitmapLock_GetStride(lock, &stride)) && SUCCEEDED(hr = IWICBitmapLock_GetDataPointer(lock, &data_size, &data)))
+                hr = image_encoder_draw(context, image, &p, pixel_size, data, stride);
+            IWICBitmapLock_Release(lock);
+        }
+        if (FAILED(hr))
+        {
+            IWICBitmap_Release(*source);
+            *source = NULL;
+        }
+    }
+    ID2D1DeviceContext_Release(context);
+    if (FAILED(hr))
+        WARN("no picture, %#lx.\n", hr);
+    return hr;
+}
+
+static HRESULT WINAPI image_encoder_WriteFrame(IWICImageEncoder *iface, ID2D1Image *image, IWICBitmapFrameEncode *encode, const WICImageParameters *parameters)
+{
+    IWICBitmap *source;
+    HRESULT hr;
+
+    TRACE("%p,%p,%p,%p\n", iface, image, encode, parameters);
+
+    if (!image || !encode)
+        return E_INVALIDARG;
+    if (SUCCEEDED(hr = image_encoder_create_source(impl_from_IWICImageEncoder(iface), image, parameters, &source)))
+    {
+        hr = IWICBitmapFrameEncode_WriteSource(encode, (IWICBitmapSource *)source, NULL);
+        IWICBitmap_Release(source);
+    }
+    return hr;
+}
+
+static HRESULT WINAPI image_encoder_WriteFrameThumbnail(IWICImageEncoder *iface, ID2D1Image *image, IWICBitmapFrameEncode *encode,
+        const WICImageParameters *parameters)
+{
+    IWICBitmap *source;
+    HRESULT hr;
+
+    TRACE("%p,%p,%p,%p\n", iface, image, encode, parameters);
+
+    if (!image || !encode)
+        return E_INVALIDARG;
+    if (SUCCEEDED(hr = image_encoder_create_source(impl_from_IWICImageEncoder(iface), image, parameters, &source)))
+    {
+        hr = IWICBitmapFrameEncode_SetThumbnail(encode, (IWICBitmapSource *)source);
+        IWICBitmap_Release(source);
+    }
+    return hr;
+}
+
+static HRESULT WINAPI image_encoder_WriteThumbnail(IWICImageEncoder *iface, ID2D1Image *image, IWICBitmapEncoder *encoder, const WICImageParameters *parameters)
+{
+    IWICBitmap *source;
+    HRESULT hr;
+
+    TRACE("%p,%p,%p,%p\n", iface, image, encoder, parameters);
+
+    if (!image || !encoder)
+        return E_INVALIDARG;
+    if (SUCCEEDED(hr = image_encoder_create_source(impl_from_IWICImageEncoder(iface), image, parameters, &source)))
+    {
+        hr = IWICBitmapEncoder_SetThumbnail(encoder, (IWICBitmapSource *)source);
+        IWICBitmap_Release(source);
+    }
+    return hr;
+}
+
+static const IWICImageEncoderVtbl image_encoder_vtbl =
+{
+    image_encoder_QueryInterface,
+    image_encoder_AddRef,
+    image_encoder_Release,
+    image_encoder_WriteFrame,
+    image_encoder_WriteFrameThumbnail,
+    image_encoder_WriteThumbnail,
+};
+
 static HRESULT WINAPI ImagingFactory_CreateImageEncoder(IWICImagingFactory2 *iface, ID2D1Device *device, IWICImageEncoder **encoder)
 {
-    FIXME("%p,%p,%p stub.\n", iface, device, encoder);
-    return E_NOTIMPL;
+    struct image_encoder *object;
+
+    TRACE("%p,%p,%p\n", iface, device, encoder);
+
+    if (!encoder)
+        return E_INVALIDARG;
+    *encoder = NULL;
+    if (!device)
+        return E_INVALIDARG;
+    if (!(object = malloc(sizeof(*object))))
+        return E_OUTOFMEMORY;
+    object->IWICImageEncoder_iface.lpVtbl = &image_encoder_vtbl;
+    object->ref = 1;
+    ID2D1Device_AddRef(object->device = device);
+    *encoder = &object->IWICImageEncoder_iface;
+    return S_OK;
 }
 
 static const IWICImagingFactory2Vtbl ImagingFactory_Vtbl = {
