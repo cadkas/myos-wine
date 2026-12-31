@@ -71,6 +71,7 @@ enum media_stream_flags
     STREAM_FLAG_SELECTED = 0x2,         /* Mirrors descriptor, used to simplify tests when starting the source. */
     STREAM_FLAG_PRESENTED = 0x4,        /* Set if stream was selected last time Start() was called. */
     STREAM_FLAG_STOPPED = 0x8,          /* Received MEStreamStopped */
+    STREAM_FLAG_SEEKING = 0x10,         /* The position was changed: until MEStreamSeeked samples still belong to the old one. */
 };
 
 struct transform_entry
@@ -503,9 +504,13 @@ static HRESULT source_reader_request_sample(struct source_reader *reader, struct
 {
     HRESULT hr = S_OK;
 
-    if (stream->stream && !(stream->flags & STREAM_FLAG_SAMPLE_REQUESTED))
+    /* A source drops all requests when its position changes, pending ones are sent on MEStreamSeeked. */
+    if (stream->stream && !(stream->flags & (STREAM_FLAG_SAMPLE_REQUESTED | STREAM_FLAG_SEEKING)))
     {
-        if (FAILED(hr = IMFMediaStream_RequestSample(stream->stream, NULL)))
+        /* The source may know that the stream is over before MEEndOfStream has arrived here: that event answers the request. */
+        if ((hr = IMFMediaStream_RequestSample(stream->stream, NULL)) == MF_E_END_OF_STREAM)
+            hr = S_OK;
+        if (FAILED(hr))
             WARN("Sample request failed, hr %#lx.\n", hr);
         else
         {
@@ -715,11 +720,95 @@ static void media_type_try_copy_attr(IMFMediaType *dst, IMFMediaType *src, const
 }
 
 
+static void mediatype_set_uint32(IMFMediaType *mediatype, const GUID *attr, unsigned int value, HRESULT *hr)
+{
+    if (SUCCEEDED(*hr))
+        *hr = IMFMediaType_SetUINT32(mediatype, attr, value);
+}
+
+static void mediatype_get_stride_and_sample_size(IMFMediaType *mediatype, LONG *stride, DWORD *sample_size, HRESULT *hr)
+{
+    UINT64 frame_size;
+    GUID subtype;
+
+    if (SUCCEEDED(*hr))
+        *hr = IMFMediaType_GetGUID(mediatype, &MF_MT_SUBTYPE, &subtype);
+
+    if (SUCCEEDED(*hr))
+        *hr = IMFMediaType_GetUINT64(mediatype, &MF_MT_FRAME_SIZE, &frame_size);
+
+    if (SUCCEEDED(*hr))
+        *hr = MFGetStrideForBitmapInfoHeader(subtype.Data1, frame_size >> 32, stride);
+
+    if (SUCCEEDED(*hr))
+        *hr = MFGetPlaneSize(subtype.Data1, frame_size >> 32, frame_size & 0xffffffff, sample_size);
+}
+
+static HRESULT set_default_video_attributes(IMFMediaType *output_type)
+{
+    DWORD sample_size;
+    BOOL compressed;
+    LONG stride;
+    HRESULT hr;
+
+    if (FAILED(hr = IMFMediaType_IsCompressedFormat(output_type, &compressed)))
+        return hr;
+
+    if (!compressed)
+    {
+        mediatype_get_stride_and_sample_size(output_type, &stride, &sample_size, &hr);
+
+        mediatype_set_uint32(output_type, &MF_MT_COMPRESSED, compressed, &hr);
+        mediatype_set_uint32(output_type, &MF_MT_DEFAULT_STRIDE, abs(stride), &hr);
+        mediatype_set_uint32(output_type, &MF_MT_SAMPLE_SIZE, sample_size, &hr);
+    }
+
+    return hr;
+}
+
 /* Update a media type with additional attributes reported by another media type, */
 /* also present as update_media_type_from_upstream in mf/topology_loader.c pipeline. */
 HRESULT update_media_type(IMFMediaType *dst_type, IMFMediaType *src_type, BOOL advanced)
 {
+    GUID major = {0}, src_subtype = {0}, dst_subtype = {0};
+    UINT32 value, bits, channels, rate;
+    BOOL converted;
     HRESULT hr = S_OK;
+
+    IMFMediaType_GetGUID(dst_type, &MF_MT_MAJOR_TYPE, &major);
+    IMFMediaType_GetGUID(dst_type, &MF_MT_SUBTYPE, &dst_subtype);
+    IMFMediaType_GetGUID(src_type, &MF_MT_SUBTYPE, &src_subtype);
+    converted = !IsEqualGUID(&src_subtype, &dst_subtype);
+
+    /* sizes of samples are those of the new kind: they follow from the number of channels and the rate */
+    if (converted && IsEqualGUID(&major, &MFMediaType_Audio)
+            && (IsEqualGUID(&dst_subtype, &MFAudioFormat_PCM) || IsEqualGUID(&dst_subtype, &MFAudioFormat_Float)))
+    {
+        if (FAILED(IMFMediaType_GetUINT32(dst_type, &MF_MT_AUDIO_NUM_CHANNELS, &value)))
+        {
+            media_type_try_copy_attr(dst_type, src_type, &MF_MT_AUDIO_NUM_CHANNELS, &hr);
+            media_type_try_copy_attr(dst_type, src_type, &MF_MT_AUDIO_CHANNEL_MASK, &hr);
+        }
+        media_type_try_copy_attr(dst_type, src_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &hr);
+        if (FAILED(hr) || FAILED(IMFMediaType_GetUINT32(dst_type, &MF_MT_AUDIO_NUM_CHANNELS, &channels))
+                || FAILED(IMFMediaType_GetUINT32(dst_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate)))
+            return hr;
+
+        if (FAILED(IMFMediaType_GetUINT32(dst_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)))
+        {
+            bits = 16;
+            if (IsEqualGUID(&dst_subtype, &MFAudioFormat_Float))
+                bits = 32;
+            IMFMediaType_SetUINT32(dst_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, bits);
+        }
+        if (FAILED(IMFMediaType_GetUINT32(dst_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &value)))
+            IMFMediaType_SetUINT32(dst_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, (value = channels * bits / 8));
+        if (FAILED(IMFMediaType_GetUINT32(dst_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &bits)))
+            IMFMediaType_SetUINT32(dst_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, value * rate);
+        if (FAILED(IMFMediaType_GetUINT32(dst_type, &MF_MT_ALL_SAMPLES_INDEPENDENT, &value)))
+            IMFMediaType_SetUINT32(dst_type, &MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
+        return hr;
+    }
 
     /* propagate common video attributes */
     media_type_try_copy_attr(dst_type, src_type, &MF_MT_FRAME_SIZE, &hr);
@@ -738,8 +827,10 @@ HRESULT update_media_type(IMFMediaType *dst_type, IMFMediaType *src_type, BOOL a
     media_type_try_copy_attr(dst_type, src_type, &MF_MT_VIDEO_LIGHTING, &hr);
     media_type_try_copy_attr(dst_type, src_type, &MF_MT_VIDEO_NOMINAL_RANGE, &hr);
 
-    if (!advanced)
+    if (!advanced && !converted)
         media_type_try_copy_attr(dst_type, src_type, &MF_MT_DEFAULT_STRIDE, &hr);
+    else if (!advanced && IsEqualGUID(&major, &MFMediaType_Video) && SUCCEEDED(hr) && FAILED(IMFMediaType_GetItem(dst_type, &MF_MT_DEFAULT_STRIDE, NULL)))
+        set_default_video_attributes(dst_type);
 
     /* propagate common audio attributes */
     media_type_try_copy_attr(dst_type, src_type, &MF_MT_AUDIO_NUM_CHANNELS, &hr);
@@ -802,9 +893,21 @@ static HRESULT set_matching_transform_output_type(IMFTransform *transform, IMFMe
 /* update the transform output type while keeping subtype which matches the old output type */
 static HRESULT transform_entry_update_output_type(struct transform_entry *entry, IMFMediaType *old_output_type)
 {
+    UINT64 old_size = 0, new_size = 1;
+    IMFMediaType *new_output_type;
     HRESULT hr;
 
-    if (SUCCEEDED(hr = set_matching_transform_output_type(entry->transform, old_output_type)))
+    if (FAILED(hr = set_matching_transform_output_type(entry->transform, old_output_type)))
+        return hr;
+
+    /* Decoders announce every film once, also when it is what was expected. */
+    if (SUCCEEDED(IMFTransform_GetOutputCurrentType(entry->transform, 0, &new_output_type)))
+    {
+        IMFMediaType_GetUINT64(old_output_type, &MF_MT_FRAME_SIZE, &old_size);
+        IMFMediaType_GetUINT64(new_output_type, &MF_MT_FRAME_SIZE, &new_size);
+        IMFMediaType_Release(new_output_type);
+    }
+    if (old_size != new_size)
         entry->pending_flags |= MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED;
 
     return hr;
@@ -907,7 +1010,11 @@ static HRESULT source_reader_pull_transform_samples(struct source_reader *reader
             if (FAILED(hr))
                 source_reader_queue_response(reader, stream, hr, MF_SOURCE_READERF_ERROR, 0, NULL);
             else if (next)
-                hr = source_reader_push_transform_samples(reader, stream, next, out_buffer.pSample);
+            {
+                /* the next transform waits for more, this one may have it */
+                if ((hr = source_reader_push_transform_samples(reader, stream, next, out_buffer.pSample)) == MF_E_TRANSFORM_NEED_MORE_INPUT)
+                    hr = S_OK;
+            }
             else
                 hr = source_reader_queue_sample(reader, stream, entry->pending_flags, out_buffer.pSample);
 
@@ -1002,7 +1109,11 @@ static HRESULT source_reader_process_sample(struct source_reader *reader, struct
             || hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
         hr = stream->requests ? source_reader_request_sample(reader, stream) : S_OK;
     else
+    {
         WARN("Transform failed to process output, hr %#lx.\n", hr);
+        if (stream->requests)
+            source_reader_queue_response(reader, stream, hr, MF_SOURCE_READERF_ERROR, 0, NULL);
+    }
 
     return hr;
 }
@@ -1036,6 +1147,9 @@ static HRESULT source_reader_media_sample_handler(struct source_reader *reader, 
     {
         if (id == reader->streams[i].id)
         {
+            if (reader->streams[i].flags & STREAM_FLAG_SEEKING)
+                break;
+
             /* FIXME: propagate processing errors? */
             reader->streams[i].flags &= ~STREAM_FLAG_SAMPLE_REQUESTED;
             hr = source_reader_process_sample(reader, &reader->streams[i], sample);
@@ -1083,6 +1197,8 @@ static HRESULT source_reader_media_stream_state_handler(struct source_reader *re
             switch (event_type)
             {
                 case MEEndOfStream:
+                    if (stream->flags & STREAM_FLAG_SEEKING)
+                        break;
                     stream->state = STREAM_STATE_EOS;
                     stream->flags &= ~STREAM_FLAG_SAMPLE_REQUESTED;
 
@@ -1099,13 +1215,24 @@ static HRESULT source_reader_media_stream_state_handler(struct source_reader *re
                     break;
                 case MEStreamSeeked:
                 case MEStreamStarted:
-                    stream->state = STREAM_STATE_READY;
+                    /* no position: started again where it was, with other streams selected */
+                    value.vt = VT_EMPTY;
+                    if (event_type == MEStreamSeeked || FAILED(IMFMediaEvent_GetValue(event, &value)) || value.vt != VT_EMPTY)
+                        stream->state = STREAM_STATE_READY;
+                    PropVariantClear(&value);
 
                     if ((ptr = list_head(&stream->transforms)))
                     {
                         struct transform_entry *entry = LIST_ENTRY(ptr, struct transform_entry, entry);
                         if (FAILED(hr = source_reader_notify_transform(reader, stream, entry, MFT_MESSAGE_NOTIFY_START_OF_STREAM)))
                             WARN("Failed to notify transforms of stream start, hr %#lx.\n", hr);
+                    }
+
+                    if (stream->flags & STREAM_FLAG_SEEKING)
+                    {
+                        stream->flags &= ~STREAM_FLAG_SEEKING;
+                        if (stream->requests && FAILED(source_reader_request_sample(reader, stream)))
+                            WakeAllConditionVariable(&reader->sample_event);
                     }
                     break;
                 case MEStreamStopped:
@@ -1315,6 +1442,8 @@ static HRESULT source_reader_start_source(struct source_reader *reader)
             {
                 if (reader->streams[i].flags & STREAM_FLAG_SELECTED)
                     reader->streams[i].flags |= STREAM_FLAG_PRESENTED;
+                else
+                    reader->streams[i].flags &= ~STREAM_FLAG_PRESENTED;
             }
         }
     }
@@ -1471,6 +1600,33 @@ static void source_reader_flush_stream(struct source_reader *reader, DWORD strea
     stream->requests = 0;
 }
 
+/* The source was told to go to another position: what was read or decoded before belongs to the old one. */
+static void source_reader_begin_seek(struct source_reader *reader)
+{
+    unsigned int i, requests;
+    BOOL selected;
+
+    reader->flags |= SOURCE_READER_SEEKING;
+
+    for (i = 0; i < reader->stream_count; ++i)
+    {
+        struct media_stream *stream = &reader->streams[i];
+
+        requests = stream->requests;
+        source_reader_flush_stream(reader, i);
+        stream->requests = requests;
+        stream->last_sample_ts = 0;
+
+        if (reader->source_state == SOURCE_STATE_STARTED && stream->stream && (stream->flags & STREAM_FLAG_PRESENTED)
+                && SUCCEEDED(source_reader_get_stream_selection(reader, i, &selected)) && selected)
+        {
+            stream->state = STREAM_STATE_READY;
+            stream->flags &= ~STREAM_FLAG_SAMPLE_REQUESTED;
+            stream->flags |= STREAM_FLAG_SEEKING;
+        }
+    }
+}
+
 static HRESULT source_reader_flush(struct source_reader *reader, unsigned int index)
 {
     unsigned int stream_index;
@@ -1565,7 +1721,7 @@ static HRESULT WINAPI source_reader_async_commands_callback_Invoke(IMFAsyncCallb
             if (SUCCEEDED(IMFMediaSource_Start(reader->source, reader->descriptor, &command->u.seek.format,
                     &command->u.seek.position)))
             {
-                reader->flags |= SOURCE_READER_SEEKING;
+                source_reader_begin_seek(reader);
             }
             LeaveCriticalSection(&reader->cs);
 
@@ -2033,52 +2189,6 @@ static BOOL source_reader_allow_video_processor(struct source_reader *reader, BO
     return *advanced;
 }
 
-static void mediatype_set_uint32(IMFMediaType *mediatype, const GUID *attr, unsigned int value, HRESULT *hr)
-{
-    if (SUCCEEDED(*hr))
-        *hr = IMFMediaType_SetUINT32(mediatype, attr, value);
-}
-
-static void mediatype_get_stride_and_sample_size(IMFMediaType *mediatype, LONG *stride, DWORD *sample_size, HRESULT *hr)
-{
-    UINT64 frame_size;
-    GUID subtype;
-
-    if (SUCCEEDED(*hr))
-        *hr = IMFMediaType_GetGUID(mediatype, &MF_MT_SUBTYPE, &subtype);
-
-    if (SUCCEEDED(*hr))
-        *hr = IMFMediaType_GetUINT64(mediatype, &MF_MT_FRAME_SIZE, &frame_size);
-
-    if (SUCCEEDED(*hr))
-        *hr = MFGetStrideForBitmapInfoHeader(subtype.Data1, frame_size >> 32, stride);
-
-    if (SUCCEEDED(*hr))
-        *hr = MFGetPlaneSize(subtype.Data1, frame_size >> 32, frame_size & 0xffffffff, sample_size);
-}
-
-static HRESULT set_default_video_attributes(struct source_reader *reader, IMFMediaType *output_type)
-{
-    DWORD sample_size;
-    BOOL compressed;
-    LONG stride;
-    HRESULT hr;
-
-    if (FAILED(hr = IMFMediaType_IsCompressedFormat(output_type, &compressed)))
-        return hr;
-
-    if (!compressed)
-    {
-        mediatype_get_stride_and_sample_size(output_type, &stride, &sample_size, &hr);
-
-        mediatype_set_uint32(output_type, &MF_MT_COMPRESSED, compressed, &hr);
-        mediatype_set_uint32(output_type, &MF_MT_DEFAULT_STRIDE, abs(stride), &hr);
-        mediatype_set_uint32(output_type, &MF_MT_SAMPLE_SIZE, sample_size, &hr);
-    }
-
-    return hr;
-}
-
 static HRESULT source_reader_create_transform(struct source_reader *reader, BOOL decoder, BOOL allow_processor,
         IMFMediaType *input_type, IMFMediaType *output_type, struct transform_entry **out)
 {
@@ -2183,7 +2293,7 @@ static HRESULT source_reader_create_transform(struct source_reader *reader, BOOL
 
                     if (SUCCEEDED(hr = IMFTransform_SetOutputType(transform, 0, media_type, 0))
                             && SUCCEEDED(hr = update_media_type(output_type, media_type, enable_advanced))
-                            && (enable_advanced || SUCCEEDED(hr = set_default_video_attributes(reader, output_type)))
+                            && (enable_advanced || SUCCEEDED(hr = set_default_video_attributes(output_type)))
                             && SUCCEEDED(hr = source_reader_create_transform(reader, FALSE, FALSE, media_type, output_type, &converter)))
                         list_add_tail(&entry->entry, &converter->entry);
 
@@ -2192,6 +2302,15 @@ static HRESULT source_reader_create_transform(struct source_reader *reader, BOOL
 
                 if (SUCCEEDED(hr))
                 {
+                    if (IsEqualGUID(&out_type.guidMajorType, &MFMediaType_Audio) && SUCCEEDED(IMFTransform_GetOutputCurrentType(transform, 0, &media_type)))
+                    {
+                        UINT32 bytes_per_second;
+
+                        /* room for what a sample of the input becomes: converters only ask for a single frame */
+                        if (SUCCEEDED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &bytes_per_second)))
+                            entry->min_buffer_size = max(entry->min_buffer_size, bytes_per_second);
+                        IMFMediaType_Release(media_type);
+                    }
                     entry->transform = transform;
                     *out = entry;
                     break;
@@ -2208,6 +2327,21 @@ static HRESULT source_reader_create_transform(struct source_reader *reader, BOOL
 
     if (FAILED(hr))
         free(entry);
+    return hr;
+}
+
+/* The missing parts of the output type are filled in on a copy: the object belongs to the program. */
+static HRESULT source_reader_try_transform(struct source_reader *reader, BOOL decoder, BOOL allow_processor,
+        IMFMediaType *input_type, IMFMediaType *output_type, struct transform_entry **out)
+{
+    IMFMediaType *copy;
+    HRESULT hr;
+
+    if (FAILED(hr = MFCreateMediaType(&copy)))
+        return hr;
+    if (SUCCEEDED(hr = IMFMediaType_CopyAllItems(output_type, (IMFAttributes *)copy)))
+        hr = source_reader_create_transform(reader, decoder, allow_processor, input_type, copy, out);
+    IMFMediaType_Release(copy);
     return hr;
 }
 
@@ -2228,8 +2362,8 @@ static HRESULT source_reader_create_decoder_for_stream(struct source_reader *rea
         struct transform_entry *entry;
 
         /* first, try to append a single processor, then try again with a decoder and a processor */
-        if ((allow_processor && SUCCEEDED(hr = source_reader_create_transform(reader, FALSE, FALSE, input_type, output_type, &entry)))
-                || SUCCEEDED(hr = source_reader_create_transform(reader, TRUE, allow_processor, input_type, output_type, &entry)))
+        if ((allow_processor && SUCCEEDED(hr = source_reader_try_transform(reader, FALSE, FALSE, input_type, output_type, &entry)))
+                || SUCCEEDED(hr = source_reader_try_transform(reader, TRUE, allow_processor, input_type, output_type, &entry)))
         {
             struct list *ptr = list_head(&entry->entry);
             struct transform_entry *service = ptr ? LIST_ENTRY(ptr, struct transform_entry, entry) : entry;
@@ -2376,9 +2510,9 @@ static HRESULT WINAPI src_reader_SetCurrentPosition(IMFSourceReaderEx *iface, RE
         }
         else
         {
-            if (SUCCEEDED(IMFMediaSource_Start(reader->source, reader->descriptor, format, position)))
+            if (SUCCEEDED(hr = IMFMediaSource_Start(reader->source, reader->descriptor, format, position)))
             {
-                reader->flags |= SOURCE_READER_SEEKING;
+                source_reader_begin_seek(reader);
                 while (reader->flags & SOURCE_READER_SEEKING)
                 {
                     SleepConditionVariableCS(&reader->state_event, &reader->cs, INFINITE);
@@ -2428,7 +2562,7 @@ static HRESULT source_reader_read_sample(struct source_reader *reader, DWORD ind
                     stream->requests++;
                     if (FAILED(hr = source_reader_request_sample(reader, stream)))
                         WARN("Failed to request a sample, hr %#lx.\n", hr);
-                    if (stream->stream && !(stream->flags & STREAM_FLAG_SAMPLE_REQUESTED))
+                    if (stream->stream && !(stream->flags & (STREAM_FLAG_SAMPLE_REQUESTED | STREAM_FLAG_SEEKING)))
                     {
                         *stream_flags = MF_SOURCE_READERF_ERROR;
                         *timestamp = 0;
