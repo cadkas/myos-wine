@@ -1407,82 +1407,106 @@ static HRESULT WINAPI domelem_getAttributeNode(
     return hr;
 }
 
+/* an attribute goes into an element, at the end; one of the same name in the same namespace leaves it */
+static HRESULT domelem_link_attribute(xmlNodePtr element, xmlnode *attr_node, xmlNodePtr *replaced)
+{
+    static const xmlChar xmlnsA[] = "xmlns";
+    xmlAttrPtr attr = (xmlAttrPtr)attr_node->node, old, last;
+    xmlDocPtr old_doc = attr->doc;
+    int refcount = 0;
+    xmlNsPtr ns;
+
+    *replaced = NULL;
+
+    if (attr->type != XML_ATTRIBUTE_NODE || attr->parent)
+        return E_FAIL;
+
+    if ((!attr->ns || !attr->ns->prefix) && xmlStrEqual(attr->name, xmlnsA))
+        return DISP_E_UNKNOWNNAME;
+
+    /* a namespace declaration is no attribute of the tree */
+    if (attr->ns && xmlStrEqual(attr->ns->prefix, xmlnsA))
+    {
+        xmlChar *href = xmlNodeGetContent((xmlNodePtr)attr);
+        HRESULT hr = S_OK;
+
+        for (ns = element->nsDef; ns && !xmlStrEqual(ns->prefix, attr->name); ns = ns->next) ;
+        if (ns)
+            hr = xmlStrEqual(ns->href, href) ? S_OK : E_INVALIDARG;
+        else if (!xmlNewNs(element, href, attr->name))
+            hr = E_OUTOFMEMORY;
+        xmlFree(href);
+        return hr;
+    }
+
+    if (attr->ns && attr->ns->prefix && !xmlStrEqual(attr->ns->prefix, BAD_CAST "xml"))
+    {
+        for (ns = element->nsDef; ns && !xmlStrEqual(ns->prefix, attr->ns->prefix); ns = ns->next) ;
+        if (ns && !xmlStrEqual(ns->href, attr->ns->href))
+            return E_INVALIDARG;
+        if (!ns)
+            ns = xmlSearchNs(element->doc, element, attr->ns->prefix);
+        if (!ns || !xmlStrEqual(ns->href, attr->ns->href))
+            ns = xmlNewNs(element, attr->ns->href, attr->ns->prefix);
+        if (ns)
+            attr->ns = ns;
+    }
+
+    if ((old = xmlHasNsProp(element, attr->name, attr->ns ? attr->ns->href : NULL)) && old->type == XML_ATTRIBUTE_NODE)
+    {
+        xmlUnlinkNode((xmlNodePtr)old);
+        xmldoc_add_orphan(old->doc, (xmlNodePtr)old);
+        *replaced = (xmlNodePtr)old;
+    }
+
+    xmldoc_remove_orphan(old_doc, (xmlNodePtr)attr);
+    if (old_doc != element->doc)
+    {
+        refcount = xmlnode_get_inst_cnt(attr_node);
+        xmldoc_add_refs(element->doc, refcount);
+        xmlSetTreeDoc((xmlNodePtr)attr, element->doc);
+        xmldoc_release_refs(old_doc, refcount);
+    }
+
+    attr->parent = element;
+    attr->next = NULL;
+    for (last = element->properties; last && last->next; last = last->next) ;
+    attr->prev = last;
+    if (last) last->next = attr;
+    else element->properties = attr;
+    return S_OK;
+}
+
 static HRESULT WINAPI domelem_setAttributeNode(
     IXMLDOMElement *iface,
     IXMLDOMAttribute* attribute,
     IXMLDOMAttribute** old)
 {
     domelem *This = impl_from_IXMLDOMElement( iface );
-    xmlChar *name, *value;
-    BSTR nameW, prefix;
+    xmlNodePtr replaced;
     xmlnode *attr_node;
-    xmlAttrPtr attr;
-    VARIANT valueW;
     HRESULT hr;
 
-    FIXME("(%p)->(%p %p): semi-stub\n", This, attribute, old);
+    TRACE("(%p)->(%p %p)\n", This, attribute, old);
 
     if (!attribute) return E_INVALIDARG;
 
     attr_node = get_node_obj((IXMLDOMNode*)attribute);
     if (!attr_node) return E_FAIL;
 
-    if (attr_node->parent)
+    if (attr_node->node->parent)
     {
         WARN("attempt to add already used attribute\n");
         return E_FAIL;
     }
 
-    hr = IXMLDOMAttribute_get_nodeName(attribute, &nameW);
-    if (hr != S_OK) return hr;
-
-    /* adding xmlns attribute doesn't change a tree or existing namespace definition */
-    if (!wcscmp(nameW, L"xmlns"))
-    {
-        SysFreeString(nameW);
-        return DISP_E_UNKNOWNNAME;
-    }
-
-    hr = IXMLDOMAttribute_get_nodeValue(attribute, &valueW);
-    if (hr != S_OK)
-    {
-        SysFreeString(nameW);
-        return hr;
-    }
-
     if (old) *old = NULL;
 
-    TRACE("attribute: %s=%s\n", debugstr_w(nameW), debugstr_w(V_BSTR(&valueW)));
+    hr = domelem_link_attribute(get_element(This), attr_node, &replaced);
+    if (hr == S_OK && replaced && old)
+        *old = (IXMLDOMAttribute *)create_node(replaced);
 
-    hr = IXMLDOMAttribute_get_prefix(attribute, &prefix);
-    if (hr == S_OK)
-    {
-        FIXME("namespaces not supported: %s\n", debugstr_w(prefix));
-        SysFreeString(prefix);
-    }
-
-    name = xmlchar_from_wchar(nameW);
-    value = xmlchar_from_wchar(V_BSTR(&valueW));
-
-    if (!name || !value)
-    {
-        SysFreeString(nameW);
-        VariantClear(&valueW);
-        free(name);
-        free(value);
-        return E_OUTOFMEMORY;
-    }
-
-    attr = xmlSetNsProp(get_element(This), NULL, name, value);
-    if (attr)
-        attr_node->parent = (IXMLDOMNode*)iface;
-
-    SysFreeString(nameW);
-    VariantClear(&valueW);
-    free(name);
-    free(value);
-
-    return attr ? S_OK : E_FAIL;
+    return hr;
 }
 
 static HRESULT WINAPI domelem_removeAttributeNode(
@@ -1498,20 +1522,14 @@ static HRESULT WINAPI domelem_removeAttributeNode(
     if (!domAttribute)
         return E_INVALIDARG;
     attr_node = get_node_obj((IXMLDOMNode*)domAttribute);
-    if (This->node.node != attr_node->node->parent)
+    if (!attr_node || This->node.node != attr_node->node->parent)
         return E_INVALIDARG;
 
+    /* the program still holds it */
+    xmlUnlinkNode(attr_node->node );
+    xmldoc_add_orphan(attr_node->node->doc, attr_node->node);
     if (attributeNode)
-    {
-        xmlUnlinkNode(attr_node->node );
-        xmldoc_add_orphan(attr_node->node->doc, attr_node->node);
         *attributeNode = (IXMLDOMAttribute*)create_node(attr_node->node);
-    }
-    else
-    {
-        if (xmlRemoveProp((xmlAttrPtr)attr_node->node) == -1)
-            return E_INVALIDARG;
-    }
     return S_OK;
 }
 
@@ -1530,8 +1548,8 @@ static HRESULT WINAPI domelem_getElementsByTagName(
 
     XPath = is_xpathmode(get_element(This)->doc);
     set_xpathmode(get_element(This)->doc, TRUE);
-    query = tagName_to_XPath(tagName);
-    hr = create_selection(get_element(This), query, resultList);
+    query = tagName_to_XPath(xmldoc_version(get_element(This)->doc), tagName);
+    hr = query ? create_selection(get_element(This), query, resultList) : E_FAIL;
     xmlFree(query);
     set_xpathmode(get_element(This)->doc, XPath);
 
@@ -1688,8 +1706,9 @@ static HRESULT domelem_get_named_item(const xmlNodePtr node, BSTR name, IXMLDOMN
 
 static HRESULT domelem_set_named_item(xmlNodePtr node, IXMLDOMNode *newItem, IXMLDOMNode **namedItem)
 {
-    xmlNodePtr nodeNew;
+    xmlNodePtr replaced;
     xmlnode *ThisNew;
+    HRESULT hr;
 
     TRACE("(%p)->(%p %p)\n", node, newItem, namedItem );
 
@@ -1705,15 +1724,11 @@ static HRESULT domelem_set_named_item(xmlNodePtr node, IXMLDOMNode *newItem, IXM
     if(ThisNew->node->type != XML_ATTRIBUTE_NODE)
         return E_FAIL;
 
-    if(!ThisNew->node->parent)
-        if(xmldoc_remove_orphan(ThisNew->node->doc, ThisNew->node) != S_OK)
-            WARN("%p is not an orphan of %p\n", ThisNew->node, ThisNew->node->doc);
+    hr = domelem_link_attribute(node, ThisNew, &replaced);
 
-    nodeNew = xmlAddChild(node, ThisNew->node);
-
-    if(namedItem)
-        *namedItem = create_node( nodeNew );
-    return S_OK;
+    if(hr == S_OK && namedItem)
+        *namedItem = create_node( ThisNew->node );
+    return hr;
 }
 
 static HRESULT domelem_remove_qualified_item(xmlNodePtr node, BSTR name, BSTR uri, IXMLDOMNode **item)
@@ -1751,17 +1766,11 @@ static HRESULT domelem_remove_qualified_item(xmlNodePtr node, BSTR name, BSTR ur
         return S_FALSE;
     }
 
+    /* there may be objects of it: the document frees it in the end */
+    xmlUnlinkNode( (xmlNodePtr) attr );
+    xmldoc_add_orphan( attr->doc, (xmlNodePtr) attr );
     if (item)
-    {
-        xmlUnlinkNode( (xmlNodePtr) attr );
-        xmldoc_add_orphan( attr->doc, (xmlNodePtr) attr );
         *item = create_node( (xmlNodePtr) attr );
-    }
-    else
-    {
-        if (xmlRemoveProp(attr) == -1)
-            ERR("xmlRemoveProp failed\n");
-    }
 
     return S_OK;
 }
@@ -1867,7 +1876,8 @@ static HRESULT domelem_get_item(const xmlNodePtr node, LONG index, IXMLDOMNode *
         xmlFreeNs(xmlns);
         return E_OUTOFMEMORY;
     }
-    curr->doc = node->doc;
+    /* its text belongs to the document, too: the program asks for it as the attribute's child */
+    xmlSetTreeDoc((xmlNodePtr)curr, node->doc);
 
     unk = create_attribute((xmlNodePtr)curr, TRUE);
     if (!unk) {
@@ -1912,28 +1922,15 @@ static HRESULT domelem_get_length(const xmlNodePtr node, LONG *length)
 
 static HRESULT domelem_next_node(const xmlNodePtr node, LONG *iter, IXMLDOMNode **nextNode)
 {
-    xmlAttrPtr curr;
-    LONG i;
+    HRESULT hr;
 
     TRACE("%p, %ld, %p.\n", node, *iter, nextNode);
 
-    *nextNode = NULL;
+    /* the namespace declarations come after the attributes, as in domelem_get_item() and domelem_get_length() */
+    if ((hr = domelem_get_item(node, *iter, nextNode)) == S_OK)
+        (*iter)++;
 
-    curr = node->properties;
-    if (curr == NULL)
-        return S_FALSE;
-
-    for (i = 0; i < *iter; i++) {
-        if (curr->next == NULL)
-            return S_FALSE;
-        else
-            curr = curr->next;
-    }
-
-    (*iter)++;
-    *nextNode = create_node((xmlNodePtr)curr);
-
-    return S_OK;
+    return hr;
 }
 
 static const struct nodemap_funcs domelem_attr_map = {

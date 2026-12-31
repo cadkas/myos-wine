@@ -24,6 +24,7 @@
 #include <stdarg.h>
 #include <assert.h>
 #include <libxml/parser.h>
+#include <libxml/tree.h>
 #include <libxml/xmlerror.h>
 #include <libxml/xpathInternals.h>
 # include <libxml/xmlsave.h>
@@ -63,6 +64,9 @@ typedef struct {
     xmlChar const* selectNsStr;
     LONG selectNsStr_len;
     BOOL XPath;
+    BOOL prohibit_dtd;
+    BOOL normalize_values;
+    LONG max_depth;
     IUri *uri;
 } domdoc_properties;
 
@@ -107,6 +111,14 @@ struct domdoc
     VARIANT_BOOL resolving;
     domdoc_properties* properties;
     HRESULT error;
+
+    /* MyOS: what is wrong with a text that is no document, and where */
+    struct
+    {
+        HRESULT code;
+        LONG line, linepos, filepos;
+        BSTR reason, text;
+    } problem;
 
     /* IObjectWithSite */
     IUnknown *site;
@@ -276,6 +288,9 @@ static domdoc_properties *create_properties(MSXML_VERSION version)
     /* properties that are dependent on object versions */
     properties->version = version;
     properties->XPath = (version == MSXML4 || version == MSXML6);
+    properties->prohibit_dtd = version == MSXML6;
+    properties->normalize_values = FALSE;
+    properties->max_depth = version == MSXML6 ? 256 : 5000;
 
     /* document uri */
     properties->uri = NULL;
@@ -301,6 +316,9 @@ static domdoc_properties* copy_properties(domdoc_properties const* properties)
         if (pcopy->schemaCache)
             IXMLDOMSchemaCollection2_AddRef(pcopy->schemaCache);
         pcopy->XPath = properties->XPath;
+        pcopy->prohibit_dtd = properties->prohibit_dtd;
+        pcopy->normalize_values = properties->normalize_values;
+        pcopy->max_depth = properties->max_depth;
         pcopy->selectNsStr_len = properties->selectNsStr_len;
         list_init( &pcopy->selectNsList );
         pcopy->selectNsStr = malloc(len);
@@ -468,29 +486,32 @@ static void sax_characters(void *ctx, const xmlChar *ch, int len)
 static void LIBXML2_LOG_CALLBACK sax_error(void* ctx, char const* msg, ...)
 {
     va_list ap;
+    /* MyOS: the prefix of an attribute that nobody declared is no reason for libxml2 to refuse the text, see parse_document */
+    if (ctx && ((xmlParserCtxtPtr)ctx)->errNo == XML_NS_ERR_UNDEFINED_NAMESPACE)
+        ((xmlParserCtxtPtr)ctx)->nsWellFormed = 0;
     va_start(ap, msg);
-    LIBXML2_CALLBACK_ERR(doparse, msg, ap);
+    LIBXML2_CALLBACK_ERR(parse_document, msg, ap);
     va_end(ap);
 }
 
 static void LIBXML2_LOG_CALLBACK sax_warning(void* ctx, char const* msg, ...)
 {
     va_list ap;
-    /* MyOS: see doparse - the SAX2 layer raises an undeclared prefix as a warning, with the
+    /* MyOS: see parse_document - the SAX2 layer raises an undeclared prefix as a warning, with the
      * code in errNo, and leaves nsWellFormed alone */
     if (ctx && ((xmlParserCtxtPtr)ctx)->errNo == XML_NS_ERR_UNDEFINED_NAMESPACE)
         ((xmlParserCtxtPtr)ctx)->nsWellFormed = 0;
     va_start(ap, msg);
-    LIBXML2_CALLBACK_WARN(doparse, msg, ap);
+    LIBXML2_CALLBACK_WARN(parse_document, msg, ap);
     va_end(ap);
 }
 
 static void sax_serror(void* ctx, const xmlError* err)
 {
-    LIBXML2_CALLBACK_SERROR(doparse, err);
+    LIBXML2_CALLBACK_SERROR(parse_document, err);
 }
 
-static xmlDocPtr doparse(domdoc* This, char const* ptr, int len, xmlCharEncoding encoding)
+static xmlDocPtr parse_document(domdoc* This, char const* ptr, int len, xmlCharEncoding encoding)
 {
     char *ctx_encoding;
     xmlDocPtr doc = NULL;
@@ -601,6 +622,329 @@ static xmlDocPtr doparse(domdoc* This, char const* ptr, int len, xmlCharEncoding
 
     xmlFree( ctx_encoding );
     return doc;
+}
+
+extern HRESULT msxml_get_declared_codepage(const char *text, int len, UINT *codepage); /* saxreader.c */
+
+static void domdoc_clear_problem(domdoc *This)
+{
+    SysFreeString(This->problem.reason);
+    SysFreeString(This->problem.text);
+    memset(&This->problem, 0, sizeof(This->problem));
+}
+
+static BOOL text_is_utf16(const char *ptr, int len, xmlCharEncoding encoding)
+{
+    if (encoding == XML_CHAR_ENCODING_UTF16LE) return TRUE;
+    return len >= 4 && ((ptr[0] == '\xff' && ptr[1] == '\xfe' && (ptr[2] || ptr[3])) || (ptr[0] && !ptr[1] && ptr[2] && !ptr[3]));
+}
+
+/* libxml2 refuses a text without saying what MSXML would have said.  The SAX reader knows. */
+struct problem_finder
+{
+    ISAXErrorHandler ISAXErrorHandler_iface;
+    domdoc *doc;
+};
+
+static HRESULT WINAPI problem_finder_QueryInterface(ISAXErrorHandler *iface, REFIID riid, void **obj)
+{
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_ISAXErrorHandler))
+    {
+        *obj = iface;
+        return S_OK;
+    }
+    *obj = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI problem_finder_AddRef(ISAXErrorHandler *iface) { return 2; }
+static ULONG WINAPI problem_finder_Release(ISAXErrorHandler *iface) { return 1; }
+static HRESULT WINAPI problem_finder_error(ISAXErrorHandler *iface, ISAXLocator *locator, const WCHAR *message, HRESULT code) { return S_OK; }
+
+static HRESULT WINAPI problem_finder_fatalError(ISAXErrorHandler *iface, ISAXLocator *locator, const WCHAR *message, HRESULT code)
+{
+    domdoc *doc = CONTAINING_RECORD(iface, struct problem_finder, ISAXErrorHandler_iface)->doc;
+    int line = 0, column = 0;
+
+    ISAXLocator_getLineNumber(locator, &line);
+    ISAXLocator_getColumnNumber(locator, &column);
+    doc->problem.code = code;
+    doc->problem.line = line;
+    doc->problem.linepos = column;
+    return S_OK;
+}
+
+static const ISAXErrorHandlerVtbl problem_finder_vtbl =
+{
+    problem_finder_QueryInterface,
+    problem_finder_AddRef,
+    problem_finder_Release,
+    problem_finder_error,
+    problem_finder_fatalError,
+    problem_finder_error,
+};
+
+static void domdoc_find_problem(domdoc *This, const char *ptr, int len, xmlCharEncoding encoding)
+{
+    struct problem_finder finder = { { &problem_finder_vtbl }, This };
+    const BOOL utf16 = text_is_utf16(ptr, len, encoding);
+    ISAXXMLReader *reader;
+    IUnknown *unk;
+    WCHAR *text = NULL, reason[1024];
+    int count = 0, i, start, line;
+    VARIANT source;
+    HRESULT hr;
+
+    domdoc_clear_problem(This);
+    VariantInit(&source);
+
+    if (FAILED(SAXXMLReader_create(MSXML3, (void **)&unk)))
+        return;
+    hr = IUnknown_QueryInterface(unk, &IID_ISAXXMLReader, (void **)&reader);
+    IUnknown_Release(unk);
+    if (FAILED(hr))
+        return;
+
+    if (encoding == XML_CHAR_ENCODING_UTF16LE)
+    {
+        V_VT(&source) = VT_BSTR;
+        V_BSTR(&source) = SysAllocStringLen((const WCHAR *)ptr, len / sizeof(WCHAR));
+    }
+    else if ((V_ARRAY(&source) = SafeArrayCreateVector(VT_UI1, 0, len)))
+    {
+        void *data;
+
+        V_VT(&source) = VT_ARRAY | VT_UI1;
+        if (SUCCEEDED(SafeArrayAccessData(V_ARRAY(&source), &data)))
+        {
+            memcpy(data, ptr, len);
+            SafeArrayUnaccessData(V_ARRAY(&source));
+        }
+    }
+
+    ISAXXMLReader_putErrorHandler(reader, &finder.ISAXErrorHandler_iface);
+    ISAXXMLReader_putFeature(reader, L"prohibit-dtd", This->properties->prohibit_dtd ? VARIANT_TRUE : VARIANT_FALSE);
+    hr = ISAXXMLReader_parse(reader, source);
+    if (FAILED(hr) && !This->problem.code)
+        This->problem.code = hr;
+    ISAXXMLReader_putErrorHandler(reader, NULL);
+    ISAXXMLReader_Release(reader);
+    VariantClear(&source);
+
+    /* MSXML's documents have words of their own for some of it */
+    switch ((DWORD)This->problem.code)
+    {
+        case 0:
+            return;
+        case 0xc00ce558: /* no element at all */
+        case 0xc00ce553: /* an element without its end */
+            This->problem.line = This->problem.linepos = 0;
+            break;
+    }
+
+    if (FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS, MSXML_hInstance, This->problem.code, 0,
+            reason, ARRAY_SIZE(reason), NULL))
+        This->problem.reason = SysAllocString(reason);
+
+    /* the line, and the place counted from the beginning */
+    if (!This->problem.line)
+        return;
+
+    if (utf16)
+    {
+        text = (WCHAR *)ptr;
+        count = len / sizeof(WCHAR);
+    }
+    else if ((count = MultiByteToWideChar(CP_UTF8, 0, ptr, len, NULL, 0)) && (text = malloc(count * sizeof(WCHAR))))
+        MultiByteToWideChar(CP_UTF8, 0, ptr, len, text, count);
+
+    if (!text)
+        return;
+
+    for (i = start = 0, line = 1; i < count && line < This->problem.line; ++i)
+    {
+        if (text[i] == '\r' && i + 1 < count && text[i + 1] == '\n') ++i;
+        if (text[i] == '\r' || text[i] == '\n')
+        {
+            start = i + 1;
+            ++line;
+        }
+    }
+
+    for (i = start; i < count && text[i] != '\r' && text[i] != '\n' && (utf16 || text[i] != 0xfffd); ++i) ;
+    This->problem.filepos = start + max(This->problem.linepos, 1) - 1;
+    /* where a letter is none the line ends */
+    if (This->problem.code == 0xc00ce508 && This->problem.filepos <= i)
+    {
+        const int at = This->problem.filepos;
+
+        if (!utf16 || (at < i && (IS_LOW_SURROGATE(text[at]) || text[at] == 0xffff)) || (at > start && IS_HIGH_SURROGATE(text[at - 1]))) i = at;
+    }
+    This->problem.text = SysAllocStringLen(text + start, i - start);
+    if (!utf16) free(text);
+}
+
+/* MSXML keeps the tabs and line breaks in the values of attributes; libxml2 makes spaces of them, as the standard says.
+ * It gets them as character references.  With out == NULL only the size is worked out; the result is 0 for a text without. */
+static int references_for_breaks(const char *ptr, int len, BOOL utf16, char *out)
+{
+#define CH(i) (utf16 ? ((const WCHAR *)ptr)[i] : (WCHAR)(BYTE)ptr[i])
+#define PUT(c) do { if (out) { if (utf16) ((WCHAR *)out)[size] = (c); else out[size] = (char)(c); } ++size; } while (0)
+    enum { TEXT_, TAG, VALUE, DOCTYPE, UNTIL } state = TEXT_;
+    const int count = utf16 ? len / sizeof(WCHAR) : len;
+    const char *until = NULL, *s;
+    int size = 0, found = 0, depth = 0, i, k;
+    WCHAR quote = 0;
+
+    for (i = 0; i < count; ++i)
+    {
+        const WCHAR c = CH(i);
+
+        if (state == VALUE && (c == '\t' || c == '\n' || c == '\r'))
+        {
+            for (s = c == '\t' ? "&#9;" : "&#10;"; *s; ++s) PUT(*s);
+            if (c == '\r' && i + 1 < count && CH(i + 1) == '\n') ++i;
+            found = 1;
+            continue;
+        }
+
+        PUT(c);
+
+        switch (state)
+        {
+            case TEXT_:
+                if (c != '<') break;
+                state = TAG;
+                if (i + 1 < count && CH(i + 1) == '?') { state = UNTIL; until = "?>"; }
+                else if (i + 3 < count && CH(i + 1) == '!' && CH(i + 2) == '-') { state = UNTIL; until = "-->"; }
+                else if (i + 3 < count && CH(i + 1) == '!' && CH(i + 2) == '[') { state = UNTIL; until = "]]>"; }
+                else if (i + 1 < count && CH(i + 1) == '!') { state = DOCTYPE; depth = 0; quote = 0; }
+                break;
+            case TAG:
+                if (c == '>') state = TEXT_;
+                else if (c == '"' || c == '\'') { state = VALUE; quote = c; }
+                break;
+            case VALUE:
+                if (c == quote) state = TAG;
+                else if (c == '<') return 0; /* no document */
+                break;
+            case DOCTYPE:
+                if (quote) { if (c == quote) quote = 0; }
+                else if (c == '"' || c == '\'') quote = c;
+                else if (c == '[') ++depth;
+                else if (c == ']') --depth;
+                else if (c == '>' && depth <= 0) { state = TEXT_; quote = 0; }
+                break;
+            case UNTIL:
+                if (c != '>') break;
+                for (k = strlen(until); k && i - ((int)strlen(until) - k) >= 0 && CH(i - ((int)strlen(until) - k)) == (WCHAR)(BYTE)until[k - 1]; --k) ;
+                if (!k) state = TEXT_;
+                break;
+        }
+    }
+    return found ? size * (utf16 ? sizeof(WCHAR) : 1) : 0;
+#undef CH
+#undef PUT
+}
+
+static BOOL text_has_doctype(const char *ptr, int len, BOOL utf16)
+{
+    static const char word[] = "<!DOCTYPE";
+    const int step = utf16 ? 2 : 1;
+    int i, k;
+
+    for (i = 0; i + (int)(sizeof(word) - 1) * step <= len; i += step)
+    {
+        for (k = 0; word[k] && ptr[i + k * step] == word[k] && (!utf16 || !ptr[i + k * step + 1]); ++k) ;
+        if (!word[k]) return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL node_is_deeper(const xmlNode *node, LONG left)
+{
+    for (node = node->children; node; node = node->next)
+        if (node->type == XML_ELEMENT_NODE && (left <= 0 || node_is_deeper(node, left - 1))) return TRUE;
+    return FALSE;
+}
+
+static xmlDocPtr parse_text(domdoc *This, const char *ptr, int len, xmlCharEncoding encoding)
+{
+    const BOOL utf16 = text_is_utf16(ptr, len, encoding);
+    xmlDocPtr doc = NULL;
+    char *text = NULL;
+    int size;
+
+    domdoc_clear_problem(This);
+
+    if (This->properties->prohibit_dtd && text_has_doctype(ptr, len, utf16))
+    {
+        domdoc_find_problem(This, ptr, len, encoding);
+        if (This->properties->version == MSXML6 && This->problem.code == (HRESULT)0xc00ce556)
+        {
+            WCHAR reason[1024];
+
+            This->problem.code = 0xc00ce584;
+            SysFreeString(This->problem.reason);
+            This->problem.reason = SysAllocString(FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS, MSXML_hInstance,
+                    This->problem.code, 0, reason, ARRAY_SIZE(reason), NULL) ? reason : L"Document type definitions are not allowed\r\n");
+        }
+        if (This->problem.code) return NULL;
+    }
+
+    if (!This->properties->normalize_values && (size = references_for_breaks(ptr, len, utf16, NULL)) && (text = malloc(size)))
+        references_for_breaks(ptr, len, utf16, text);
+
+    doc = text ? parse_document(This, text, size, encoding) : parse_document(This, ptr, len, encoding);
+    free(text);
+
+    if (!doc)
+    {
+        domdoc_find_problem(This, ptr, len, encoding);
+        return NULL;
+    }
+
+    if (This->properties->max_depth && node_is_deeper((xmlNode *)doc, This->properties->max_depth))
+    {
+        xmlFreeDoc(doc);
+        doc = NULL;
+        This->problem.code = This->properties->version == MSXML6 ? 0xc00ce586 : E_ABORT;
+    }
+    return doc;
+}
+
+static xmlDocPtr doparse(domdoc *This, const char *ptr, int len, xmlCharEncoding encoding)
+{
+    xmlDocPtr doc;
+    WCHAR *text;
+    UINT codepage;
+    int count;
+
+    /* two bytes for each letter only with the sign in front that says so */
+    if (encoding == XML_CHAR_ENCODING_NONE && len >= 2 && (!ptr[0] || !ptr[1]))
+    {
+        domdoc_find_problem(This, ptr, len, encoding);
+        if (This->problem.code) return NULL;
+    }
+
+    /* bytes say in which code page they are; libxml2 knows only a few */
+    if (encoding == XML_CHAR_ENCODING_NONE && len >= 2 && ptr[0] && ptr[1] && ptr[0] != '\xff' && ptr[0] != '\xfe')
+    {
+        if (FAILED(msxml_get_declared_codepage(ptr, len, &codepage)))
+        {
+            domdoc_find_problem(This, ptr, len, encoding);
+            if (This->problem.code) return NULL;
+        }
+        else if (codepage != CP_UTF8 && (count = MultiByteToWideChar(codepage, 0, ptr, len, NULL, 0)) && (text = malloc(count * sizeof(WCHAR))))
+        {
+            MultiByteToWideChar(codepage, 0, ptr, len, text, count);
+            doc = parse_text(This, (const char *)text, count * sizeof(WCHAR), XML_CHAR_ENCODING_UTF16LE);
+            free(text);
+            return doc;
+        }
+    }
+
+    return parse_text(This, ptr, len, encoding);
 }
 
 void xmldoc_init(xmlDocPtr doc, MSXML_VERSION version)
@@ -1418,6 +1762,17 @@ static long save_doc(domdoc *This, xmlSaveCtxtPtr ctxt)
     return ret;
 }
 
+/* the declaration of a text in memory names no encoding, only UTF-16 */
+static void domdoc_forget_encoding(BSTR text)
+{
+    WCHAR *end, *from, *to;
+
+    if (wcsncmp(text, L"<?xml ", 6) || !(end = wcsstr(text, L"?>")) || !(from = wcsstr(text, L" encoding=\"")) || from > end) return;
+    if (!wcsnicmp(from + 11, L"utf-16", 6) || !(to = wcschr(from + 11, '"')) || to > end) return;
+    memmove(from, to + 1, (SysStringLen(text) - (to + 1 - text) + 1) * sizeof(WCHAR));
+    ((DWORD *)text)[-1] -= (to + 1 - from) * sizeof(WCHAR);
+}
+
 static HRESULT WINAPI domdoc_get_xml(
     IXMLDOMDocument3 *iface,
     BSTR* p)
@@ -1462,6 +1817,7 @@ static HRESULT WINAPI domdoc_get_xml(
 
         content = bstr_from_xmlChar(xmlBufferContent(buf));
         content = EnsureCorrectEOL(content);
+        if (content) domdoc_forget_encoding(content);
 
         *p = content;
     }
@@ -1959,11 +2315,12 @@ static HRESULT WINAPI domdoc_createEntityReference(
     return hr;
 }
 
-xmlChar* tagName_to_XPath(const BSTR tagName)
+/* the names are those of the text, with their prefix; version 6 finds nothing in a default namespace that way */
+xmlChar* tagName_to_XPath(MSXML_VERSION version, const BSTR tagName)
 {
     xmlChar *query, *tmp;
     static const xmlChar everything[] = "/descendant::node()";
-    static const xmlChar mod_pre[] = "*[local-name()='";
+    static const xmlChar mod_pre[] = "*[name()='";
     static const xmlChar mod_post[] = "']";
     static const xmlChar prefix[] = "descendant::";
     const WCHAR *tokBegin, *tokEnd;
@@ -1971,6 +2328,8 @@ xmlChar* tagName_to_XPath(const BSTR tagName)
 
     /* Special case - empty tagname - means select all nodes,
        except document itself. */
+    if (version >= MSXML6 && (!*tagName || wcschr(tagName, '/') || (wcschr(tagName, '*') && tagName[1])))
+        return NULL;
     if (!*tagName)
         return xmlStrdup(everything);
 
@@ -2001,6 +2360,8 @@ xmlChar* tagName_to_XPath(const BSTR tagName)
             xmlFree(tmp);
             tokBegin = tokEnd;
             query = xmlStrcat(query, mod_post);
+            if (version >= MSXML6 && !wcschr(tagName, ':'))
+                query = xmlStrcat(query, BAD_CAST "[namespace-uri()='']");
         }
     }
 
@@ -2023,8 +2384,8 @@ static HRESULT WINAPI domdoc_getElementsByTagName(
 
     XPath = This->properties->XPath;
     This->properties->XPath = TRUE;
-    query = tagName_to_XPath(tagName);
-    hr = create_selection((xmlNodePtr)get_doc(This), query, resultList);
+    query = tagName_to_XPath(This->properties->version, tagName);
+    hr = query ? create_selection((xmlNodePtr)get_doc(This), query, resultList) : E_FAIL;
     xmlFree(query);
     This->properties->XPath = XPath;
 
@@ -2109,6 +2470,12 @@ static HRESULT WINAPI domdoc_createNode(
     }
 
     xml_name = xmlchar_from_wchar(name);
+    if ((node_type == NODE_ELEMENT || node_type == NODE_ATTRIBUTE || node_type == NODE_ENTITY_REFERENCE || node_type == NODE_PROCESSING_INSTRUCTION)
+            && xmlValidateName(xml_name, 0))
+    {
+        free(xml_name);
+        return E_FAIL;
+    }
     /* prevent empty href from being allocated */
     href = namespaceURI ? xmlchar_from_wchar(namespaceURI) : NULL;
 
@@ -2277,8 +2644,7 @@ static HRESULT WINAPI domdoc_load(
                 hr = This->error = E_INVALIDARG;
                 break;
             case 1:
-                /* Only takes UTF-8 strings.
-                 * NOT NULL-terminated. */
+                /* NOT NULL-terminated, in the encoding the text says */
                 hr = SafeArrayAccessData(psa, (void**)&str);
                 if (FAILED(hr))
                 {
@@ -2288,7 +2654,7 @@ static HRESULT WINAPI domdoc_load(
                 }
                 SafeArrayGetUBound(psa, 1, &len);
 
-                if ((xmldoc = doparse(This, str, ++len, XML_CHAR_ENCODING_UTF8)))
+                if ((xmldoc = doparse(This, str, ++len, XML_CHAR_ENCODING_NONE)))
                 {
                     hr = This->error = S_OK;
                     *isSuccessful = VARIANT_TRUE;
@@ -2413,7 +2779,8 @@ static HRESULT WINAPI domdoc_get_readyState(
     LONG *value )
 {
     domdoc *This = impl_from_IXMLDOMDocument3(iface);
-    FIXME("stub! (%p)->(%p)\n", This, value);
+    /* everything is read at once here */
+    TRACE("(%p)->(%p)\n", This, value);
 
     if (!value)
         return E_INVALIDARG;
@@ -2430,12 +2797,19 @@ static HRESULT WINAPI domdoc_get_parseError(
     domdoc *This = impl_from_IXMLDOMDocument3( iface );
     BSTR error_string = NULL;
 
-    FIXME("(%p)->(%p): creating a dummy parseError\n", iface, errorObj);
+    TRACE("(%p)->(%p)\n", iface, errorObj);
 
-    if(This->error)
-        error_string = SysAllocString(L"error");
+    if (This->error && This->problem.code)
+        *errorObj = create_parseError(This->problem.code, NULL, SysAllocString(This->problem.reason ? This->problem.reason : L"error"),
+                This->problem.text ? SysAllocStringLen(This->problem.text, SysStringLen(This->problem.text)) : NULL,
+                This->problem.line, This->problem.linepos, This->problem.filepos);
+    else
+    {
+        if (This->error)
+            error_string = SysAllocString(L"error");
 
-    *errorObj = create_parseError(This->error, NULL, error_string, NULL, 0, 0, 0);
+        *errorObj = create_parseError(This->error, NULL, error_string, NULL, 0, 0, 0);
+    }
     if(!*errorObj) return E_OUTOFMEMORY;
     return S_OK;
 }
@@ -3255,13 +3629,24 @@ static HRESULT WINAPI domdoc_setProperty(
             return S_OK;
         }
     }
-    else if (wcsicmp(p, L"ProhibitDTD") == 0 ||
-             wcsicmp(p, L"NewParser") == 0 ||
+    else if (wcsicmp(p, L"ProhibitDTD") == 0 || wcsicmp(p, L"NormalizeAttributeValues") == 0 || wcsicmp(p, L"MaxElementDepth") == 0)
+    {
+        const BOOL depth = wcsicmp(p, L"MaxElementDepth") == 0;
+        VARIANT v;
+        HRESULT hr;
+
+        VariantInit(&v);
+        if (FAILED(hr = VariantChangeType(&v, &value, 0, depth ? VT_I4 : VT_BOOL)))
+            return hr;
+        if (depth) This->properties->max_depth = V_I4(&v);
+        else if (wcsicmp(p, L"ProhibitDTD") == 0) This->properties->prohibit_dtd = V_BOOL(&v) != VARIANT_FALSE;
+        else This->properties->normalize_values = V_BOOL(&v) != VARIANT_FALSE;
+        return S_OK;
+    }
+    else if (wcsicmp(p, L"NewParser") == 0 ||
              wcsicmp(p, L"ResolveExternals") == 0 ||
              wcsicmp(p, L"AllowXsltScript") == 0 ||
-             wcsicmp(p, L"NormalizeAttributeValues") == 0 ||
              wcsicmp(p, L"AllowDocumentFunction") == 0 ||
-             wcsicmp(p, L"MaxElementDepth") == 0 ||
              wcsicmp(p, L"UseInlineSchema") == 0)
     {
         /* Ignore */
@@ -3338,6 +3723,18 @@ static HRESULT WINAPI domdoc_getProperty(
             V_BOOL(var) = This->properties->validating;
             return S_OK;
         }
+    }
+    else if (wcsicmp(p, L"ProhibitDTD") == 0 || wcsicmp(p, L"NormalizeAttributeValues") == 0)
+    {
+        V_VT(var) = VT_BOOL;
+        V_BOOL(var) = (wcsicmp(p, L"ProhibitDTD") ? This->properties->normalize_values : This->properties->prohibit_dtd) ? VARIANT_TRUE : VARIANT_FALSE;
+        return S_OK;
+    }
+    else if (wcsicmp(p, L"MaxElementDepth") == 0)
+    {
+        V_VT(var) = VT_I4;
+        V_I4(var) = This->properties->max_depth;
+        return S_OK;
     }
 
     FIXME("Unknown property %s\n", debugstr_w(p));
@@ -3824,6 +4221,7 @@ HRESULT get_domdoc_from_xmldoc(xmlDocPtr xmldoc, IXMLDOMDocument3 **document)
     doc->resolving = 0;
     doc->properties = properties_add_ref(properties_from_xmlDocPtr(xmldoc));
     doc->error = S_OK;
+    memset(&doc->problem, 0, sizeof(doc->problem));
     doc->site = NULL;
     doc->base_uri = NULL;
     doc->safeopt = 0;

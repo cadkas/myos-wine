@@ -315,3 +315,108 @@ SymbolicName=E_SAX_INVALID_VERSION
 Language=ENU
 Invalid xml version
 .
+MessageId=0xe508
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_BADCHARDATA
+Language=ENU
+Character that no document may contain
+.
+MessageId=0xe511
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_BADSTARTOFCDATA
+Language=ENU
+'<![' must be followed by 'CDATA['
+.
+MessageId=0xe513
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_EXPECTINGSLASHEND
+Language=ENU
+'/' must be followed by '>' here
+.
+MessageId=0xe553
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_UNCLOSEDELEMENT
+Language=ENU
+Element without an end tag
+.
+MessageId=0xe555
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_MULTIPLEROOTS
+Language=ENU
+More than one element at the top level
+.
+MessageId=0xe55e
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_UNCLOSEDSTARTTAG
+Language=ENU
+Start tag does not end
+.
+MessageId=0xe560
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_UNCLOSEDSTRING
+Language=ENU
+Quoted value does not end
+.
+MessageId=0xe561
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_UNCLOSEDCOMMENT
+Language=ENU
+Comment does not end
+.
+MessageId=0xe562
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_UNCLOSEDDECL
+Language=ENU
+Declaration does not end
+.
+MessageId=0xe565
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_BADDECLNAME
+Language=ENU
+Unknown kind of declaration
+.
+MessageId=0xe56c
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_BADXMLDECLATTR
+Language=ENU
+Unexpected attribute in the XML declaration
+.
+MessageId=0xe56f
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_INVALIDSWITCH
+Language=ENU
+The text is not written in the encoding it says it has
+.
+MessageId=0xe576
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_BADXMLCASE
+Language=ENU
+The name 'xml' of the declaration is written in small letters
+.
+MessageId=0xe584
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_DTDPROHIBITED
+Language=ENU
+Document type definitions are not allowed
+.
+MessageId=0xe586
+Severity=Error
+Facility=XML
+SymbolicName=E_SAX_TOODEEP
+Language=ENU
+Elements are nested too deeply
+.

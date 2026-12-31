@@ -275,7 +275,7 @@ extern void tmp_ws_put( struct tmp_ws *ws, xmlNodePtr node );
 extern void tmp_ws_remove( struct tmp_ws *ws );
 extern void copy_ws_marks( xmlNodePtr from, xmlNodePtr to );
 
-extern xmlChar* tagName_to_XPath(const BSTR tagName);
+extern xmlChar* tagName_to_XPath(MSXML_VERSION version, const BSTR);
 
 extern HRESULT dom_pi_put_xml_decl(IXMLDOMNode *node, BSTR data);
 

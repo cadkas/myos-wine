@@ -532,6 +532,7 @@ static HRESULT WINAPI DispatchEx_InvokeEx(IDispatchEx *iface, DISPID id, LCID lc
 
     if (is_propputref_id(id) && wFlags == DISPATCH_PROPERTYPUT)
         wFlags = DISPATCH_PROPERTYPUTREF;
+    if (pvarRes) memset(pvarRes, 0, sizeof(*pvarRes)); /* Windows clears all of it */
     hres = ITypeInfo_Invoke(ti, unk, id, wFlags, pdp, pvarRes, pei, &argerr);
 
     ITypeInfo_Release(ti);

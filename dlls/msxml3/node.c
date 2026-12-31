@@ -1121,7 +1121,7 @@ HRESULT node_get_xml(xmlnode *This, BOOL ensure_eol, BSTR *ret)
         /* Attribute Nodes return a space in front of their name */
         buf_content = xmlBufferContent(xml_buf);
 
-        content = bstr_from_xmlChar(buf_content + (buf_content[0] == ' ' ? 1 : 0));
+        content = bstr_from_xmlChar(buf_content + (This->node->type == XML_ATTRIBUTE_NODE && buf_content[0] == ' ' ? 1 : 0));
         if(ensure_eol)
             content = EnsureCorrectEOL(content);
 

@@ -174,8 +174,13 @@ static HRESULT WINAPI parseError_get_url(
     BSTR *url )
 {
     parse_error_t *This = impl_from_IXMLDOMParseError2( iface );
-    FIXME("(%p)->(%p)\n", This, url);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%p)\n", This, url);
+
+    if (!url) return E_INVALIDARG;
+
+    *url = This->url ? SysAllocString(This->url) : NULL;
+    return *url ? S_OK : S_FALSE;
 }
 
 static HRESULT WINAPI parseError_get_reason(
@@ -206,7 +211,7 @@ static HRESULT WINAPI parseError_get_srcText(
 
     *srcText = SysAllocString(This->srcText);
 
-    return S_OK;
+    return *srcText ? S_OK : S_FALSE;
 }
 
 static HRESULT WINAPI parseError_get_line(
@@ -242,8 +247,13 @@ static HRESULT WINAPI parseError_get_filepos(
     LONG *filepos )
 {
     parse_error_t *This = impl_from_IXMLDOMParseError2( iface );
-    FIXME("(%p)->(%p)\n", This, filepos);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%p)\n", This, filepos);
+
+    if (!filepos) return E_INVALIDARG;
+
+    *filepos = This->filepos;
+    return S_OK;
 }
 
 static HRESULT WINAPI parseError_get_errorXPath(

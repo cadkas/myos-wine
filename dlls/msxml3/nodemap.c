@@ -383,7 +383,7 @@ static HRESULT xmlnodemap_invoke(IUnknown *iface, DISPID id, LCID lcid, WORD fla
 
     TRACE("%p, %ld, %lx, %x, %p, %p, %p.\n", iface, id, lcid, flags, params, res, ei);
 
-    if (id < DISPID_DOM_COLLECTION_BASE || id > DISPID_DOM_COLLECTION_MAX)
+    if ((id < DISPID_DOM_COLLECTION_BASE || id > DISPID_DOM_COLLECTION_MAX) && id != DISPID_VALUE)
         return DISP_E_UNKNOWNNAME;
 
     if (!res)       /* MyOS: a call whose result nobody wants */
@@ -397,8 +397,26 @@ static HRESULT xmlnodemap_invoke(IUnknown *iface, DISPID id, LCID lcid, WORD fla
         return hr;
     }
 
+    memset( res, 0, sizeof(*res) );
+
+    if (id == DISPID_VALUE)
+    {
+        IXMLDOMNode *item = NULL;
+        VARIANT index;
+        HRESULT hr;
+
+        if (!(flags & (DISPATCH_METHOD | DISPATCH_PROPERTYGET))) return DISP_E_MEMBERNOTFOUND;
+        if (params->cArgs - params->cNamedArgs != 1) return DISP_E_BADPARAMCOUNT;
+
+        VariantInit( &index );
+        if (FAILED(hr = VariantChangeType( &index, params->rgvarg, 0, VT_I4 ))) return hr;
+        IXMLDOMNamedNodeMap_get_item( &This->IXMLDOMNamedNodeMap_iface, V_I4(&index), &item );
+        V_VT(res) = VT_DISPATCH;
+        V_DISPATCH(res) = (IDispatch *)item;
+        return S_OK;
+    }
+
     V_VT(res) = VT_DISPATCH;
-    V_DISPATCH(res) = NULL;
 
     switch(flags)
     {
