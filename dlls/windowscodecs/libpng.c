@@ -651,8 +651,8 @@ static HRESULT CDECL png_encoder_create_frame(struct encoder *encoder, const str
 
     if (encoder_frame->dpix != 0.0 && encoder_frame->dpiy != 0.0)
     {
-        png_set_pHYs(This->png_ptr, This->info_ptr, (encoder_frame->dpix+0.0127) / 0.0254,
-            (encoder_frame->dpiy+0.0127) / 0.0254, PNG_RESOLUTION_METER);
+        png_set_pHYs(This->png_ptr, This->info_ptr, encoder_frame->dpix / 0.0254,      /* MyOS (0291): cut off, as Windows does */
+            encoder_frame->dpiy / 0.0254, PNG_RESOLUTION_METER);
     }
 
     if (This->format->color_type == PNG_COLOR_TYPE_PALETTE && encoder_frame->num_colors)
