@@ -45,6 +45,7 @@ struct d2d_effect_draw
 };
 
 static HRESULT d2d_draw_image(struct d2d_effect_draw *draw, ID2D1Image *image, const RECT *need, struct d2d_picture *out);
+static HRESULT d2d_input_rect(struct d2d_effect_draw *draw, struct d2d_effect *effect, unsigned int index, RECT *r);
 
 static HRESULT d2d_picture_init(struct d2d_picture *p, const RECT *r)
 {
@@ -122,17 +123,153 @@ static void d2d_transform_box(const D2D1_MATRIX_3X2_F *m, const D2D1_RECT_F *r, 
     }
 }
 
+/* one line of a bitmap: red, green, blue, alpha */
+static void d2d_convert_line(const struct d2d_bitmap *bitmap, const BYTE *src, int width, float *dst)
+{
+    const float f = 1.0f / 255.0f;
+    int x, i;
+
+    switch (bitmap->format.format)
+    {
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8X8_UNORM:
+        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+            for (x = 0; x < width; ++x)
+            {
+                dst[x * 4] = src[x * 4 + 2] * f;
+                dst[x * 4 + 1] = src[x * 4 + 1] * f;
+                dst[x * 4 + 2] = src[x * 4] * f;
+                dst[x * 4 + 3] = src[x * 4 + 3] * f;
+            }
+            break;
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+            for (x = 0; x < width * 4; ++x)
+                dst[x] = src[x] * f;
+            break;
+        case DXGI_FORMAT_A8_UNORM:
+            memset(dst, 0, (size_t)width * 4 * sizeof(*dst));
+            for (x = 0; x < width; ++x)
+                dst[x * 4 + 3] = src[x] * f;
+            break;
+        case DXGI_FORMAT_R8_UNORM:
+        case DXGI_FORMAT_R8G8_UNORM:                        /* MyOS (0289) */
+            for (x = 0; x < width; ++x, dst += 4)
+            {
+                BOOL two = bitmap->format.format == DXGI_FORMAT_R8G8_UNORM;
+
+                dst[0] = src[two ? x * 2 : x] * f;
+                dst[1] = two ? src[x * 2 + 1] * f : 0.0f;
+                dst[2] = 0.0f;
+                dst[3] = 1.0f;
+            }
+            return;
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+            for (x = 0; x < width; ++x)
+            {
+                UINT32 u = ((const UINT32 *)src)[x];
+
+                dst[x * 4] = (u & 1023) / 1023.0f;
+                dst[x * 4 + 1] = (u >> 10 & 1023) / 1023.0f;
+                dst[x * 4 + 2] = (u >> 20 & 1023) / 1023.0f;
+                dst[x * 4 + 3] = (u >> 30) / 3.0f;
+            }
+            break;
+        case DXGI_FORMAT_R16G16B16A16_UNORM:
+            for (x = 0; x < width * 4; ++x)
+                dst[x] = ((const UINT16 *)src)[x] / 65535.0f;
+            break;
+        case DXGI_FORMAT_R32G32B32A32_FLOAT:
+            memcpy(dst, src, (size_t)width * 16);
+            break;
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+            for (x = 0; x < width * 4; ++x)
+            {
+                UINT16 h = ((const UINT16 *)src)[x];
+                int e = h >> 10 & 31;
+                float m = h & 1023;
+
+                m = e ? ldexpf(1024.0f + m, e - 25) : ldexpf(m, -24);
+                dst[x] = h & 0x8000 ? -m : m;
+            }
+            break;
+        default:
+            memset(dst, 0, (size_t)width * 4 * sizeof(*dst));
+            break;
+    }
+    if (bitmap->format.alphaMode == D2D1_ALPHA_MODE_IGNORE || bitmap->format.format == DXGI_FORMAT_B8G8R8X8_UNORM
+            || bitmap->format.format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB)
+    {
+        for (x = 0; x < width; ++x)
+            dst[x * 4 + 3] = 1.0f;
+    }
+    else if (bitmap->format.alphaMode == D2D1_ALPHA_MODE_STRAIGHT)
+    {
+        for (x = 0; x < width; ++x)
+            for (i = 0; i < 3; ++i)
+                dst[x * 4 + i] *= dst[x * 4 + 3];
+    }
+}
+
+/* one part of a bitmap where the processor can read it */
+struct d2d_bitmap_view
+{
+    ID3D11DeviceContext *context;
+    ID3D11Texture2D *staging;
+    D3D11_MAPPED_SUBRESOURCE map;
+};
+
+static void d2d_bitmap_view_close(struct d2d_bitmap_view *view)
+{
+    if (view->map.pData)
+        ID3D11DeviceContext_Unmap(view->context, (ID3D11Resource *)view->staging, 0);
+    if (view->context)
+        ID3D11DeviceContext_Release(view->context);
+    if (view->staging)
+        ID3D11Texture2D_Release(view->staging);
+}
+
+static HRESULT d2d_bitmap_view_open(struct d2d_effect_draw *draw, struct d2d_bitmap *bitmap, const RECT *r,
+        struct d2d_bitmap_view *view)
+{
+    ID3D11Device1 *device = draw->context->d3d_device;
+    D3D11_TEXTURE2D_DESC desc;
+    D3D11_BOX box;
+    HRESULT hr;
+
+    memset(view, 0, sizeof(*view));
+    memset(&desc, 0, sizeof(desc));
+    desc.Width = r->right - r->left;
+    desc.Height = r->bottom - r->top;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = bitmap->format.format;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(hr = ID3D11Device1_CreateTexture2D(device, &desc, NULL, &view->staging)))
+        return hr;
+    ID3D11Device1_GetImmediateContext(device, &view->context);
+    box.left = r->left;
+    box.top = r->top;
+    box.right = r->right;
+    box.bottom = r->bottom;
+    box.front = 0;
+    box.back = 1;
+    ID3D11DeviceContext_CopySubresourceRegion(view->context, (ID3D11Resource *)view->staging, 0, 0, 0, 0, bitmap->resource, 0, &box);
+    if (FAILED(hr = ID3D11DeviceContext_Map(view->context, (ID3D11Resource *)view->staging, 0, D3D11_MAP_READ, 0, &view->map)))
+    {
+        view->map.pData = NULL;
+        d2d_bitmap_view_close(view);
+    }
+    return hr;
+}
+
 static HRESULT d2d_draw_bitmap(struct d2d_effect_draw *draw, struct d2d_bitmap *bitmap, const RECT *need,
         struct d2d_picture *out)
 {
-    ID3D11Device1 *device = draw->context->d3d_device;
     RECT r = {0, 0, bitmap->pixel_size.width, bitmap->pixel_size.height};
-    ID3D11DeviceContext *d3d_context;
-    D3D11_MAPPED_SUBRESOURCE map;
-    ID3D11Texture2D *staging;
-    D3D11_TEXTURE2D_DESC desc;
-    int x, y, width, height;
-    D3D11_BOX box;
+    struct d2d_bitmap_view view;
+    int y, width, height;
     HRESULT hr;
 
     IntersectRect(&r, &r, need);
@@ -140,118 +277,13 @@ static HRESULT d2d_draw_bitmap(struct d2d_effect_draw *draw, struct d2d_bitmap *
         return hr;
     if (!(width = out->right - out->left) || !(height = out->bottom - out->top))
         return S_OK;
-
-    memset(&desc, 0, sizeof(desc));
-    desc.Width = width;
-    desc.Height = height;
-    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-    desc.Format = bitmap->format.format;
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(hr = ID3D11Device1_CreateTexture2D(device, &desc, NULL, &staging)))
+    if (FAILED(hr = d2d_bitmap_view_open(draw, bitmap, &r, &view)))
         return hr;
-    ID3D11Device1_GetImmediateContext(device, &d3d_context);
-    box.left = r.left;
-    box.top = r.top;
-    box.right = r.right;
-    box.bottom = r.bottom;
-    box.front = 0;
-    box.back = 1;
-    ID3D11DeviceContext_CopySubresourceRegion(d3d_context, (ID3D11Resource *)staging, 0, 0, 0, 0, bitmap->resource, 0, &box);
-    if (SUCCEEDED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &map)))
-    {
-        for (y = 0; y < height; ++y)
-        {
-            const BYTE *src = (const BYTE *)map.pData + (size_t)y * map.RowPitch;
-            float *dst = out->pixels + (size_t)y * width * 4;
-
-            for (x = 0; x < width; ++x, dst += 4)
-            {
-                switch (desc.Format)
-                {
-                    case DXGI_FORMAT_B8G8R8A8_UNORM:
-                    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-                    case DXGI_FORMAT_B8G8R8X8_UNORM:
-                    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
-                        dst[0] = src[x * 4 + 2] / 255.0f;
-                        dst[1] = src[x * 4 + 1] / 255.0f;
-                        dst[2] = src[x * 4] / 255.0f;
-                        dst[3] = desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB
-                                ? 1.0f : src[x * 4 + 3] / 255.0f;
-                        break;
-                    case DXGI_FORMAT_R8G8B8A8_UNORM:
-                    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-                        dst[0] = src[x * 4] / 255.0f;
-                        dst[1] = src[x * 4 + 1] / 255.0f;
-                        dst[2] = src[x * 4 + 2] / 255.0f;
-                        dst[3] = src[x * 4 + 3] / 255.0f;
-                        break;
-                    case DXGI_FORMAT_A8_UNORM:
-                        dst[3] = src[x] / 255.0f;
-                        break;
-                    case DXGI_FORMAT_R8_UNORM:
-                        dst[0] = src[x] / 255.0f;
-                        dst[3] = 1.0f;
-                        break;
-                    case DXGI_FORMAT_R8G8_UNORM:                        /* MyOS (0289) */
-                        dst[0] = src[x * 2] / 255.0f;
-                        dst[1] = src[x * 2 + 1] / 255.0f;
-                        dst[3] = 1.0f;
-                        break;
-                    case DXGI_FORMAT_R10G10B10A2_UNORM:
-                    {
-                        UINT32 u = ((const UINT32 *)src)[x];
-
-                        dst[0] = (u & 1023) / 1023.0f;
-                        dst[1] = (u >> 10 & 1023) / 1023.0f;
-                        dst[2] = (u >> 20 & 1023) / 1023.0f;
-                        dst[3] = (u >> 30) / 3.0f;
-                        break;
-                    }
-                    case DXGI_FORMAT_R16G16B16A16_UNORM:
-                        dst[0] = ((const UINT16 *)src)[x * 4] / 65535.0f;
-                        dst[1] = ((const UINT16 *)src)[x * 4 + 1] / 65535.0f;
-                        dst[2] = ((const UINT16 *)src)[x * 4 + 2] / 65535.0f;
-                        dst[3] = ((const UINT16 *)src)[x * 4 + 3] / 65535.0f;
-                        break;
-                    case DXGI_FORMAT_R32G32B32A32_FLOAT:
-                        memcpy(dst, &src[x * 16], 16);
-                        break;
-                    case DXGI_FORMAT_R16G16B16A16_FLOAT:
-                    {
-                        unsigned int i;
-
-                        for (i = 0; i < 4; ++i)
-                        {
-                            UINT16 h = ((const UINT16 *)src)[x * 4 + i];
-                            int e = h >> 10 & 31;
-                            float m = h & 1023;
-
-                            m = e ? ldexpf(1024.0f + m, e - 25) : ldexpf(m, -24);
-                            dst[i] = h & 0x8000 ? -m : m;
-                        }
-                        break;
-                    }
-                    default:
-                        if (!x && !y)
-                            FIXME("Bitmaps of format %#x are not read.\n", desc.Format);
-                        break;
-                }
-                if (bitmap->format.alphaMode == D2D1_ALPHA_MODE_IGNORE)
-                    dst[3] = 1.0f;
-                else if (bitmap->format.alphaMode == D2D1_ALPHA_MODE_STRAIGHT)
-                {
-                    dst[0] *= dst[3];
-                    dst[1] *= dst[3];
-                    dst[2] *= dst[3];
-                }
-            }
-        }
-        ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)staging, 0);
-    }
-    ID3D11DeviceContext_Release(d3d_context);
-    ID3D11Texture2D_Release(staging);
-    return hr;
+    for (y = 0; y < height; ++y)
+        d2d_convert_line(bitmap, (const BYTE *)view.map.pData + (size_t)y * view.map.RowPitch, width,
+                out->pixels + (size_t)y * width * 4);
+    d2d_bitmap_view_close(&view);
+    return S_OK;
 }
 
 /* a command list is drawn into a bitmap of its own first */
@@ -611,64 +643,408 @@ static HRESULT d2d_draw_directional_blur(struct d2d_effect_draw *draw, struct d2
     return hr;
 }
 
-/* IN is given back; BACK is the other direction of M */
-static HRESULT d2d_picture_transform(struct d2d_picture *in, const D2D1_MATRIX_3X2_F *m, const D2D1_MATRIX_3X2_F *back,
-        const RECT *need, BOOL nearest, BOOL hard, struct d2d_picture *out)
+/* MyOS (0295): how a picture is made larger or smaller, measured on Windows 11 (build/apptest/apps/d2deff.cpp, "scale ...") */
+struct d2d_way
 {
-    D2D1_RECT_F box, f;
-    HRESULT hr;
-    int x, y;
-    RECT r;
+    unsigned int mode;                  /* D2D1_INTERPOLATION_MODE */
+    BOOL hard;                          /* the border: its last pixel again and again, but nothing outside; else it fades out */
+    float a;                            /* the depth of the cubic's trough */
+};
 
-    if (m->_11 == 1.0f && m->_22 == 1.0f && !m->_12 && !m->_21 && m->_31 == floorf(m->_31) && m->_32 == floorf(m->_32))
+static void d2d_way_init(struct d2d_way *way, unsigned int mode, BOOL hard, float sharpness)
+{
+    way->mode = mode > D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC ? D2D1_INTERPOLATION_MODE_LINEAR : mode;
+    way->hard = hard;
+    way->a = -0.5f - 1.5f * max(0.0f, min(1.0f, sharpness));
+}
+
+static BOOL d2d_way_is_soft(const struct d2d_way *way)
+{
+    return !way->hard && way->mode != D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+}
+
+static float d2d_cubic(float d, float a)
+{
+    d = fabsf(d);
+    if (d >= 2.0f)
+        return 0.0f;
+    if (d >= 1.0f)
+        return a * (((d - 5.0f) * d + 8.0f) * d - 4.0f);
+    return ((a + 2.0f) * d - (a + 3.0f)) * d * d + 1.0f;
+}
+
+/* how many pixels of the source go into one of the result at most; S: pixels of the result for one of the source, 1 at most */
+static unsigned int d2d_way_count(const struct d2d_way *way, float s)
+{
+    return way->mode == D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC ? ceilf(4.0f / s) + 2 : max(6.0f, ceilf(1.0f / s) + 2);
+}
+
+/* the parts of the pixels FIRST ... in the pixel whose middle lies at POS in the source; returns their number */
+static int d2d_way_parts(const struct d2d_way *way, float pos, float s, int *first, float *w)
+{
+    float c = pos - 0.5f, from, to, sum = 0.0f, r;
+    int i, k, n = 0;
+
+    switch (way->mode)
     {
-        in->left += (int)m->_31;
-        in->right += (int)m->_31;
-        in->top += (int)m->_32;
-        in->bottom += (int)m->_32;
-        *out = *in;
+        case D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR:
+            *first = floorf(pos);
+            w[0] = 1.0f;
+            return 1;
+
+        case D2D1_INTERPOLATION_MODE_CUBIC:
+            s = 1.0f;
+            /* fall through */
+        case D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC:
+            r = 2.0f / s;
+            *first = (int)floorf(c - r) + 1;
+            for (i = *first; i < c + r; ++i)
+                sum += w[n++] = d2d_cubic((i - c) * s, way->a);
+            for (i = 0; i < n; ++i)
+                w[i] /= sum;
+            return n;
+    }
+    if (way->mode == D2D1_INTERPOLATION_MODE_LINEAR || s >= 0.5f)
+    {
+        /* one look between two pixels; "multi sample": two */
+        r = way->mode == D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR ? 0.25f / s : 0.0f;
+        *first = floorf(c - r);
+        n = (int)floorf(c + r) + 2 - *first;
+        memset(w, 0, n * sizeof(*w));
+        for (k = 0; k < 2; ++k)
+        {
+            from = k ? c + r : c - r;
+            i = floorf(from);
+            w[i - *first] += 0.5f * (1.0f - (from - i));
+            w[i + 1 - *first] += 0.5f * (from - i);
+        }
+        return n;
+    }
+    /* everything that falls into the pixel */
+    from = pos - 0.5f / s;
+    to = pos + 0.5f / s;
+    *first = floorf(from);
+    for (i = *first; i < to; ++i)
+        w[n++] = (min(to, i + 1.0f) - max(from, (float)i)) * s;
+    return n;
+}
+
+/* the pixels a picture reaches (their middles count); IN: the picture in pixels before M */
+static void d2d_way_extent(const struct d2d_way *way, const D2D1_MATRIX_3X2_F *m, const D2D1_RECT_F *in, RECT *r)
+{
+    BOOL soft = d2d_way_is_soft(way), high = way->mode == D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, turned = m->_12 || m->_21;
+    float more = 0.0f, edge = 0.0f;
+    D2D1_RECT_F f, box, exact;
+
+    d2d_transform_box(m, in, &exact);
+    if (soft)
+    {
+        edge = high || way->mode == D2D1_INTERPOLATION_MODE_CUBIC ? 1.5f : 0.5f;
+        if (way->mode == D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR || way->mode == D2D1_INTERPOLATION_MODE_ANISOTROPIC)
+            more = 0.8f;
+    }
+    f.left = in->left - edge;
+    f.top = in->top - edge;
+    f.right = in->right + edge;
+    f.bottom = in->bottom + edge;
+    d2d_transform_box(m, &f, &box);
+    if (soft)
+    {
+        r->left = (int)floorf(box.left - more - 0.4999f) + 1;
+        r->top = (int)floorf(box.top - more - 0.4999f) + 1;
+    }
+    else
+    {
+        r->left = ceilf(box.left - 0.5001f);
+        r->top = ceilf(box.top - 0.5001f);
+    }
+    r->right = ceilf(box.right + more - 0.5001f);
+    r->bottom = ceilf(box.bottom + more - 0.5001f);
+    if (soft && high && !turned)            /* made smaller, it reaches two pixels further */
+    {
+        if (fabsf(m->_11) < 1.0f)
+        {
+            r->left = (int)ceilf(exact.left - 0.5001f) - 2;
+            r->right = (int)ceilf(exact.right - 0.5001f) + 2;
+        }
+        if (fabsf(m->_22) < 1.0f)
+        {
+            r->top = (int)ceilf(exact.top - 0.5001f) - 2;
+            r->bottom = (int)ceilf(exact.bottom - 0.5001f) + 2;
+        }
+    }
+    r->right = max(r->left, r->right);
+    r->bottom = max(r->top, r->bottom);
+}
+
+/* where the lines of a picture come from */
+struct d2d_lines
+{
+    RECT r;                             /* what is there */
+    const float *pixels;
+    const struct d2d_bitmap *bitmap;    /* or: a bitmap, one line at a time */
+    const BYTE *bits;
+    size_t pitch;
+    float *line;
+};
+
+static const float *d2d_lines_get(const struct d2d_lines *lines, int y)
+{
+    if (lines->pixels)
+        return lines->pixels + (size_t)(y - lines->r.top) * (lines->r.right - lines->r.left) * 4;
+    d2d_convert_line(lines->bitmap, lines->bits + (size_t)(y - lines->r.top) * lines->pitch, lines->r.right - lines->r.left, lines->line);
+    return lines->line;
+}
+
+/* The matrix only scales and moves: first along the lines, then across them.  IMAGE: the whole picture; R: what is wanted. */
+static HRESULT d2d_scale_lines(const struct d2d_lines *lines, const RECT *image, const D2D1_MATRIX_3X2_F *m, const struct d2d_way *way,
+        const RECT *r, struct d2d_picture *out)
+{
+    float sx = min(1.0f, fabsf(m->_11)), sy = min(1.0f, fabsf(m->_22)), *weights, *across, *cache, *dst, *line, pos, q[4], w;
+    unsigned int most_x = d2d_way_count(way, sx), most_y = d2d_way_count(way, sy), slot, c;
+    BOOL inside = !d2d_way_is_soft(way);
+    int width = r->right - r->left, *first, *count, *row_of, x, y, i, k, n, top, row, p;
+    const float *src;
+    HRESULT hr;
+
+    if (FAILED(hr = d2d_picture_init(out, r)))
+        return hr;
+    if (!width || r->top >= r->bottom || IsRectEmpty(&lines->r))
         return S_OK;
+    weights = malloc((size_t)width * most_x * sizeof(*weights) + most_y * sizeof(*across));
+    cache = malloc((size_t)most_y * width * 4 * sizeof(*cache));
+    first = malloc(((size_t)width * 2 + most_y) * sizeof(*first));
+    if (!weights || !cache || !first)
+    {
+        free(weights);
+        free(cache);
+        free(first);
+        return E_OUTOFMEMORY;
+    }
+    across = weights + (size_t)width * most_x;
+    count = first + width;
+    row_of = count + width;
+    for (slot = 0; slot < most_y; ++slot)
+        row_of[slot] = INT_MIN;
+    for (x = 0; x < width; ++x)
+    {
+        pos = (r->left + x + 0.5f - m->_31) / m->_11;
+        count[x] = inside && (pos < image->left || pos >= image->right) ? 0
+                : d2d_way_parts(way, pos, sx, &first[x], &weights[(size_t)x * most_x]);
     }
 
-    f.left = in->left;
-    f.top = in->top;
-    f.right = in->right;
-    f.bottom = in->bottom;
-    d2d_transform_box(m, &f, &box);
-    d2d_rect_to_pixels(&r, &box);
-    if (!nearest && !hard && in->left < in->right && in->top < in->bottom)
-        InflateRect(&r, ceilf(fabsf(m->_11) + fabsf(m->_21)), ceilf(fabsf(m->_12) + fabsf(m->_22)));
-    if (!IntersectRect(&r, &r, need) || in->left >= in->right || in->top >= in->bottom)
-        SetRectEmpty(&r);
-    if (SUCCEEDED(hr = d2d_picture_init(out, &r)))
+    for (y = r->top; y < r->bottom; ++y)
     {
-        for (y = r.top; y < r.bottom; ++y)
+        pos = (y + 0.5f - m->_32) / m->_22;
+        if (inside && (pos < image->top || pos >= image->bottom))
+            continue;
+        n = d2d_way_parts(way, pos, sy, &top, across);
+        dst = out->pixels + (size_t)(y - r->top) * width * 4;
+        for (k = 0; k < n; ++k)
         {
-            for (x = r.left; x < r.right; ++x)
+            if (!(w = across[k]))
+                continue;
+            row = top + k;
+            if (way->hard)
+                row = max(image->top, min(image->bottom - 1, row));
+            else if (row < image->top || row >= image->bottom)
+                continue;
+            row = max(lines->r.top, min(lines->r.bottom - 1, row));
+            slot = (unsigned int)(row - lines->r.top) % most_y;
+            line = cache + (size_t)slot * width * 4;
+            if (row_of[slot] != row)
             {
-                D2D1_POINT_2F p;
+                row_of[slot] = row;
+                src = d2d_lines_get(lines, row);
+                for (x = 0; x < width; ++x)
+                {
+                    const float *part = &weights[(size_t)x * most_x];
 
-                d2d_point_transform(&p, back, x + 0.5f, y + 0.5f);
-                if ((nearest || hard) && (p.x < in->left || p.x >= in->right || p.y < in->top || p.y >= in->bottom))
-                    continue;
-                if (nearest)
-                    memcpy(d2d_picture_at(out, x, y), d2d_picture_at(in, floorf(p.x), floorf(p.y)), 4 * sizeof(float));
-                else
-                    d2d_picture_sample(in, p.x - 0.5f, p.y - 0.5f, hard, d2d_picture_at(out, x, y));
+                    q[0] = q[1] = q[2] = q[3] = 0.0f;
+                    if (first[x] >= lines->r.left && first[x] + count[x] <= lines->r.right)
+                    {
+                        const float *s = src + (size_t)(first[x] - lines->r.left) * 4;
+
+                        for (i = 0; i < count[x]; ++i, s += 4)
+                            for (c = 0; c < 4; ++c)
+                                q[c] += s[c] * part[i];
+                    }
+                    else for (i = 0; i < count[x]; ++i)
+                    {
+                        p = first[x] + i;
+                        if (way->hard)
+                            p = max(image->left, min(image->right - 1, p));
+                        else if (p < image->left || p >= image->right)
+                            continue;
+                        p = max(lines->r.left, min(lines->r.right - 1, p)) - lines->r.left;
+                        for (c = 0; c < 4; ++c)
+                            q[c] += src[p * 4 + c] * part[i];
+                    }
+                    memcpy(line + x * 4, q, sizeof(q));
+                }
+            }
+            for (x = 0; x < width * 4; ++x)
+                dst[x] += line[x] * w;
+        }
+    }
+    free(weights);
+    free(cache);
+    free(first);
+    return S_OK;
+}
+
+/* any matrix; IN is what of the picture is there, IMAGE the whole of it */
+static HRESULT d2d_turn_picture(const struct d2d_picture *in, const RECT *image, const D2D1_MATRIX_3X2_F *back, const struct d2d_way *way,
+        const RECT *r, struct d2d_picture *out)
+{
+    float sx = 1.0f / max(1.0f, hypotf(back->_11, back->_21)), sy = 1.0f / max(1.0f, hypotf(back->_12, back->_22)), *wx, *wy, *dst, *q, w;
+    BOOL inside = !d2d_way_is_soft(way);
+    int x, y, i, k, left, top, nx, ny, px, py;
+    D2D1_POINT_2F p;
+    unsigned int c;
+    HRESULT hr;
+
+    if (FAILED(hr = d2d_picture_init(out, r)))
+        return hr;
+    if (in->left >= in->right || in->top >= in->bottom)
+        return S_OK;
+    if (!(wx = malloc((d2d_way_count(way, sx) + d2d_way_count(way, sy)) * sizeof(*wx))))
+        return E_OUTOFMEMORY;
+    wy = wx + d2d_way_count(way, sx);
+    for (y = r->top; y < r->bottom; ++y)
+    {
+        for (x = r->left; x < r->right; ++x)
+        {
+            d2d_point_transform(&p, back, x + 0.5f, y + 0.5f);
+            if (inside && (p.x < image->left || p.x >= image->right || p.y < image->top || p.y >= image->bottom))
+                continue;
+            nx = d2d_way_parts(way, p.x, sx, &left, wx);
+            ny = d2d_way_parts(way, p.y, sy, &top, wy);
+            dst = d2d_picture_at(out, x, y);
+            for (k = 0; k < ny; ++k)
+            {
+                py = top + k;
+                if (way->hard)
+                    py = max(image->top, min(image->bottom - 1, py));
+                for (i = 0; i < nx; ++i)
+                {
+                    px = left + i;
+                    if (way->hard)
+                        px = max(image->left, min(image->right - 1, px));
+                    if (!(w = wx[i] * wy[k]))
+                        continue;
+                    q = d2d_picture_at(in, px, py);
+                    for (c = 0; c < 4; ++c)
+                        dst[c] += q[c] * w;
+                }
             }
         }
     }
-    d2d_picture_free(in);
+    free(wx);
+    return S_OK;
+}
+
+/* what of a picture is wanted for R after M; how far the kernel reaches comes on top */
+static void d2d_way_source(const struct d2d_way *way, const D2D1_MATRIX_3X2_F *back, const RECT *r, RECT *from)
+{
+    D2D1_RECT_F f = {r->left, r->top, r->right, r->bottom}, box;
+
+    d2d_transform_box(back, &f, &box);
+    d2d_rect_to_pixels(from, &box);
+    InflateRect(from, d2d_way_count(way, 1.0f / max(1.0f, hypotf(back->_11, back->_21))) / 2 + 2,
+            d2d_way_count(way, 1.0f / max(1.0f, hypotf(back->_12, back->_22))) / 2 + 2);
+}
+
+static BOOL d2d_matrix_is_whole_move(const D2D1_MATRIX_3X2_F *m)
+{
+    return m->_11 == 1.0f && m->_22 == 1.0f && !m->_12 && !m->_21 && m->_31 == floorf(m->_31) && m->_32 == floorf(m->_32);
+}
+
+static void d2d_picture_move(struct d2d_picture *p, int x, int y)
+{
+    p->left += x;
+    p->right += x;
+    p->top += y;
+    p->bottom += y;
+}
+
+/* a bitmap scaled and moved (not turned), line by line: a photo has more pixels than are wanted at once */
+static HRESULT d2d_draw_bitmap_scaled(struct d2d_effect_draw *draw, struct d2d_bitmap *bitmap, const D2D1_MATRIX_3X2_F *m,
+        const D2D1_MATRIX_3X2_F *back, const struct d2d_way *way, const RECT *need, struct d2d_picture *out)
+{
+    RECT image = {0, 0, bitmap->pixel_size.width, bitmap->pixel_size.height}, r;
+    D2D1_RECT_F f = {0.0f, 0.0f, image.right, image.bottom};
+    struct d2d_bitmap_view view;
+    struct d2d_lines lines;
+    HRESULT hr;
+
+    d2d_way_extent(way, m, &f, &r);
+    if (!IntersectRect(&r, &r, need))
+        SetRectEmpty(&r);
+    memset(&lines, 0, sizeof(lines));
+    d2d_way_source(way, back, &r, &lines.r);
+    if (IsRectEmpty(&r) || !IntersectRect(&lines.r, &lines.r, &image))
+        return d2d_picture_init(out, &r);
+    if (FAILED(hr = d2d_bitmap_view_open(draw, bitmap, &lines.r, &view)))
+        return hr;
+    lines.bitmap = bitmap;
+    lines.bits = view.map.pData;
+    lines.pitch = view.map.RowPitch;
+    if ((lines.line = malloc((size_t)(lines.r.right - lines.r.left) * 4 * sizeof(*lines.line))))
+        hr = d2d_scale_lines(&lines, &image, m, way, &r, out);
+    else
+        hr = E_OUTOFMEMORY;
+    free(lines.line);
+    d2d_bitmap_view_close(&view);
     return hr;
 }
 
+/* the effects "scale" and "2D affine transform" */
+static BOOL d2d_effect_get_matrix(struct d2d_effect *effect, const CLSID *id, D2D1_MATRIX_3X2_F *m, struct d2d_way *way)
+{
+    float s[2] = {1.0f, 1.0f}, middle[2] = {0.0f, 0.0f}, sharpness = 0.0f;
+    D2D1_BORDER_MODE border = D2D1_BORDER_MODE_SOFT;
+    UINT32 mode = D2D1_INTERPOLATION_MODE_LINEAR;
+
+    memset(m, 0, sizeof(*m));
+    m->_11 = m->_22 = 1.0f;
+    if (IsEqualGUID(id, &CLSID_D2D12DAffineTransform))
+    {
+        d2d_effect_value(effect, D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE, &mode, sizeof(mode));
+        d2d_effect_value(effect, D2D1_2DAFFINETRANSFORM_PROP_BORDER_MODE, &border, sizeof(border));
+        d2d_effect_value(effect, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, m, sizeof(*m));
+        d2d_effect_value(effect, D2D1_2DAFFINETRANSFORM_PROP_SHARPNESS, &sharpness, sizeof(sharpness));
+    }
+    else if (IsEqualGUID(id, &CLSID_D2D1Scale))
+    {
+        d2d_effect_value(effect, D2D1_SCALE_PROP_SCALE, s, sizeof(s));
+        d2d_effect_value(effect, D2D1_SCALE_PROP_CENTER_POINT, middle, sizeof(middle));
+        d2d_effect_value(effect, D2D1_SCALE_PROP_INTERPOLATION_MODE, &mode, sizeof(mode));
+        d2d_effect_value(effect, D2D1_SCALE_PROP_BORDER_MODE, &border, sizeof(border));
+        d2d_effect_value(effect, D2D1_SCALE_PROP_SHARPNESS, &sharpness, sizeof(sharpness));
+        m->_11 = s[0];
+        m->_22 = s[1];
+        m->_31 = middle[0] * (1.0f - s[0]);
+        m->_32 = middle[1] * (1.0f - s[1]);
+    }
+    else
+        return FALSE;
+    d2d_way_init(way, mode, border == D2D1_BORDER_MODE_HARD, sharpness);
+    return TRUE;
+}
+
 static HRESULT d2d_draw_transform(struct d2d_effect_draw *draw, struct d2d_effect *effect, const RECT *need,
-        const D2D1_MATRIX_3X2_F *transform, BOOL nearest, BOOL hard, struct d2d_picture *out)
+        const D2D1_MATRIX_3X2_F *transform, const struct d2d_way *way, struct d2d_picture *out)
 {
     D2D1_MATRIX_3X2_F m = *transform, back;
-    D2D1_RECT_F box, f;
+    struct d2d_bitmap *bitmap = NULL;
+    struct d2d_placed_bitmap placed;
+    struct d2d_lines lines = {0};
     struct d2d_picture in;
-    RECT all, r;
+    ID2D1Bitmap *b = NULL;
+    ID2D1Image *image;
+    RECT from, all, r;
+    D2D1_RECT_F f;
     HRESULT hr;
 
     m._31 *= draw->scale;
@@ -678,17 +1054,71 @@ static HRESULT d2d_draw_transform(struct d2d_effect_draw *draw, struct d2d_effec
         SetRectEmpty(&r);
         return d2d_picture_init(out, &r);
     }
-    f.left = need->left;
-    f.top = need->top;
-    f.right = need->right;
-    f.bottom = need->bottom;
-    d2d_transform_box(&back, &f, &box);
-    d2d_rect_to_pixels(&all, &box);
-    InflateRect(&all, 2, 2);
+    if (d2d_matrix_is_whole_move(&m))
+    {
+        all = *need;
+        OffsetRect(&all, -(int)m._31, -(int)m._32);
+        if (SUCCEEDED(hr = d2d_draw_input(draw, effect, 0, &all, out)))
+            d2d_picture_move(out, m._31, m._32);
+        return hr;
+    }
+
+    if (!m._12 && !m._21)
+    {
+        ID2D1Effect_GetInput(&effect->ID2D1Effect_iface, 0, &image);
+        if (!image)
+            return D2DERR_INVALID_GRAPH_CONFIGURATION;
+        if (d2d_image_get_placed_bitmap(image, draw->scale, &placed))
+        {
+            if (placed.matrix._11 * draw->scale == 1.0f && placed.matrix._22 * draw->scale == 1.0f && !placed.matrix._12)
+                bitmap = placed.bitmap;
+        }
+        else if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1Bitmap, (void **)&b)))
+        {
+            bitmap = unsafe_impl_from_ID2D1Bitmap(b);
+        }
+        if (bitmap)
+            hr = d2d_draw_bitmap_scaled(draw, bitmap, &m, &back, way, need, out);
+        if (b)
+            ID2D1Bitmap_Release(b);
+        ID2D1Image_Release(image);
+        if (bitmap)
+            return hr;
+    }
+
+    if (FAILED(hr = d2d_input_rect(draw, effect, 0, &from)))
+        return hr;
+    if (from.left < -(1 << 23) || from.top < -(1 << 23) || from.right > 1 << 23 || from.bottom > 1 << 23)
+    {
+        r = *need;                      /* without end */
+    }
+    else
+    {
+        f.left = from.left;
+        f.top = from.top;
+        f.right = from.right;
+        f.bottom = from.bottom;
+        d2d_way_extent(way, &m, &f, &r);
+        if (!IntersectRect(&r, &r, need))
+            SetRectEmpty(&r);
+    }
+    d2d_way_source(way, &back, &r, &all);
+    if (IsRectEmpty(&r) || !IntersectRect(&all, &all, &from))
+        return d2d_picture_init(out, &r);
     if (FAILED(hr = d2d_draw_input(draw, effect, 0, &all, &in)))
         return hr;
-
-    return d2d_picture_transform(&in, &m, &back, need, nearest, hard, out);
+    if (m._12 || m._21)
+    {
+        hr = d2d_turn_picture(&in, &from, &back, way, &r, out);
+    }
+    else
+    {
+        SetRect(&lines.r, in.left, in.top, in.right, in.bottom);
+        lines.pixels = in.pixels;
+        hr = d2d_scale_lines(&lines, &from, &m, way, &r, out);
+    }
+    d2d_picture_free(&in);
+    return hr;
 }
 
 /* row vector times matrix, the last row is added */
@@ -2337,6 +2767,8 @@ static void d2d_more_extent(struct d2d_effect *effect, struct d2d_device_context
 
 static HRESULT d2d_draw_effect(struct d2d_effect_draw *draw, struct d2d_effect *effect, const RECT *need, struct d2d_picture *out)
 {
+    D2D1_MATRIX_3X2_F matrix;
+    struct d2d_way way;
     float m[5][4] = {{0.0f}}, v[4] = {0.0f, 0.0f, 0.0f, 1.0f}, f = 0.0f, *q;
     D2D1_BORDER_MODE border = D2D1_BORDER_MODE_SOFT;
     unsigned int mode = 0, i, c;
@@ -2383,34 +2815,8 @@ static HRESULT d2d_draw_effect(struct d2d_effect_draw *draw, struct d2d_effect *
     }
     if (IsEqualGUID(&id, &CLSID_D2D1DirectionalBlur))
         return d2d_draw_directional_blur(draw, effect, need, out);
-    if (IsEqualGUID(&id, &CLSID_D2D12DAffineTransform))
-    {
-        D2D1_MATRIX_3X2_F t = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
-
-        mode = D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_LINEAR;
-        d2d_effect_value(effect, D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE, &mode, sizeof(mode));
-        d2d_effect_value(effect, D2D1_2DAFFINETRANSFORM_PROP_BORDER_MODE, &border, sizeof(border));
-        d2d_effect_value(effect, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, &t, sizeof(t));
-        return d2d_draw_transform(draw, effect, need, &t, mode == D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                border == D2D1_BORDER_MODE_HARD, out);
-    }
-    if (IsEqualGUID(&id, &CLSID_D2D1Scale))
-    {
-        D2D1_MATRIX_3X2_F t = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
-        float s[2] = {1.0f, 1.0f}, middle[2] = {0.0f, 0.0f};
-
-        mode = D2D1_SCALE_INTERPOLATION_MODE_LINEAR;
-        d2d_effect_value(effect, D2D1_SCALE_PROP_SCALE, s, sizeof(s));
-        d2d_effect_value(effect, D2D1_SCALE_PROP_CENTER_POINT, middle, sizeof(middle));
-        d2d_effect_value(effect, D2D1_SCALE_PROP_INTERPOLATION_MODE, &mode, sizeof(mode));
-        d2d_effect_value(effect, D2D1_SCALE_PROP_BORDER_MODE, &border, sizeof(border));
-        t._11 = s[0];
-        t._22 = s[1];
-        t._31 = middle[0] * (1.0f - s[0]);
-        t._32 = middle[1] * (1.0f - s[1]);
-        return d2d_draw_transform(draw, effect, need, &t, mode == D2D1_SCALE_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                border == D2D1_BORDER_MODE_HARD, out);
-    }
+    if (d2d_effect_get_matrix(effect, &id, &matrix, &way))
+        return d2d_draw_transform(draw, effect, need, &matrix, &way, out);
     if (IsEqualGUID(&id, &CLSID_D2D1Crop))
         return d2d_draw_crop(draw, effect, need, out);
 
@@ -2494,9 +2900,10 @@ static HRESULT d2d_draw_placed_bitmap(struct d2d_effect_draw *draw, const struct
 {
     D2D1_MATRIX_3X2_F m = placed->matrix, scale = {{{draw->scale, 0.0f, 0.0f, draw->scale, 0.0f, 0.0f}}}, back;
     struct d2d_picture in;
-    D2D1_RECT_F f, box;
+    struct d2d_way way;
+    D2D1_RECT_F f;
+    RECT image, all, r;
     HRESULT hr;
-    RECT all;
 
     d2d_matrix_multiply(&m, &scale);
     if (!placed->bitmap || !d2d_matrix_invert(&back, &m))
@@ -2506,19 +2913,21 @@ static HRESULT d2d_draw_placed_bitmap(struct d2d_effect_draw *draw, const struct
     }
     if (m._11 == 1.0f && m._22 == 1.0f && !m._12 && !m._21)
         return d2d_draw_bitmap(draw, placed->bitmap, need, out);
-    f.left = need->left;
-    f.top = need->top;
-    f.right = need->right;
-    f.bottom = need->bottom;
-    d2d_transform_box(&back, &f, &box);
-    d2d_rect_to_pixels(&all, &box);
-    InflateRect(&all, 2, 2);
-    if (FAILED(hr = d2d_draw_bitmap(draw, placed->bitmap, &all, &in)))
-    {
-        d2d_picture_free(&in);
-        return hr;
-    }
-    return d2d_picture_transform(&in, &m, &back, need, placed->mode == D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, TRUE, out);
+    d2d_way_init(&way, placed->mode, TRUE, 0.0f);
+    if (!m._12 && !m._21)
+        return d2d_draw_bitmap_scaled(draw, placed->bitmap, &m, &back, &way, need, out);
+    SetRect(&image, 0, 0, placed->bitmap->pixel_size.width, placed->bitmap->pixel_size.height);
+    f.left = f.top = 0.0f;
+    f.right = image.right;
+    f.bottom = image.bottom;
+    d2d_way_extent(&way, &m, &f, &r);
+    if (!IntersectRect(&r, &r, need))
+        SetRectEmpty(&r);
+    d2d_way_source(&way, &back, &r, &all);
+    if (SUCCEEDED(hr = d2d_draw_bitmap(draw, placed->bitmap, &all, &in)))
+        hr = d2d_turn_picture(&in, &image, &back, &way, &r, out);
+    d2d_picture_free(&in);
+    return hr;
 }
 
 static HRESULT d2d_draw_image(struct d2d_effect_draw *draw, ID2D1Image *image, const RECT *need, struct d2d_picture *out)
@@ -2715,6 +3124,8 @@ static HRESULT d2d_image_get_extent(ID2D1Image *image, struct d2d_device_context
 HRESULT d2d_effect_get_extent(struct d2d_effect *effect, struct d2d_device_context *context, float scale, unsigned int depth,
         D2D1_RECT_F *r)
 {
+    D2D1_MATRIX_3X2_F matrix;
+    struct d2d_way way;
     D2D1_BORDER_MODE border = D2D1_BORDER_MODE_SOFT;
     ID2D1Image *image;
     D2D1_RECT_F q;
@@ -2782,14 +3193,25 @@ HRESULT d2d_effect_get_extent(struct d2d_effect *effect, struct d2d_device_conte
         r->right = min(r->right, cut.right);
         r->bottom = min(r->bottom, cut.bottom);
     }
-    else if (IsEqualGUID(&id, &CLSID_D2D12DAffineTransform))
+    else if (d2d_effect_get_matrix(effect, &id, &matrix, &way))
     {
-        D2D1_MATRIX_3X2_F t = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
+        if (r->left > -FLT_MAX && r->right < FLT_MAX && r->left < r->right && !(d2d_matrix_is_whole_move(&matrix) && scale == 1.0f
+                && matrix._31 == 0.0f && matrix._32 == 0.0f))
+        {
+            RECT pixels;
 
-        d2d_effect_value(effect, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, &t, sizeof(t));
-        q = *r;
-        if (q.left > -FLT_MAX && q.right < FLT_MAX)
-            d2d_transform_box(&t, &q, r);
+            q.left = r->left * scale;
+            q.top = r->top * scale;
+            q.right = r->right * scale;
+            q.bottom = r->bottom * scale;
+            matrix._31 *= scale;
+            matrix._32 *= scale;
+            d2d_way_extent(&way, &matrix, &q, &pixels);
+            r->left = pixels.left / scale;
+            r->top = pixels.top / scale;
+            r->right = pixels.right / scale;
+            r->bottom = pixels.bottom / scale;
+        }
     }
     else if (d2d_effect_is_more(&id))
     {
