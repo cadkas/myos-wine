@@ -464,6 +464,10 @@ static inline struct d3d11_device_context *impl_from_ID3D11DeviceContext4(ID3D11
     return CONTAINING_RECORD(iface, struct d3d11_device_context, ID3D11DeviceContext4_iface);
 }
 
+/* MyOS (0327): dcomp draws with the program's device in whatever thread the window has to be put together, so it needs the lock of
+ * a device for one thread as well (which has no ID3D11Multithread, 0306); the name is known to dcomp only (tree.c) */
+static const GUID d3d11_lock_of_any_device = {0x4d594f53, 0x0327, 0x4c4b, {0x9a, 0x11, 0x47, 0x75, 0x61, 0x72, 0x64, 0x02}};
+
 static HRESULT STDMETHODCALLTYPE d3d11_device_context_QueryInterface(ID3D11DeviceContext4 *iface,
         REFIID iid, void **out)
 {
@@ -481,8 +485,9 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_context_QueryInterface(ID3D11Devic
     {
         *out = &context->ID3D11DeviceContext4_iface;
     }
-    else if (context->type == D3D11_DEVICE_CONTEXT_IMMEDIATE && IsEqualGUID(iid, &IID_ID3D11Multithread)
+    else if (context->type == D3D11_DEVICE_CONTEXT_IMMEDIATE && ((IsEqualGUID(iid, &IID_ID3D11Multithread)
             && !(context->device->creation_flags & D3D11_CREATE_DEVICE_SINGLETHREADED))
+            || IsEqualGUID(iid, &d3d11_lock_of_any_device)))
     {
         *out = &context->ID3D11Multithread_iface;
     }

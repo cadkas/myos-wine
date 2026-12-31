@@ -2000,15 +2000,21 @@ struct wined3d_vertex_declaration * CDECL wined3d_device_context_get_vertex_decl
     return context->state->vertex_declaration;
 }
 
+/* MyOS (0327): the state of a context is read behind the lock.  A program that has given its device to the composition shares the
+ * context with it: the composition draws with a state of its own and puts the program's back (dcomp, target_show()).  Read before
+ * the lock, that state was the composition's now and then: what the program had set went there, its next picture was drawn without
+ * it, and a draw with indices ended the program. */
+
 void CDECL wined3d_device_context_set_shader(struct wined3d_device_context *context,
         enum wined3d_shader_type type, struct wined3d_shader *shader)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     struct wined3d_shader *prev;
 
     TRACE("context %p, type %#x, shader %p.\n", context, type, shader);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     prev = state->shader[type];
     if (shader == prev)
         goto out;
@@ -2035,7 +2041,7 @@ void CDECL wined3d_device_context_set_constant_buffers(struct wined3d_device_con
         enum wined3d_shader_type type, unsigned int start_idx, unsigned int count,
         const struct wined3d_constant_buffer_state *buffers)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     unsigned int i;
 
     TRACE("context %p, type %#x, start_idx %u, count %u, buffers %p.\n", context, type, start_idx, count, buffers);
@@ -2047,6 +2053,7 @@ void CDECL wined3d_device_context_set_constant_buffers(struct wined3d_device_con
     }
 
     wined3d_device_context_lock(context);
+    state = context->state;
     if (!memcmp(buffers, &state->cb[type][start_idx], count * sizeof(*buffers)))
         goto out;
 
@@ -2069,13 +2076,14 @@ out:
 void CDECL wined3d_device_context_set_blend_state(struct wined3d_device_context *context,
         struct wined3d_blend_state *blend_state, const struct wined3d_color *blend_factor, unsigned int sample_mask)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     struct wined3d_blend_state *prev;
 
     TRACE("context %p, blend_state %p, blend_factor %p, sample_mask %#x.\n",
             context, blend_state, blend_factor, sample_mask);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     prev = state->blend_state;
     if (prev == blend_state && !memcmp(blend_factor, &state->blend_factor, sizeof(*blend_factor))
             && sample_mask == state->sample_mask)
@@ -2096,12 +2104,13 @@ out:
 void CDECL wined3d_device_context_set_depth_stencil_state(struct wined3d_device_context *context,
         struct wined3d_depth_stencil_state *depth_stencil_state, unsigned int stencil_ref)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     struct wined3d_depth_stencil_state *prev;
 
     TRACE("context %p, depth_stencil_state %p, stencil_ref %u.\n", context, depth_stencil_state, stencil_ref);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     prev = state->depth_stencil_state;
     if (prev == depth_stencil_state && state->stencil_ref == stencil_ref)
         goto out;
@@ -2120,12 +2129,13 @@ out:
 void CDECL wined3d_device_context_set_rasterizer_state(struct wined3d_device_context *context,
         struct wined3d_rasterizer_state *rasterizer_state)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     struct wined3d_rasterizer_state *prev;
 
     TRACE("context %p, rasterizer_state %p.\n", context, rasterizer_state);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     prev = state->rasterizer_state;
     if (prev == rasterizer_state)
         goto out;
@@ -2143,7 +2153,7 @@ out:
 void CDECL wined3d_device_context_set_viewports(struct wined3d_device_context *context, unsigned int viewport_count,
         const struct wined3d_viewport *viewports)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     unsigned int i;
 
     TRACE("context %p, viewport_count %u, viewports %p.\n", context, viewport_count, viewports);
@@ -2155,6 +2165,7 @@ void CDECL wined3d_device_context_set_viewports(struct wined3d_device_context *c
     }
 
     wined3d_device_context_lock(context);
+    state = context->state;
     if (viewport_count)
         memcpy(state->viewports, viewports, viewport_count * sizeof(*viewports));
     else
@@ -2168,7 +2179,7 @@ void CDECL wined3d_device_context_set_viewports(struct wined3d_device_context *c
 void CDECL wined3d_device_context_set_scissor_rects(struct wined3d_device_context *context, unsigned int rect_count,
         const RECT *rects)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     unsigned int i;
 
     TRACE("context %p, rect_count %u, rects %p.\n", context, rect_count, rects);
@@ -2179,6 +2190,7 @@ void CDECL wined3d_device_context_set_scissor_rects(struct wined3d_device_contex
     }
 
     wined3d_device_context_lock(context);
+    state = context->state;
     if (state->scissor_rect_count == rect_count
             && !memcmp(state->scissor_rects, rects, rect_count * sizeof(*rects)))
     {
@@ -2202,8 +2214,8 @@ void CDECL wined3d_device_context_set_shader_resource_views(struct wined3d_devic
         struct wined3d_shader_resource_view *const *const views)
 {
     struct wined3d_shader_resource_view *real_views[MAX_SHADER_RESOURCE_VIEWS];
-    struct wined3d_state *state = context->state;
-    const struct wined3d_rendertarget_view *dsv = state->fb.depth_stencil;
+    struct wined3d_state *state;
+    const struct wined3d_rendertarget_view *dsv;
     unsigned int i;
 
     TRACE("context %p, type %#x, start_idx %u, count %u, views %p.\n", context, type, start_idx, count, views);
@@ -2215,6 +2227,8 @@ void CDECL wined3d_device_context_set_shader_resource_views(struct wined3d_devic
     }
 
     wined3d_device_context_lock(context);
+    state = context->state;
+    dsv = state->fb.depth_stencil;
     if (!memcmp(views, &state->shader_resource_view[type][start_idx], count * sizeof(*views)))
         goto out;
 
@@ -2258,7 +2272,7 @@ out:
 void CDECL wined3d_device_context_set_samplers(struct wined3d_device_context *context, enum wined3d_shader_type type,
         unsigned int start_idx, unsigned int count, struct wined3d_sampler *const *samplers)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     unsigned int i;
 
     TRACE("context %p, type %#x, start_idx %u, count %u, samplers %p.\n", context, type, start_idx, count, samplers);
@@ -2270,6 +2284,7 @@ void CDECL wined3d_device_context_set_samplers(struct wined3d_device_context *co
     }
 
     wined3d_device_context_lock(context);
+    state = context->state;
     if (!memcmp(samplers, &state->sampler[type][start_idx], count * sizeof(*samplers)))
         goto out;
 
@@ -2293,7 +2308,7 @@ void CDECL wined3d_device_context_set_unordered_access_views(struct wined3d_devi
         enum wined3d_pipeline pipeline, unsigned int start_idx, unsigned int count,
         struct wined3d_unordered_access_view *const *uavs, const unsigned int *initial_counts)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     unsigned int i;
 
     TRACE("context %p, pipeline %#x, start_idx %u, count %u, uavs %p, initial_counts %p.\n",
@@ -2306,6 +2321,7 @@ void CDECL wined3d_device_context_set_unordered_access_views(struct wined3d_devi
     }
 
     wined3d_device_context_lock(context);
+    state = context->state;
     if (!memcmp(uavs, &state->unordered_access_view[pipeline][start_idx], count * sizeof(*uavs)) && !initial_counts)
         goto out;
 
@@ -2392,7 +2408,7 @@ static void wined3d_device_context_unbind_srv_for_rtv(struct wined3d_device_cont
 HRESULT CDECL wined3d_device_context_set_rendertarget_views(struct wined3d_device_context *context,
         unsigned int start_idx, unsigned int count, struct wined3d_rendertarget_view *const *views, BOOL set_viewport)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     unsigned int i, max_rt_count;
 
     TRACE("context %p, start_idx %u, count %u, views %p, set_viewport %#x.\n",
@@ -2416,6 +2432,7 @@ HRESULT CDECL wined3d_device_context_set_rendertarget_views(struct wined3d_devic
     }
 
     wined3d_device_context_lock(context);
+    state = context->state;
     /* Set the viewport and scissor rectangles, if requested. Tests show that
      * stateblock recording is ignored, the change goes directly into the
      * primary stateblock. */
@@ -2502,12 +2519,13 @@ out:
 void CDECL wined3d_device_context_set_predication(struct wined3d_device_context *context,
         struct wined3d_query *predicate, BOOL value)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     struct wined3d_query *prev;
 
     TRACE("context %p, predicate %p, value %#x.\n", context, predicate, value);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     prev = state->predicate;
     if (predicate)
     {
@@ -2525,7 +2543,7 @@ void CDECL wined3d_device_context_set_predication(struct wined3d_device_context 
 HRESULT CDECL wined3d_device_context_set_stream_sources(struct wined3d_device_context *context,
         unsigned int start_idx, unsigned int count, const struct wined3d_stream_state *streams)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     unsigned int i;
 
     TRACE("context %p, start_idx %u, count %u, streams %p.\n", context, start_idx, count, streams);
@@ -2548,6 +2566,7 @@ HRESULT CDECL wined3d_device_context_set_stream_sources(struct wined3d_device_co
     }
 
     wined3d_device_context_lock(context);
+    state = context->state;
     if (!memcmp(streams, &state->streams[start_idx], count * sizeof(*streams)))
         goto out;
 
@@ -2572,7 +2591,7 @@ out:
 void CDECL wined3d_device_context_set_index_buffer(struct wined3d_device_context *context,
         struct wined3d_buffer *buffer, enum wined3d_format_id format_id, unsigned int offset)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     enum wined3d_format_id prev_format;
     struct wined3d_buffer *prev_buffer;
     unsigned int prev_offset;
@@ -2581,6 +2600,7 @@ void CDECL wined3d_device_context_set_index_buffer(struct wined3d_device_context
             context, buffer, debug_d3dformat(format_id), offset);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     prev_buffer = state->index_buffer;
     prev_format = state->index_format;
     prev_offset = state->index_offset;
@@ -2603,12 +2623,13 @@ out:
 void CDECL wined3d_device_context_set_vertex_declaration(struct wined3d_device_context *context,
         struct wined3d_vertex_declaration *declaration)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     struct wined3d_vertex_declaration *prev;
 
     TRACE("context %p, declaration %p.\n", context, declaration);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     prev = state->vertex_declaration;
     if (declaration == prev)
         goto out;
@@ -2626,12 +2647,13 @@ out:
 void CDECL wined3d_device_context_set_stream_outputs(struct wined3d_device_context *context,
         const struct wined3d_stream_output outputs[WINED3D_MAX_STREAM_OUTPUT_BUFFERS])
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
     unsigned int i;
 
     TRACE("context %p, outputs %p.\n", context, outputs);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     wined3d_device_context_emit_set_stream_outputs(context, outputs);
     for (i = 0; i < WINED3D_MAX_STREAM_OUTPUT_BUFFERS; ++i)
     {
@@ -2650,12 +2672,13 @@ void CDECL wined3d_device_context_set_stream_outputs(struct wined3d_device_conte
 void CDECL wined3d_device_context_draw(struct wined3d_device_context *context, unsigned int start_vertex,
         unsigned int vertex_count, unsigned int start_instance, unsigned int instance_count)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
 
     TRACE("context %p, start_vertex %u, vertex_count %u, start_instance %u, instance_count %u.\n",
             context, start_vertex, vertex_count, start_instance, instance_count);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     wined3d_device_context_emit_draw(context, state->primitive_type, state->patch_vertex_count,
             0, start_vertex, vertex_count, start_instance, instance_count, false);
     wined3d_device_context_unlock(context);
@@ -2664,12 +2687,13 @@ void CDECL wined3d_device_context_draw(struct wined3d_device_context *context, u
 void CDECL wined3d_device_context_draw_indexed(struct wined3d_device_context *context, int base_vertex_index,
         unsigned int start_index, unsigned int index_count, unsigned int start_instance, unsigned int instance_count)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
 
     TRACE("context %p, base_vertex_index %d, start_index %u, index_count %u, start_instance %u, instance_count %u.\n",
             context, base_vertex_index, start_index, index_count, start_instance, instance_count);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     if (state->index_buffer)
     {
         wined3d_device_context_emit_draw(context, state->primitive_type, state->patch_vertex_count,
@@ -3797,12 +3821,13 @@ struct wined3d_query * CDECL wined3d_device_context_get_predication(struct wined
 void CDECL wined3d_device_context_set_primitive_type(struct wined3d_device_context *context,
         enum wined3d_primitive_type primitive_type, unsigned int patch_vertex_count)
 {
-    struct wined3d_state *state = context->state;
+    struct wined3d_state *state;
 
     TRACE("context %p, primitive_type %s, patch_vertex_count %u.\n",
             context, debug_d3dprimitivetype(primitive_type), patch_vertex_count);
 
     wined3d_device_context_lock(context);
+    state = context->state;
     state->primitive_type = primitive_type;
     state->patch_vertex_count = patch_vertex_count;
     wined3d_device_context_unlock(context);

@@ -543,6 +543,8 @@ static void renderer_release(struct renderer *r)
 }
 
 /* dc_cs held; the caller gets a reference */
+static const GUID lock_of_any_device = {0x4d594f53, 0x0327, 0x4c4b, {0x9a, 0x11, 0x47, 0x75, 0x61, 0x72, 0x64, 0x02}};
+
 static HRESULT renderer_for_device(ID3D11Device *device, struct renderer **out)
 {
     IDXGIAdapter *adapter;
@@ -566,7 +568,8 @@ static HRESULT renderer_for_device(ID3D11Device *device, struct renderer **out)
     list_add_tail(&renderers, &r->entry);
     ID3D11Device_AddRef(r->device = device);
     ID3D11Device_GetImmediateContext(device, &r->immediate);
-    ID3D11DeviceContext_QueryInterface(r->immediate, &IID_ID3D11Multithread, (void **)&r->protection);
+    /* MyOS (0327): also of a device the program has made for one thread: we draw with it in others (d3d11, device.c) */
+    ID3D11DeviceContext_QueryInterface(r->immediate, &lock_of_any_device, (void **)&r->protection);
     if (SUCCEEDED(hr = ID3D11Device_QueryInterface(device, &IID_IDXGIDevice, (void **)&dxgi)))
     {
         if (SUCCEEDED(hr = IDXGIDevice_GetAdapter(dxgi, &adapter)))

@@ -1207,10 +1207,11 @@ void CDECL wined3d_device_context_draw_indirect(struct wined3d_device_context *c
         struct wined3d_buffer *buffer, unsigned int offset, bool indexed)
 {
     const struct wined3d_d3d_info *d3d_info = &context->device->adapter->d3d_info;
-    const struct wined3d_state *state = context->state;
+    const struct wined3d_state *state;
     struct wined3d_cs_draw *op;
 
     wined3d_device_context_lock(context);
+    state = context->state;
 
     if (indexed && !state->index_buffer)
     {
