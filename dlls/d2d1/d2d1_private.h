@@ -161,6 +161,8 @@ struct d2d_pushed_layer
     D2D1_ANTIALIAS_MODE antialias_mode;
     ID2D1Brush *opacity_brush;
     float opacity;
+    D2D1_PRIMITIVE_BLEND blend;         /* MyOS (0340): the one it began with */
+    BOOL cut;                           /* its bounds need a shape at the end */
 };
 
 /* MyOS (0263): clips and layers belong to the target they were begun on.  Whoever draws on another one in between finds
@@ -276,6 +278,9 @@ struct d2d_device_context
         BOOL set, smooth;
         D2D1_RECT_F rect;
     } own_clip;
+    /* MyOS (0340): pictures of finished layers, for the next ones */
+    struct d2d_bitmap *spare_layers[2];
+    unsigned int spare_age;
 };
 
 typedef HRESULT (STDMETHODCALLTYPE *d2d_custom_render)(void *object);

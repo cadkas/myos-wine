@@ -307,6 +307,19 @@ static void d2d_pushed_layer_free(struct d2d_pushed_layer *l)
     memset(l, 0, sizeof(*l));
 }
 
+/* MyOS (0340) */
+static void d2d_device_context_forget_spare_layers(struct d2d_device_context *context)
+{
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(context->spare_layers); ++i)
+    {
+        if (context->spare_layers[i])
+            ID2D1Bitmap1_Release(&context->spare_layers[i]->ID2D1Bitmap1_iface);
+        context->spare_layers[i] = NULL;
+    }
+}
+
 /* MyOS (0263): nothing is open any more, on no target */
 static void d2d_device_context_forget_stacks(struct d2d_device_context *context)
 {
@@ -453,6 +466,7 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
         unsigned int i, j, k;
 
         d2d_device_context_forget_stacks(context);
+        d2d_device_context_forget_spare_layers(context);
         free(context->stacks);
         free(context->layers);
         d2d_clip_stack_cleanup(&context->clip_stack);
@@ -2371,19 +2385,67 @@ void d2d_device_context_set_own_clip(struct d2d_device_context *context, const D
     clip->bottom = max(min(clip->bottom, far_away), -far_away);
 }
 
+/* MyOS (0340): Every picture of a scrolling list in a program with WinUI 3 has two layers, each as large as the window: what a finished one was drawn on serves the next. */
+static HRESULT d2d_device_context_get_layer_bitmap(struct d2d_device_context *context, const D2D1_BITMAP_PROPERTIES1 *desc,
+        struct d2d_bitmap **bitmap)
+{
+    struct d2d_bitmap *b;
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(context->spare_layers); ++i)
+    {
+        if (!(b = context->spare_layers[i]))
+            continue;
+        context->spare_layers[i] = NULL;
+        if (b->pixel_size.width == context->pixel_size.width && b->pixel_size.height == context->pixel_size.height
+                && b->format.format == desc->pixelFormat.format)
+        {
+            b->format.alphaMode = desc->pixelFormat.alphaMode;
+            *bitmap = b;
+            return S_OK;
+        }
+        ID2D1Bitmap1_Release(&b->ID2D1Bitmap1_iface);
+    }
+    return d2d_bitmap_create(context, context->pixel_size, NULL, 0, desc, bitmap);
+}
+
+static void d2d_device_context_keep_layer_bitmap(struct d2d_device_context *context, struct d2d_pushed_layer *l)
+{
+    static const UINT64 most = 16 * 1024 * 1024;    /* pixels */
+    unsigned int i;
+
+    context->spare_age = 0;
+    for (i = 0; i < ARRAY_SIZE(context->spare_layers); ++i)
+    {
+        if (context->spare_layers[i] || (UINT64)l->bitmap->pixel_size.width * l->bitmap->pixel_size.height > most)
+            continue;
+        context->spare_layers[i] = l->bitmap;
+        l->bitmap = NULL;
+        return;
+    }
+}
+
+static BOOL d2d_is_whole_pixel(float v);
+
 /* MyOS (0235): what is drawn between PushLayer and PopLayer goes into a picture of its own, which is then laid over what
- * was there: cut by the mask, as strong as the opacity and the opacity brush say. */
+ * was there: cut by the mask, as strong as the opacity and the opacity brush say.
+ * MyOS (0340), all measured on Windows 11 (build/apptest/apps/d2dback.cpp): it is laid there within its bounds only, whose edges can be smooth or turned; it meets what is there
+ * as the blend mode of its beginning says; it may count as solid.  The composition engine cuts round corners with layers that begin with a copy of what is under them, begun in
+ * the mode "copy" and with drawings in the normal one: laid over it, everything that is not solid became twice as strong, and outside of the list that scrolls as well. */
 static void d2d_device_context_push_layer(struct d2d_device_context *context, const D2D1_LAYER_PARAMETERS1 *parameters)
 {
     static const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     static const float far_away = 4194304.0f;
-    ID3D11DeviceContext *d3d_context;
+    const D2D1_MATRIX_3X2_F *transform = &context->drawing_state.transform;
+    ID3D11DeviceContext1 *d3d_context;
     D2D1_BITMAP_PROPERTIES1 desc;
     struct d2d_pushed_layer *l;
     D2D1_RECT_F r, bounds;
     float x_scale, y_scale;
     D2D1_POINT_2F point;
     unsigned int i;
+    D3D11_RECT room;
+    D3D11_BOX box;
     HRESULT hr;
 
     if (!d2d_array_reserve((void **)&context->layers, &context->layers_size, context->layer_count + 1,
@@ -2397,6 +2459,7 @@ static void d2d_device_context_push_layer(struct d2d_device_context *context, co
     l->clip_count = context->clip_stack.count;
     l->opacity = parameters->opacity;
     l->antialias_mode = parameters->maskAntialiasMode;
+    l->blend = context->drawing_state.primitiveBlend;
     l->transform = context->drawing_state.transform;
     l->mask_transform = parameters->maskTransform;
     if ((l->mask = parameters->geometricMask))
@@ -2429,6 +2492,16 @@ static void d2d_device_context_push_layer(struct d2d_device_context *context, co
         else
             d2d_rect_expand(&bounds, &point);
     }
+    if (r.left > -far_away || r.top > -far_away || r.right < far_away || r.bottom < far_away)
+        l->cut = ((transform->_12 || transform->_21) && (transform->_11 || transform->_22))
+                || (l->antialias_mode != D2D1_ANTIALIAS_MODE_ALIASED && !(d2d_is_whole_pixel(bounds.left)
+                && d2d_is_whole_pixel(bounds.top) && d2d_is_whole_pixel(bounds.right) && d2d_is_whole_pixel(bounds.bottom)));
+    if (l->cut)
+    {
+        /* everything the edges touch can be drawn on */
+        l->bounds = r;
+        d2d_rect_set(&bounds, floorf(bounds.left), floorf(bounds.top), ceilf(bounds.right), ceilf(bounds.bottom));
+    }
     if (!d2d_clip_stack_push(&context->clip_stack, &bounds))
         WARN("Failed to push clip rect.\n");
     if (context->target.type == D2D_TARGET_COMMAND_LIST)    /* MyOS (0263): only noted. */
@@ -2438,38 +2511,115 @@ static void d2d_device_context_push_layer(struct d2d_device_context *context, co
     desc.pixelFormat.format = context->target.bitmap->format.format;
     if (desc.pixelFormat.format == DXGI_FORMAT_B8G8R8X8_UNORM)
         desc.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    desc.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    desc.pixelFormat.alphaMode = parameters->layerOptions & D2D1_LAYER_OPTIONS1_IGNORE_ALPHA
+            ? D2D1_ALPHA_MODE_IGNORE : D2D1_ALPHA_MODE_PREMULTIPLIED;
     desc.dpiX = desc.dpiY = 96.0f;
     desc.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
-    if (FAILED(hr = d2d_bitmap_create(context, context->pixel_size, NULL, 0, &desc, &l->bitmap)))
+    if (FAILED(hr = d2d_device_context_get_layer_bitmap(context, &desc, &l->bitmap)))
     {
         l->bitmap = NULL;
         d2d_device_context_set_error(context, hr);
         return;
     }
 
-    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
-    if ((parameters->layerOptions & D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND)
-            && desc.pixelFormat.format == context->target.bitmap->format.format)
-        ID3D11DeviceContext_CopyResource(d3d_context, l->bitmap->resource, context->target.bitmap->resource);
-    else
-        ID3D11DeviceContext_ClearRenderTargetView(d3d_context, l->bitmap->rtv, clear);
-    ID3D11DeviceContext_Release(d3d_context);
+    /* Only what lies within the bounds is ever seen. */
+    if (context->clip_stack.count > l->clip_count)
+        bounds = context->clip_stack.stack[l->clip_count];
+    room.left = max(floorf(bounds.left), 0.0f);
+    room.top = max(floorf(bounds.top), 0.0f);
+    room.right = min(ceilf(bounds.right), (float)context->pixel_size.width);
+    room.bottom = min(ceilf(bounds.bottom), (float)context->pixel_size.height);
+    if (room.left < room.right && room.top < room.bottom)
+    {
+        ID3D11Device1_GetImmediateContext1(context->d3d_device, &d3d_context);
+        if ((parameters->layerOptions & D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND)
+                && desc.pixelFormat.format == context->target.bitmap->format.format)
+        {
+            box.left = room.left;
+            box.top = room.top;
+            box.front = 0;
+            box.right = room.right;
+            box.bottom = room.bottom;
+            box.back = 1;
+            ID3D11DeviceContext1_CopySubresourceRegion(d3d_context, l->bitmap->resource, 0, room.left, room.top, 0,
+                    context->target.bitmap->resource, 0, &box);
+        }
+        else
+            ID3D11DeviceContext1_ClearView(d3d_context, (ID3D11View *)l->bitmap->rtv, clear, &room, 1);
+        ID3D11DeviceContext1_Release(d3d_context);
+    }
 
     l->below = context->target.bitmap;
     context->target.bitmap = l->bitmap;
 }
 
+/* MyOS (0340): bounds that end within pixels or are turned; everything is in pixels.  shape: the mask, if there is one */
+static HRESULT d2d_pushed_layer_cut(const struct d2d_pushed_layer *l, ID2D1Factory *factory, const D2D1_MATRIX_3X2_F *m,
+        ID2D1Geometry **shape)
+{
+    ID2D1RectangleGeometry *box;
+    ID2D1PathGeometry *path;
+    ID2D1GeometrySink *sink;
+    ID2D1Geometry *cut;
+    D2D1_POINT_2F p, q;
+    D2D1_RECT_F r;
+    HRESULT hr;
+
+    if ((m->_12 || m->_21) && (m->_11 || m->_22))
+    {
+        if (FAILED(hr = ID2D1Factory_CreateRectangleGeometry(factory, &l->bounds, &box)))
+            return hr;
+        hr = ID2D1Factory_CreateTransformedGeometry(factory, (ID2D1Geometry *)box, m, (ID2D1TransformedGeometry **)&cut);
+        ID2D1RectangleGeometry_Release(box);
+    }
+    else
+    {
+        d2d_point_transform(&p, m, l->bounds.left, l->bounds.top);
+        d2d_point_transform(&q, m, l->bounds.right, l->bounds.bottom);
+        d2d_rect_set(&r, min(p.x, q.x), min(p.y, q.y), max(p.x, q.x), max(p.y, q.y));
+        hr = ID2D1Factory_CreateRectangleGeometry(factory, &r, (ID2D1RectangleGeometry **)&cut);
+    }
+    if (FAILED(hr) || !*shape)
+    {
+        if (SUCCEEDED(hr))
+            *shape = cut;
+        return hr;
+    }
+
+    if (SUCCEEDED(hr = ID2D1Factory_CreatePathGeometry(factory, &path)))
+    {
+        if (SUCCEEDED(hr = ID2D1PathGeometry_Open(path, &sink)))
+        {
+            hr = ID2D1Geometry_CombineWithGeometry(*shape, cut, D2D1_COMBINE_MODE_INTERSECT, NULL, 0.1f,
+                    (ID2D1SimplifiedGeometrySink *)sink);
+            if (FAILED(ID2D1GeometrySink_Close(sink)))
+                hr = E_FAIL;
+            ID2D1GeometrySink_Release(sink);
+        }
+        if (SUCCEEDED(hr))
+        {
+            ID2D1Geometry_Release(*shape);
+            *shape = (ID2D1Geometry *)path;
+        }
+        else
+            ID2D1PathGeometry_Release(path);
+    }
+    ID2D1Geometry_Release(cut);
+    return hr;
+}
+
 static void d2d_device_context_draw_layer(struct d2d_device_context *context, const struct d2d_pushed_layer *l)
 {
+    const D2D1_ANTIALIAS_MODE antialias_mode = context->drawing_state.antialiasMode;
+    const D2D1_PRIMITIVE_BLEND blend = context->drawing_state.primitiveBlend;
     static const D2D1_MATRIX_3X2_F identity = {{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}}};
     static const D2D1_BITMAP_BRUSH_PROPERTIES1 bitmap_brush_desc = {D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP,
             D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR};
     D2D1_MATRIX_3X2_F transform = context->drawing_state.transform, m, scale = identity, brush_transform;
     float dpi_x = context->desc.dpiX, dpi_y = context->desc.dpiY;
     D2D1_BRUSH_PROPERTIES brush_desc;
+    ID2D1Geometry *shape = NULL;
     struct d2d_brush *brush;
-    ID2D1Geometry *shape;
     size_t clips;
     HRESULT hr;
 
@@ -2491,7 +2641,14 @@ static void d2d_device_context_draw_layer(struct d2d_device_context *context, co
         d2d_matrix_multiply(&m, &scale);
         hr = ID2D1Factory_CreateTransformedGeometry(context->factory, l->mask, &m, (ID2D1TransformedGeometry **)&shape);
     }
-    else
+    if (SUCCEEDED(hr) && l->cut)
+    {
+        m = l->transform;
+        d2d_matrix_multiply(&m, &scale);
+        if (FAILED(d2d_pushed_layer_cut(l, context->factory, &m, &shape)))
+            WARN("The bounds are cut at whole pixels.\n");
+    }
+    if (SUCCEEDED(hr) && !shape)
     {
         D2D1_RECT_F whole = {0.0f, 0.0f, context->pixel_size.width, context->pixel_size.height};
 
@@ -2512,12 +2669,16 @@ static void d2d_device_context_draw_layer(struct d2d_device_context *context, co
             ID2D1Brush_SetTransform(l->opacity_brush, &m);
         }
 
-        /* MyOS (0331): "copy" replaces what lies within the bounds of the layer; that is the clip it began with. */
+        /* MyOS (0331, 0340): nothing happens outside of the bounds; they are the clip it began with. */
         clips = context->clip_stack.count;
-        if (context->drawing_state.primitiveBlend == D2D1_PRIMITIVE_BLEND_COPY && l->clip_count < context->clip_stack.size)
+        if (l->clip_count < context->clip_stack.size)
             context->clip_stack.count = l->clip_count + 1;
+        context->drawing_state.primitiveBlend = l->blend;
+        context->drawing_state.antialiasMode = l->antialias_mode;
         d2d_device_context_fill_geometry(context, unsafe_impl_from_ID2D1Geometry(shape), brush,
                 unsafe_impl_from_ID2D1Brush(l->opacity_brush));
+        context->drawing_state.antialiasMode = antialias_mode;
+        context->drawing_state.primitiveBlend = blend;
         context->clip_stack.count = clips;
 
         if (l->opacity_brush)
@@ -2561,6 +2722,7 @@ static void d2d_device_context_pop_layer(struct d2d_device_context *context)
         context->own_clip.set = FALSE;
         d2d_device_context_draw_layer(context, &l);
         context->own_clip.set = own_clip;
+        d2d_device_context_keep_layer_bitmap(context, &l);
     }
     d2d_pushed_layer_free(&l);
 }
@@ -2784,7 +2946,9 @@ static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *ifac
     c = &ps_cb_data->colour_brush.u.solid.colour;
     if (colour)
         *c = *colour;
-    if (context->desc.pixelFormat.alphaMode == D2D1_ALPHA_MODE_IGNORE)
+    /* MyOS (0340): a layer says itself whether alpha counts */
+    if ((context->layer_count && context->layers[context->layer_count - 1].bitmap ? context->target.bitmap->format.alphaMode
+            : context->desc.pixelFormat.alphaMode) == D2D1_ALPHA_MODE_IGNORE)
         c->a = 1.0f;
     c->r *= c->a;
     c->g *= c->a;
@@ -2827,6 +2991,8 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_EndDraw(ID2D1DeviceContext6 
         d2d_device_context_set_error(context, D2DERR_PUSH_POP_UNBALANCED);
         d2d_device_context_forget_stacks(context);
     }
+    if (++context->spare_age == 100)    /* MyOS (0340): pictures without a layer */
+        d2d_device_context_forget_spare_layers(context);
     if (context->target.type == D2D_TARGET_COMMAND_LIST)
     {
         if (tag1)

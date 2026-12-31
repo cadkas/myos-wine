@@ -324,6 +324,13 @@ struct window_content
     HWND window;
 };
 
+/* A clip with round corners, in the coordinates of the target. */
+struct round
+{
+    D2D1_RECT_F rect;
+    float x[4], y[4];           /* top left, top right, bottom left, bottom right */
+};
+
 /* One thing to draw. */
 struct leaf
 {
@@ -337,6 +344,8 @@ struct leaf
     float opacity;
     UINT interpolation;
     BOOL tinted;                /* the surface is a mask for the colour */
+    BOOL rounded;               /* corners are missing */
+    struct round round;
 };
 
 struct target
@@ -2497,7 +2506,21 @@ struct picture
     UINT count, size;
     BOOL failed, shared;
     HWND input;                 /* the topmost part's */
+    const struct round *round;  /* what is added now lies in such a clip */
 };
+
+/* does a round corner cut anything off? */
+static BOOL round_cuts(const struct round *round, const D2D1_RECT_F *r)
+{
+    const D2D1_RECT_F *q = &round->rect;
+    UINT i;
+
+    for (i = 0; i < 4; ++i)
+        if (round->x[i] > 0.0f && round->y[i] > 0.0f && (i & 1 ? r->right > q->right - round->x[i] : r->left < q->left + round->x[i])
+                && (i & 2 ? r->bottom > q->bottom - round->y[i] : r->top < q->top + round->y[i]))
+            return TRUE;
+    return FALSE;
+}
 
 static void picture_add(struct picture *p, const struct leaf *leaf)
 {
@@ -2515,7 +2538,13 @@ static void picture_add(struct picture *p, const struct leaf *leaf)
         p->leaves = leaves;
         p->size += 16;
     }
-    p->leaves[p->count++] = *leaf;
+    p->leaves[p->count] = *leaf;
+    if (p->round && round_cuts(p->round, &leaf->clip))
+    {
+        p->leaves[p->count].rounded = TRUE;
+        p->leaves[p->count].round = *p->round;
+    }
+    ++p->count;
 }
 
 /* The size of a visual (own part + share of the parent's) and that of the room it lies in: its parent or, for a root, the
@@ -2593,7 +2622,9 @@ static D2D1_MATRIX_3X2_F visual_matrix(const struct visual *v, const struct visu
         t = parameters_matrix(v->transform);
         m = multiply(&m, &t);
     }
-    if (v->effect && v->effect->type == PARAMETERS_EFFECTS && v->effect->count)
+    /* A three-dimensional transform is an effect, too.  Microsoft's composition engine gives the place of what other compositors draw this way: the ground of a CommandBarFlyout
+     * covered its upper left quarter only on a display with 200 %. */
+    if (v->effect && (v->effect->type != PARAMETERS_EFFECTS || v->effect->count))
     {
         t = parameters_matrix(v->effect);
         m = multiply(&m, &t);
@@ -2620,7 +2651,9 @@ static void walk(struct picture *p, const struct visual *v, const struct visual 
         D2D1_RECT_F clip, float opacity, int interpolation, UINT depth)
 {
     D2D1_MATRIX_3X2_F m = visual_matrix(v, host), o;
+    const struct round *before = p->round, *round = before;
     const struct visual *child;
+    struct round corners;
     struct leaf leaf;
     D2D1_RECT_F r;
     UINT i;
@@ -2659,9 +2692,21 @@ static void walk(struct picture *p, const struct visual *v, const struct visual 
         }
         r = transform_rect(&r, &m);
         clip = intersect(&clip, &r);
+        if (v->clip_object && m._11 > 0.0f && m._22 > 0.0f && is_upright(&m))
+        {
+            corners.rect = r;
+            for (i = 0; i < 4; ++i)
+            {
+                corners.x[i] = min(max(v->clip_object->v[4 + 2 * i], 0.0f) * m._11, (r.right - r.left) / 2.0f);
+                corners.y[i] = min(max(v->clip_object->v[5 + 2 * i], 0.0f) * m._22, (r.bottom - r.top) / 2.0f);
+                if (corners.x[i] > 0.0f && corners.y[i] > 0.0f)
+                    round = &corners;
+            }
+        }
     }
     if (is_empty(&clip) || opacity <= 0.0f)
         return;
+    p->round = round;
 
     if (v->input)
         p->input = v->input;
@@ -2773,6 +2818,7 @@ static void walk(struct picture *p, const struct visual *v, const struct visual 
 
     LIST_FOR_EACH_ENTRY(child, &v->children, struct visual, entry)
         walk(p, child, host, &m, clip, opacity, interpolation, depth + 1);
+    p->round = before;
 }
 
 /* The colour behind transparent parts: what the window would show itself. */
@@ -2958,6 +3004,82 @@ static HRESULT target_make_output(struct target *t, struct renderer *renderer, U
     return S_OK;
 }
 
+/* what a clip with round corners leaves of a colour or a picture; FALSE: it has to be drawn as it is */
+static BOOL draw_rounded_leaf(struct renderer *r, const struct leaf *leaf)
+{
+    const float left = leaf->round.rect.left, top = leaf->round.rect.top, right = leaf->round.rect.right,
+            bottom = leaf->round.rect.bottom, *x = leaf->round.x, *y = leaf->round.y;
+    /* a line to the first point of each corner, then its arc to the second one */
+    const D2D1_POINT_2F lines[4] = {{right - x[1], top}, {right, bottom - y[3]}, {left + x[2], bottom}, {left, top + y[0]}};
+    const D2D1_ARC_SEGMENT arcs[4] =
+    {
+        {{right, top + y[1]}, {x[1], y[1]}, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL},
+        {{right - x[3], bottom}, {x[3], y[3]}, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL},
+        {{left, bottom - y[2]}, {x[2], y[2]}, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL},
+        {{left + x[0], top}, {x[0], y[0]}, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL},
+    };
+    static const UINT corners[4] = {1, 3, 2, 0};
+    ID2D1DeviceContext *context = r->context;
+    ID2D1GeometrySink *sink;
+    ID2D1PathGeometry *path;
+    ID2D1Brush *brush = NULL;
+    ID2D1Factory *factory;
+    ID2D1Bitmap1 *bitmap;
+    HRESULT hr;
+    UINT i;
+
+    if (leaf->tinted || !is_upright(&leaf->matrix))
+        return FALSE;
+    if (leaf->surface)
+    {
+        const D2D1_BITMAP_BRUSH_PROPERTIES1 desc = {D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP,
+                leaf->interpolation == DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_INTERPOLATION_MODE_LINEAR};
+        const D2D1_MATRIX_3X2_F start = make_matrix(1.0f, 0.0f, 0.0f, 1.0f, leaf->rect.left, leaf->rect.top);
+        const D2D1_BRUSH_PROPERTIES place = {leaf->opacity, multiply(&start, &leaf->matrix)};
+
+        if (FAILED(surface_bitmap(leaf->surface, r, &bitmap)) || !bitmap || FAILED(ID2D1DeviceContext_CreateBitmapBrush(context,
+                (ID2D1Bitmap *)bitmap, &desc, &place, (ID2D1BitmapBrush1 **)&brush)))
+            return FALSE;
+    }
+    else
+    {
+        if (FAILED(ID2D1DeviceContext_CreateSolidColorBrush(context, &leaf->color, NULL, (ID2D1SolidColorBrush **)&brush)))
+            return FALSE;
+        ID2D1Brush_SetOpacity(brush, leaf->opacity);
+    }
+
+    ID2D1DeviceContext_GetFactory(context, &factory);
+    if (SUCCEEDED(hr = ID2D1Factory_CreatePathGeometry(factory, &path)))
+    {
+        if (SUCCEEDED(hr = ID2D1PathGeometry_Open(path, &sink)))
+        {
+            ID2D1GeometrySink_BeginFigure(sink, arcs[3].point, D2D1_FIGURE_BEGIN_FILLED);
+            for (i = 0; i < 4; ++i)
+            {
+                ID2D1GeometrySink_AddLine(sink, lines[i]);
+                if (x[corners[i]] > 0.0f && y[corners[i]] > 0.0f)
+                    ID2D1GeometrySink_AddArc(sink, &arcs[i]);
+            }
+            ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+            hr = ID2D1GeometrySink_Close(sink);
+            ID2D1GeometrySink_Release(sink);
+        }
+        if (SUCCEEDED(hr))
+        {
+            ID2D1DeviceContext_PushAxisAlignedClip(context, &leaf->clip, D2D1_ANTIALIAS_MODE_ALIASED);
+            ID2D1DeviceContext_SetTransform(context, &identity);
+            ID2D1DeviceContext_SetAntialiasMode(context, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            ID2D1DeviceContext_FillGeometry(context, (ID2D1Geometry *)path, brush, NULL);
+            ID2D1DeviceContext_PopAxisAlignedClip(context);
+        }
+        ID2D1PathGeometry_Release(path);
+    }
+    ID2D1Factory_Release(factory);
+    ID2D1Brush_Release(brush);
+    return SUCCEEDED(hr);
+}
+
 static void draw_leaf(struct renderer *r, const struct leaf *leaf)
 {
     ID2D1DeviceContext *context = r->context;
@@ -2966,7 +3088,7 @@ static void draw_leaf(struct renderer *r, const struct leaf *leaf)
     BOOL whole_pixels;
     HRESULT hr;
 
-    if (leaf->window)
+    if (leaf->window || (leaf->rounded && draw_rounded_leaf(r, leaf)))
         return;
     whole_pixels = leaf->matrix._11 == 1.0f && leaf->matrix._22 == 1.0f && !leaf->matrix._12 && !leaf->matrix._21
             && leaf->matrix._31 == floorf(leaf->matrix._31) && leaf->matrix._32 == floorf(leaf->matrix._32);
@@ -3009,7 +3131,8 @@ static BOOL same_place(const struct leaf *a, const struct leaf *b)
     return a->window == b->window && a->surface == b->surface && !memcmp(&a->color, &b->color, sizeof(a->color))
             && !memcmp(&a->rect, &b->rect, sizeof(a->rect)) && !memcmp(&a->matrix, &b->matrix, sizeof(a->matrix))
             && !memcmp(&a->clip, &b->clip, sizeof(a->clip)) && a->opacity == b->opacity
-            && a->interpolation == b->interpolation && !a->tinted == !b->tinted;
+            && a->interpolation == b->interpolation && !a->tinted == !b->tinted
+            && !a->rounded == !b->rounded && (!a->rounded || !memcmp(&a->round, &b->round, sizeof(a->round)));
 }
 
 /* Windows that lie side by side in the same window may have trees, all of them: the content and, over it, the buttons of a
