@@ -334,9 +334,10 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
             frame = GetSystemMetricsForDpi((style & WS_THICKFRAME) ? SM_CXSIZEFRAME : SM_CXFIXEDFRAME, dpi) +
                     GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
             height = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
-            width = height;
-            if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) width += 2 * GetSystemMetricsForDpi(SM_CXSIZE, dpi);
-            SetRect(rect, window.right - window.left - frame - width, 1, window.right - window.left - frame, frame + height);
+            /* MyOS (0280): the window manager's buttons, 46 : 32, up to the window's right edge (userland/gui/wm.c, caption_btn_rect; there is no unseen
+             * border as on Windows 11).  Top 0 and the height as measured there: build/apptest/apps/capbtn.c */
+            width = (frame + height) * 46 / 32 * ((style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) ? 3 : 1);
+            SetRect(rect, window.right - window.left - 1 - width, 0, window.right - window.left - 1, frame + height - 1);
         }
         hr = S_OK;
         break;
