@@ -103,3 +103,11 @@
 @ stub WcsSetDefaultRenderingIntent
 @ stub WcsSetUsePerUserProfiles
 @ stub WcsTranslateColors
+# MyOS (0290)
+230 stdcall ColorProfileAddDisplayAssociation(long wstr int64 long long long)
+231 stdcall ColorProfileRemoveDisplayAssociation(long wstr int64 long long)
+232 stdcall ColorProfileSetDisplayDefaultAssociation(long wstr long long int64 long)
+233 stdcall ColorProfileGetDisplayList(long int64 long ptr ptr)
+234 stdcall ColorProfileGetDisplayDefault(long int64 long long long ptr)
+235 stdcall ColorProfileGetDisplayUserScope(int64 long ptr)
+236 stdcall ColorProfileGetDeviceCapabilities(long int64 long long ptr)
