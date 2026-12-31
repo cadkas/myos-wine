@@ -435,6 +435,30 @@ static NTSTATUS open_wow6432node_parent( HKEY *retkey, HKEY root, DWORD options,
     return status;
 }
 
+#if defined(_WIN64) && !defined(__arm64ec__)
+/* MyOS (0371): ntdll knows which keys below HKLM\Software both halves of the registry share and which ones the 32-bit half has only as a view of the 64-bit ones (the system's keys are
+ * there once); it answers a whole path with KEY_WOW64_32KEY.  The walk by name finds what somebody has written into Wow6432Node: a 64-bit setup saw next to nothing of
+ * Software\Microsoft in the 32-bit half. */
+static BOOL view_of_ntdll( HKEY root, const UNICODE_STRING *name, ACCESS_MASK access )
+{
+    static const WCHAR software[] = L"\\Registry\\Machine\\Software\\";
+    char buffer[sizeof(KEY_NAME_INFORMATION) + 600 * sizeof(WCHAR)];
+    KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)buffer;
+    DWORD len = sizeof(buffer) - sizeof(WCHAR), have, want = ARRAY_SIZE(software) - 1, part;
+
+    if (!(access & KEY_WOW64_32KEY) || !name->Length) return FALSE;
+    if (!root) return name->Length >= want * sizeof(WCHAR) && !wcsnicmp( name->Buffer, software, want );
+    if (NtQueryKey( root, KeyNameInformation, info, len, &len )) return FALSE;
+    have = info->NameLength / sizeof(WCHAR);
+    info->Name[have++] = '\\';
+    part = min( have, want );
+    if (wcsnicmp( info->Name, software, part )) return FALSE;
+    return have >= want || (name->Length >= (want - have) * sizeof(WCHAR) && !wcsnicmp( name->Buffer, software + have, want - have ));
+}
+#else
+static BOOL view_of_ntdll( HKEY root, const UNICODE_STRING *name, ACCESS_MASK access ) { return FALSE; }
+#endif
+
 /* wrapper for NtOpenKeyEx to handle Wow6432 nodes */
 static NTSTATUS open_key( HKEY *retkey, HKEY root, UNICODE_STRING *name, DWORD options, ACCESS_MASK access, BOOL create )
 {
@@ -444,6 +468,18 @@ static NTSTATUS open_key( HKEY *retkey, HKEY root, UNICODE_STRING *name, DWORD o
     BOOL was_wow6432node = TRUE;
 
     *retkey = NULL;
+
+    if (view_of_ntdll( root, name, access ))
+    {
+        OBJECT_ATTRIBUTES attr;
+
+        InitializeObjectAttributes( &attr, name, 0, root, NULL );
+        if (options & REG_OPTION_OPEN_LINK) attr.Attributes |= OBJ_OPENLINK;
+        status = NtOpenKeyEx( (HANDLE *)retkey, access, &attr, options );
+        if (status != STATUS_OBJECT_NAME_NOT_FOUND || !create) return status;
+        *retkey = NULL;                         /* its parents have to be made, too: by name */
+        status = STATUS_SUCCESS;
+    }
 
     if (!(is_win64 && (access & KEY_WOW64_32KEY)) && !create)
     {
@@ -537,7 +573,7 @@ static NTSTATUS create_key( HKEY *retkey, HKEY root, UNICODE_STRING name, ULONG 
 
     *retkey = NULL;
 
-    if (!(is_win64 && (access & KEY_WOW64_32KEY)))
+    if (!(is_win64 && (access & KEY_WOW64_32KEY)) || view_of_ntdll( root, &name, access ))
     {
         OBJECT_ATTRIBUTES attr;
 
