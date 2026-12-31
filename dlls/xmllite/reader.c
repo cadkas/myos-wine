@@ -56,23 +56,12 @@ typedef enum
 typedef enum
 {
     XmlReadResumeState_Initial,
-    XmlReadResumeState_PITarget,
     XmlReadResumeState_PIBody,
     XmlReadResumeState_CDATA,
     XmlReadResumeState_Comment,
-    XmlReadResumeState_STag,
     XmlReadResumeState_CharData,
-    XmlReadResumeState_Whitespace
+    XmlReadResumeState_Whitespace /* or character data, not known yet */
 } XmlReaderResumeState;
-
-/* saved pointer index to resume from particular input position */
-typedef enum
-{
-    XmlReadResume_Name,  /* PITarget, name for NCName, prefix for QName */
-    XmlReadResume_Local, /* local for QName */
-    XmlReadResume_Body,  /* PI body, comment text, CDATA text, CharData text */
-    XmlReadResume_Last
-} XmlReaderResume;
 
 typedef enum
 {
@@ -142,9 +131,27 @@ struct xml_encoding_data
 
 static const struct xml_encoding_data xml_encoding_map[] =
 {
+    { L"ISO-8859-1", XmlEncoding_ISO_8859_1, 28591 },
+    { L"ISO-8859-2", XmlEncoding_ISO_8859_2, 28592 },
+    { L"ISO-8859-3", XmlEncoding_ISO_8859_3, 28593 },
+    { L"ISO-8859-4", XmlEncoding_ISO_8859_4, 28594 },
+    { L"ISO-8859-5", XmlEncoding_ISO_8859_5, 28595 },
+    { L"ISO-8859-6", XmlEncoding_ISO_8859_6, 28596 },
+    { L"ISO-8859-7", XmlEncoding_ISO_8859_7, 28597 },
+    { L"ISO-8859-8", XmlEncoding_ISO_8859_8, 28598 },
+    { L"ISO-8859-9", XmlEncoding_ISO_8859_9, 28599 },
     { L"US-ASCII", XmlEncoding_USASCII, 20127 },
-    { L"UTF-16",   XmlEncoding_UTF16,   1200 },
-    { L"UTF-8",    XmlEncoding_UTF8,    CP_UTF8 },
+    { L"UTF-16", XmlEncoding_UTF16, 1200 },
+    { L"UTF-8", XmlEncoding_UTF8, CP_UTF8 },
+    { L"WINDOWS-1250", XmlEncoding_WINDOWS1250, 1250 },
+    { L"WINDOWS-1251", XmlEncoding_WINDOWS1251, 1251 },
+    { L"WINDOWS-1252", XmlEncoding_WINDOWS1252, 1252 },
+    { L"WINDOWS-1253", XmlEncoding_WINDOWS1253, 1253 },
+    { L"WINDOWS-1254", XmlEncoding_WINDOWS1254, 1254 },
+    { L"WINDOWS-1255", XmlEncoding_WINDOWS1255, 1255 },
+    { L"WINDOWS-1256", XmlEncoding_WINDOWS1256, 1256 },
+    { L"WINDOWS-1257", XmlEncoding_WINDOWS1257, 1257 },
+    { L"WINDOWS-1258", XmlEncoding_WINDOWS1258, 1258 },
 };
 
 const WCHAR *get_encoding_name(xml_encoding encoding)
@@ -188,7 +195,7 @@ typedef struct
        optimizations possible with IStream aren't implemented */
     ISequentialStream *stream;
     input_buffer *buffer;
-    unsigned int pending : 1;
+    HRESULT status; /* why there was no character */
 } xmlreaderinput;
 
 static const struct IUnknownVtbl xmlreaderinputvtbl;
@@ -277,13 +284,16 @@ typedef struct
     struct list ns;
     struct list elements;
     int chunk_read_off;
+    BOOL value_given;
+    strval body; /* text of a node, as far as it was read; start is the room there is */
+    HRESULT body_error;
+    BOOL available_only;
     strval strvalues[StringValue_Last];
     UINT depth;
     UINT max_depth;
     BOOL is_empty_element;
     struct element empty_element; /* used for empty elements without end tag <a />,
                                      and to keep <?xml reader position */
-    UINT resume[XmlReadResume_Last]; /* offsets used to resume reader */
 } xmlreader;
 
 struct input_buffer
@@ -459,11 +469,6 @@ static inline void reader_init_strvalue(UINT start, UINT len, strval *v)
     v->str = NULL;
 }
 
-static inline const char* debug_strval(const xmlreader *reader, const strval *v)
-{
-    return debugstr_wn(reader_get_strptr(reader, v), v->len);
-}
-
 /* used to initialize from constant string */
 static inline void reader_init_cstrvalue(WCHAR *str, UINT len, strval *v)
 {
@@ -503,6 +508,7 @@ static void reader_clear_elements(xmlreader *reader)
         reader_free(reader, elem);
     }
     list_init(&reader->elements);
+    reader_free_strvalued(reader, &reader->empty_element.prefix);
     reader_free_strvalued(reader, &reader->empty_element.localname);
     reader_free_strvalued(reader, &reader->empty_element.qname);
     reader->is_empty_element = FALSE;
@@ -513,7 +519,7 @@ static struct ns *reader_lookup_ns(xmlreader *reader, const strval *prefix)
     struct list *nslist = prefix ? &reader->ns : &reader->nsdef;
     struct ns *ns;
 
-    LIST_FOR_EACH_ENTRY_REV(ns, nslist, struct ns, entry) {
+    LIST_FOR_EACH_ENTRY(ns, nslist, struct ns, entry) {
         if (strval_eq(reader, prefix, &ns->prefix))
             return ns;
     }
@@ -616,7 +622,7 @@ static void reader_pop_ns_nodes(xmlreader *reader, struct element *element)
 {
     struct ns *ns, *ns2;
 
-    LIST_FOR_EACH_ENTRY_SAFE_REV(ns, ns2, &reader->ns, struct ns, entry) {
+    LIST_FOR_EACH_ENTRY_SAFE(ns, ns2, &reader->ns, struct ns, entry) {
         if (ns->element != element)
             break;
 
@@ -691,11 +697,6 @@ static void reader_set_strvalue(xmlreader *reader, XmlReaderStringValue type, co
     }
 }
 
-static inline int is_reader_pending(xmlreader *reader)
-{
-    return reader->input->pending;
-}
-
 static HRESULT init_encoded_buffer(xmlreaderinput *input, encoded_buffer *buffer)
 {
     const int initial_len = 0x2000;
@@ -731,9 +732,20 @@ HRESULT get_code_page(xml_encoding encoding, UINT *cp)
 
 xml_encoding parse_encoding_name(const WCHAR *name, int len)
 {
+    /* other names of the byte order that is usual here */
+    static const WCHAR *const utf16[] = { L"UTF-16LE", L"UCS-2", L"ISO-10646-UCS-2", L"unicode" };
+    WCHAR buffer[32];
     int min, max, n, c;
 
     if (!name) return XmlEncoding_Unknown;
+
+    if (len != -1)
+    {
+        if (len >= ARRAY_SIZE(buffer)) return XmlEncoding_Unknown;
+        memcpy(buffer, name, len * sizeof(WCHAR));
+        buffer[len] = 0;
+        name = buffer;
+    }
 
     min = 0;
     max = ARRAY_SIZE(xml_encoding_map) - 1;
@@ -742,10 +754,7 @@ xml_encoding parse_encoding_name(const WCHAR *name, int len)
     {
         n = (min+max)/2;
 
-        if (len != -1)
-            c = wcsnicmp(xml_encoding_map[n].name, name, len);
-        else
-            c = wcsicmp(xml_encoding_map[n].name, name);
+        c = wcsicmp(xml_encoding_map[n].name, name);
         if (!c)
             return xml_encoding_map[n].enc;
 
@@ -755,7 +764,36 @@ xml_encoding parse_encoding_name(const WCHAR *name, int len)
             min = n+1;
     }
 
+    for (n = 0; n < ARRAY_SIZE(utf16); n++)
+        if (!wcsicmp(utf16[n], name)) return XmlEncoding_UTF16;
+
     return XmlEncoding_Unknown;
+}
+
+/* What a document says about its encoding has to go with how it was read. */
+static HRESULT check_declared_encoding(const WCHAR *name, UINT len, UINT cp)
+{
+    static const WCHAR *const ucs4[] = { L"UTF-32", L"UCS-4", L"ISO-10646-UCS-4" };
+    const BOOL wide = cp == 1200 || cp == 1201;
+    xml_encoding enc = parse_encoding_name(name, len);
+    unsigned int i;
+
+    if (len == 8 && !wcsnicmp(name, L"UTF-16BE", len)) return cp == 1201 ? S_OK : MX_E_ENCODINGSWITCH;
+    for (i = 0; i < ARRAY_SIZE(ucs4); i++)
+        if (len == wcslen(ucs4[i]) && !wcsnicmp(name, ucs4[i], len)) return cp == 12000 || cp == 12001 ? S_OK : MX_E_ENCODINGSWITCH;
+    if (enc == XmlEncoding_Unknown) return MX_E_ENCODINGSIGNATURE;
+    return (enc == XmlEncoding_UTF16) == wide ? S_OK : MX_E_ENCODINGSWITCH;
+}
+
+/* [81] EncName ::= [A-Za-z] ([A-Za-z0-9._] | '-')* */
+static BOOL is_encoding_name(const WCHAR *name, UINT len)
+{
+    UINT i;
+
+    for (i = 0; i < len; i++)
+        if (!((name[i] >= 'A' && name[i] <= 'Z') || (name[i] >= 'a' && name[i] <= 'z') ||
+                (i && ((name[i] >= '0' && name[i] <= '9') || name[i] == '.' || name[i] == '_' || name[i] == '-')))) return FALSE;
+    return len != 0;
 }
 
 static HRESULT alloc_input_buffer(xmlreaderinput *input)
@@ -814,654 +852,6 @@ static inline HRESULT readerinput_query_for_stream(xmlreaderinput *readerinput)
         hr = IUnknown_QueryInterface(readerinput->input, &IID_ISequentialStream, (void**)&readerinput->stream);
 
     return hr;
-}
-
-/* reads a chunk to raw buffer */
-static HRESULT readerinput_growraw(xmlreaderinput *readerinput)
-{
-    encoded_buffer *buffer = &readerinput->buffer->encoded;
-    /* to make sure aligned length won't exceed allocated length */
-    ULONG len = buffer->allocated - buffer->written - 4;
-    ULONG read;
-    HRESULT hr;
-
-    /* always try to get aligned to 4 bytes, so the only case we can get partially read characters is
-       variable width encodings like UTF-8 */
-    len = (len + 3) & ~3;
-    /* try to use allocated space or grow */
-    if (buffer->allocated - buffer->written < len)
-    {
-        buffer->allocated *= 2;
-        buffer->data = readerinput_realloc(readerinput, buffer->data, buffer->allocated);
-        len = buffer->allocated - buffer->written;
-    }
-
-    read = 0;
-    hr = ISequentialStream_Read(readerinput->stream, buffer->data + buffer->written, len, &read);
-    TRACE("written=%d, alloc=%d, requested=%ld, read=%ld, ret=%#lx\n", buffer->written, buffer->allocated, len, read, hr);
-    readerinput->pending = hr == E_PENDING;
-    if (FAILED(hr)) return hr;
-    buffer->written += read;
-    if (!buffer->written)
-        return MX_E_INPUTEND;
-
-    return hr;
-}
-
-/* grows UTF-16 buffer so it has at least 'length' WCHAR chars free on return */
-static void readerinput_grow(xmlreaderinput *readerinput, int length)
-{
-    encoded_buffer *buffer = &readerinput->buffer->utf16;
-
-    length *= sizeof(WCHAR);
-    /* grow if needed, plus 4 bytes to be sure null terminator will fit in */
-    if (buffer->allocated < buffer->written + length + 4)
-    {
-        int grown_size = max(2*buffer->allocated, buffer->allocated + length);
-        buffer->data = readerinput_realloc(readerinput, buffer->data, grown_size);
-        buffer->allocated = grown_size;
-    }
-}
-
-static inline BOOL readerinput_is_utf8(xmlreaderinput *readerinput)
-{
-    static const char startA[] = {'<','?'};
-    static const char commentA[] = {'<','!'};
-    encoded_buffer *buffer = &readerinput->buffer->encoded;
-    unsigned char *ptr = (unsigned char*)buffer->data;
-
-    return !memcmp(buffer->data, startA, sizeof(startA)) ||
-           !memcmp(buffer->data, commentA, sizeof(commentA)) ||
-           /* test start byte */
-           (ptr[0] == '<' &&
-            (
-             (ptr[1] && (ptr[1] <= 0x7f)) ||
-             (buffer->data[1] >> 5) == 0x6  || /* 2 bytes */
-             (buffer->data[1] >> 4) == 0xe  || /* 3 bytes */
-             (buffer->data[1] >> 3) == 0x1e)   /* 4 bytes */
-           );
-}
-
-static HRESULT readerinput_detectencoding(xmlreaderinput *readerinput, xml_encoding *enc)
-{
-    encoded_buffer *buffer = &readerinput->buffer->encoded;
-    static const char utf8bom[] = {0xef,0xbb,0xbf};
-    static const char utf16lebom[] = {0xff,0xfe};
-    WCHAR *ptrW;
-
-    *enc = XmlEncoding_Unknown;
-
-    if (buffer->written <= 3)
-    {
-        HRESULT hr = readerinput_growraw(readerinput);
-        if (FAILED(hr)) return hr;
-        if (buffer->written < 3) return MX_E_INPUTEND;
-    }
-
-    ptrW = (WCHAR *)buffer->data;
-    /* try start symbols if we have enough data to do that, input buffer should contain
-       first chunk already */
-    if (readerinput_is_utf8(readerinput))
-        *enc = XmlEncoding_UTF8;
-    else if (*ptrW == '<')
-    {
-        ptrW++;
-        if (*ptrW == '?' || *ptrW == '!' || is_namestartchar(*ptrW))
-            *enc = XmlEncoding_UTF16;
-    }
-    /* try with BOM now */
-    else if (!memcmp(buffer->data, utf8bom, sizeof(utf8bom)))
-    {
-        buffer->cur += sizeof(utf8bom);
-        *enc = XmlEncoding_UTF8;
-    }
-    else if (!memcmp(buffer->data, utf16lebom, sizeof(utf16lebom)))
-    {
-        buffer->cur += sizeof(utf16lebom);
-        *enc = XmlEncoding_UTF16;
-    }
-
-    return S_OK;
-}
-
-static int readerinput_get_utf8_convlen(xmlreaderinput *readerinput)
-{
-    encoded_buffer *buffer = &readerinput->buffer->encoded;
-    int len = buffer->written;
-
-    assert(len);
-
-    /* complete single byte char */
-    if (!(buffer->data[len-1] & 0x80)) return len;
-
-    /* find start byte of multibyte char */
-    while (--len && !(buffer->data[len] & 0xc0))
-        ;
-
-    return len;
-}
-
-/* Returns byte length of complete char sequence for buffer code page,
-   it's relative to current buffer position which is currently used for BOM handling
-   only. */
-static int readerinput_get_convlen(xmlreaderinput *readerinput)
-{
-    encoded_buffer *buffer = &readerinput->buffer->encoded;
-    int len;
-
-    if (readerinput->buffer->code_page == CP_UTF8)
-        len = readerinput_get_utf8_convlen(readerinput);
-    else
-        len = buffer->written;
-
-    TRACE("%d\n", len - buffer->cur);
-    return len - buffer->cur;
-}
-
-/* It's possible that raw buffer has some leftovers from last conversion - some char
-   sequence that doesn't represent a full code point. Length argument should be calculated with
-   readerinput_get_convlen(), if it's -1 it will be calculated here. */
-static void readerinput_shrinkraw(xmlreaderinput *readerinput, int len)
-{
-    encoded_buffer *buffer = &readerinput->buffer->encoded;
-
-    if (len == -1)
-        len = readerinput_get_convlen(readerinput);
-
-    assert(len >= 0);
-    memmove(buffer->data, buffer->data + buffer->cur + (buffer->written - len), len);
-    /* everything below cur is lost too */
-    buffer->written -= len + buffer->cur;
-    /* after this point we don't need cur offset really,
-       it's used only to mark where actual data begins when first chunk is read */
-    buffer->cur = 0;
-}
-
-static void fixup_buffer_cr(encoded_buffer *buffer, int off)
-{
-    BOOL prev_cr = buffer->prev_cr;
-    const WCHAR *src;
-    WCHAR *dest;
-
-    src = dest = (WCHAR*)buffer->data + off;
-    while ((const char*)src < buffer->data + buffer->written)
-    {
-        if (*src == '\r')
-        {
-            *dest++ = '\n';
-            src++;
-            prev_cr = TRUE;
-            continue;
-        }
-        if(prev_cr && *src == '\n')
-            src++;
-        else
-            *dest++ = *src++;
-        prev_cr = FALSE;
-    }
-
-    buffer->written = (char*)dest - buffer->data;
-    buffer->prev_cr = prev_cr;
-    *dest = 0;
-}
-
-/* note that raw buffer content is kept */
-static void readerinput_switchencoding(xmlreaderinput *readerinput, xml_encoding enc)
-{
-    encoded_buffer *src = &readerinput->buffer->encoded;
-    encoded_buffer *dest = &readerinput->buffer->utf16;
-    int len, dest_len;
-    UINT cp = ~0u;
-    HRESULT hr;
-    WCHAR *ptr;
-
-    hr = get_code_page(enc, &cp);
-    if (FAILED(hr)) return;
-
-    readerinput->buffer->code_page = cp;
-    len = readerinput_get_convlen(readerinput);
-
-    TRACE("switching to cp %d\n", cp);
-
-    /* just copy in this case */
-    if (enc == XmlEncoding_UTF16)
-    {
-        readerinput_grow(readerinput, len);
-        memcpy(dest->data, src->data + src->cur, len);
-        dest->written += len;
-    }
-    else
-    {
-        dest_len = MultiByteToWideChar(cp, 0, src->data + src->cur, len, NULL, 0);
-        readerinput_grow(readerinput, dest_len);
-        ptr = (WCHAR*)dest->data;
-        MultiByteToWideChar(cp, 0, src->data + src->cur, len, ptr, dest_len);
-        ptr[dest_len] = 0;
-        dest->written += dest_len*sizeof(WCHAR);
-    }
-
-    fixup_buffer_cr(dest, 0);
-}
-
-/* shrinks parsed data a buffer begins with */
-static void reader_shrink(xmlreader *reader)
-{
-    encoded_buffer *buffer = &reader->input->buffer->utf16;
-
-    /* avoid to move too often using threshold shrink length */
-    if (buffer->cur*sizeof(WCHAR) > buffer->written / 2)
-    {
-        buffer->written -= buffer->cur*sizeof(WCHAR);
-        memmove(buffer->data, (WCHAR*)buffer->data + buffer->cur, buffer->written);
-        buffer->cur = 0;
-        *(WCHAR*)&buffer->data[buffer->written] = 0;
-    }
-}
-
-/* This is a normal way for reader to get new data converted from raw buffer to utf16 buffer.
-   It won't attempt to shrink but will grow destination buffer if needed */
-static HRESULT reader_more(xmlreader *reader)
-{
-    xmlreaderinput *readerinput = reader->input;
-    encoded_buffer *src = &readerinput->buffer->encoded;
-    encoded_buffer *dest = &readerinput->buffer->utf16;
-    UINT cp = readerinput->buffer->code_page;
-    int len, dest_len, prev_len;
-    HRESULT hr;
-    WCHAR *ptr;
-
-    /* get some raw data from stream first */
-    if (FAILED(hr = readerinput_growraw(readerinput)))
-        return hr;
-
-    len = readerinput_get_convlen(readerinput);
-    prev_len = dest->written / sizeof(WCHAR);
-
-    /* just copy for UTF-16 case */
-    if (cp == 1200)
-    {
-        readerinput_grow(readerinput, len);
-        memcpy(dest->data + dest->written, src->data + src->cur, len);
-        dest->written += len;
-    }
-    else
-    {
-        dest_len = MultiByteToWideChar(cp, 0, src->data + src->cur, len, NULL, 0);
-        readerinput_grow(readerinput, dest_len);
-        ptr = (WCHAR*)(dest->data + dest->written);
-        MultiByteToWideChar(cp, 0, src->data + src->cur, len, ptr, dest_len);
-        ptr[dest_len] = 0;
-        dest->written += dest_len*sizeof(WCHAR);
-        /* get rid of processed data */
-        readerinput_shrinkraw(readerinput, len);
-    }
-
-    fixup_buffer_cr(dest, prev_len);
-    return hr;
-}
-
-static inline UINT reader_get_cur(xmlreader *reader)
-{
-    return reader->input->buffer->utf16.cur;
-}
-
-static inline WCHAR *reader_get_ptr(xmlreader *reader)
-{
-    encoded_buffer *buffer = &reader->input->buffer->utf16;
-    WCHAR *ptr = (WCHAR*)buffer->data + buffer->cur;
-    if (!*ptr) reader_more(reader);
-    return (WCHAR*)buffer->data + buffer->cur;
-}
-
-static int reader_cmp(xmlreader *reader, const WCHAR *str)
-{
-    int i=0;
-    const WCHAR *ptr = reader_get_ptr(reader);
-    while (str[i])
-    {
-        if (!ptr[i])
-        {
-            reader_more(reader);
-            ptr = reader_get_ptr(reader);
-        }
-        if (str[i] != ptr[i])
-            return ptr[i] - str[i];
-        i++;
-    }
-    return 0;
-}
-
-static void reader_update_position(xmlreader *reader, WCHAR ch)
-{
-    if (ch == '\r')
-        reader->position.line_position = 1;
-    else if (ch == '\n')
-    {
-        reader->position.line_number++;
-        reader->position.line_position = 1;
-    }
-    else
-        reader->position.line_position++;
-}
-
-/* moves cursor n WCHARs forward */
-static void reader_skipn(xmlreader *reader, int n)
-{
-    encoded_buffer *buffer = &reader->input->buffer->utf16;
-    const WCHAR *ptr;
-
-    while (*(ptr = reader_get_ptr(reader)) && n--)
-    {
-        reader_update_position(reader, *ptr);
-        buffer->cur++;
-    }
-}
-
-/* [3] S ::= (#x20 | #x9 | #xD | #xA)+ */
-static int reader_skipspaces(xmlreader *reader)
-{
-    const WCHAR *ptr = reader_get_ptr(reader);
-    UINT start = reader_get_cur(reader);
-
-    while (is_wchar_space(*ptr))
-    {
-        reader_skipn(reader, 1);
-        ptr = reader_get_ptr(reader);
-    }
-
-    return reader_get_cur(reader) - start;
-}
-
-/* [26] VersionNum ::= '1.' [0-9]+ */
-static HRESULT reader_parse_versionnum(xmlreader *reader, strval *val)
-{
-    WCHAR *ptr, *ptr2;
-    UINT start;
-
-    if (reader_cmp(reader, L"1.")) return WC_E_XMLDECL;
-
-    start = reader_get_cur(reader);
-    /* skip "1." */
-    reader_skipn(reader, 2);
-
-    ptr2 = ptr = reader_get_ptr(reader);
-    while (*ptr >= '0' && *ptr <= '9')
-    {
-        reader_skipn(reader, 1);
-        ptr = reader_get_ptr(reader);
-    }
-
-    if (ptr2 == ptr) return WC_E_DIGIT;
-    reader_init_strvalue(start, reader_get_cur(reader)-start, val);
-    TRACE("version=%s\n", debug_strval(reader, val));
-    return S_OK;
-}
-
-/* [25] Eq ::= S? '=' S? */
-static HRESULT reader_parse_eq(xmlreader *reader)
-{
-    reader_skipspaces(reader);
-    if (reader_cmp(reader, L"=")) return WC_E_EQUAL;
-    /* skip '=' */
-    reader_skipn(reader, 1);
-    reader_skipspaces(reader);
-    return S_OK;
-}
-
-static BOOL reader_is_quote(xmlreader *reader)
-{
-    return !reader_cmp(reader, L"\'") || !reader_cmp(reader, L"\"");
-}
-
-/* [24] VersionInfo ::= S 'version' Eq ("'" VersionNum "'" | '"' VersionNum '"') */
-static HRESULT reader_parse_versioninfo(xmlreader *reader)
-{
-    struct reader_position position;
-    strval val, name;
-    HRESULT hr;
-
-    if (!reader_skipspaces(reader)) return WC_E_WHITESPACE;
-
-    position = reader->position;
-    if (reader_cmp(reader, L"version")) return WC_E_XMLDECL;
-    reader_init_strvalue(reader_get_cur(reader), 7, &name);
-    /* skip 'version' */
-    reader_skipn(reader, 7);
-
-    hr = reader_parse_eq(reader);
-    if (FAILED(hr)) return hr;
-
-    if (!reader_is_quote(reader))
-        return WC_E_QUOTE;
-    /* skip "'"|'"' */
-    reader_skipn(reader, 1);
-
-    hr = reader_parse_versionnum(reader, &val);
-    if (FAILED(hr)) return hr;
-
-    if (!reader_is_quote(reader))
-        return WC_E_QUOTE;
-
-    /* skip "'"|'"' */
-    reader_skipn(reader, 1);
-
-    return reader_add_attr(reader, NULL, &name, NULL, &val, &position, 0);
-}
-
-/* ([A-Za-z0-9._] | '-') */
-static inline BOOL is_wchar_encname(WCHAR ch)
-{
-    return ((ch >= 'A' && ch <= 'Z') ||
-            (ch >= 'a' && ch <= 'z') ||
-            (ch >= '0' && ch <= '9') ||
-            (ch == '.') || (ch == '_') ||
-            (ch == '-'));
-}
-
-/* [81] EncName ::= [A-Za-z] ([A-Za-z0-9._] | '-')* */
-static HRESULT reader_parse_encname(xmlreader *reader, strval *val)
-{
-    WCHAR *start = reader_get_ptr(reader), *ptr;
-    xml_encoding enc;
-    int len;
-
-    if ((*start < 'A' || *start > 'Z') && (*start < 'a' || *start > 'z'))
-        return WC_E_ENCNAME;
-
-    val->start = reader_get_cur(reader);
-
-    ptr = start;
-    while (is_wchar_encname(*++ptr))
-        ;
-
-    len = ptr - start;
-    enc = parse_encoding_name(start, len);
-    TRACE("encoding name %s\n", debugstr_wn(start, len));
-    val->str = start;
-    val->len = len;
-
-    if (enc == XmlEncoding_Unknown)
-        return WC_E_ENCNAME;
-
-    /* skip encoding name */
-    reader_skipn(reader, len);
-    return S_OK;
-}
-
-/* [80] EncodingDecl ::= S 'encoding' Eq ('"' EncName '"' | "'" EncName "'" ) */
-static HRESULT reader_parse_encdecl(xmlreader *reader, BOOL *spaces)
-{
-    struct reader_position position;
-    strval name, val;
-    HRESULT hr;
-
-    if (!(*spaces = reader_skipspaces(reader))) return S_FALSE;
-
-    position = reader->position;
-    if (reader_cmp(reader, L"encoding")) return S_FALSE;
-    name.str = reader_get_ptr(reader);
-    name.start = reader_get_cur(reader);
-    name.len = 8;
-    /* skip 'encoding' */
-    reader_skipn(reader, 8);
-
-    hr = reader_parse_eq(reader);
-    if (FAILED(hr)) return hr;
-
-    if (!reader_is_quote(reader))
-        return WC_E_QUOTE;
-    /* skip "'"|'"' */
-    reader_skipn(reader, 1);
-
-    hr = reader_parse_encname(reader, &val);
-    if (FAILED(hr)) return hr;
-
-    if (!reader_is_quote(reader))
-        return WC_E_QUOTE;
-
-    /* skip "'"|'"' */
-    reader_skipn(reader, 1);
-    *spaces = FALSE;
-
-    return reader_add_attr(reader, NULL, &name, NULL, &val, &position, 0);
-}
-
-/* [32] SDDecl ::= S 'standalone' Eq (("'" ('yes' | 'no') "'") | ('"' ('yes' | 'no') '"')) */
-static HRESULT reader_parse_sddecl(xmlreader *reader, BOOL spaces)
-{
-    struct reader_position position;
-    strval name, val;
-    UINT start;
-    HRESULT hr;
-
-    if (!spaces && !reader_skipspaces(reader)) return S_FALSE;
-
-    position = reader->position;
-    if (reader_cmp(reader, L"standalone")) return S_FALSE;
-    reader_init_strvalue(reader_get_cur(reader), 10, &name);
-    /* skip 'standalone' */
-    reader_skipn(reader, 10);
-
-    hr = reader_parse_eq(reader);
-    if (FAILED(hr)) return hr;
-
-    if (!reader_is_quote(reader))
-        return WC_E_QUOTE;
-    /* skip "'"|'"' */
-    reader_skipn(reader, 1);
-
-    if (reader_cmp(reader, L"yes") && reader_cmp(reader, L"no"))
-        return WC_E_XMLDECL;
-
-    start = reader_get_cur(reader);
-    /* skip 'yes'|'no' */
-    reader_skipn(reader, reader_cmp(reader, L"yes") ? 2 : 3);
-    reader_init_strvalue(start, reader_get_cur(reader)-start, &val);
-    TRACE("standalone=%s\n", debug_strval(reader, &val));
-
-    if (!reader_is_quote(reader))
-        return WC_E_QUOTE;
-    /* skip "'"|'"' */
-    reader_skipn(reader, 1);
-
-    return reader_add_attr(reader, NULL, &name, NULL, &val, &position, 0);
-}
-
-/* [23] XMLDecl ::= '<?xml' VersionInfo EncodingDecl? SDDecl? S? '?>' */
-static HRESULT reader_parse_xmldecl(xmlreader *reader)
-{
-    struct reader_position position;
-    BOOL spaces;
-    HRESULT hr;
-
-    if (reader_cmp(reader, L"<?xml "))
-        return S_FALSE;
-
-    reader_skipn(reader, 2);
-    position = reader->position;
-    reader_skipn(reader, 3);
-    hr = reader_parse_versioninfo(reader);
-    if (FAILED(hr))
-        return hr;
-
-    if (FAILED(hr = reader_parse_encdecl(reader, &spaces)))
-        return hr;
-
-    if (FAILED(hr = reader_parse_sddecl(reader, spaces)))
-        return hr;
-
-    reader_skipspaces(reader);
-    if (reader_cmp(reader, L"?>"))
-        return WC_E_XMLDECL;
-
-    /* skip '?>' */
-    reader_skipn(reader, 2);
-
-    reader->nodetype = XmlNodeType_XmlDeclaration;
-    reader->empty_element.position = position;
-    reader_set_strvalue(reader, StringValue_LocalName, &strval_xml);
-    reader_set_strvalue(reader, StringValue_QualifiedName, &strval_xml);
-
-    return S_OK;
-}
-
-/* [15] Comment ::= '<!--' ((Char - '-') | ('-' (Char - '-')))* '-->' */
-static HRESULT reader_parse_comment(xmlreader *reader)
-{
-    WCHAR *ptr;
-    UINT start;
-
-    if (reader->resumestate == XmlReadResumeState_Comment)
-    {
-        start = reader->resume[XmlReadResume_Body];
-        ptr = reader_get_ptr(reader);
-    }
-    else
-    {
-        /* skip '<!--' */
-        reader_skipn(reader, 4);
-        reader_shrink(reader);
-        ptr = reader_get_ptr(reader);
-        start = reader_get_cur(reader);
-        reader->nodetype = XmlNodeType_Comment;
-        reader->resume[XmlReadResume_Body] = start;
-        reader->resumestate = XmlReadResumeState_Comment;
-        reader_set_strvalue(reader, StringValue_Value, NULL);
-    }
-
-    /* will exit when there's no more data, it won't attempt to
-       read more from stream */
-    while (*ptr)
-    {
-        if (ptr[0] == '-')
-        {
-            if (ptr[1] == '-')
-            {
-                if (ptr[2] == '>')
-                {
-                    strval value;
-
-                    reader_init_strvalue(start, reader_get_cur(reader)-start, &value);
-                    TRACE("%s\n", debug_strval(reader, &value));
-
-                    /* skip rest of markup '->' */
-                    reader_skipn(reader, 3);
-
-                    reader_set_strvalue(reader, StringValue_Value, &value);
-                    reader->resume[XmlReadResume_Body] = 0;
-                    reader->resumestate = XmlReadResumeState_Initial;
-                    return S_OK;
-                }
-                else
-                    return WC_E_COMMENT;
-            }
-        }
-
-        reader_skipn(reader, 1);
-        ptr++;
-    }
-
-    return S_OK;
 }
 
 /* [13] PubidChar ::= #x20 | #xD | #xA | [a-zA-Z0-9] | [-'()+,./:=?;!*#@$_%] */
@@ -1540,1003 +930,1310 @@ static XmlNodeType reader_get_nodetype(const xmlreader *reader)
     return reader->attr ? XmlNodeType_Attribute : reader->nodetype;
 }
 
-/* [4] NameStartChar ::= ":" | [A-Z] | "_" | [a-z] | [#xC0-#xD6] | [#xD8-#xF6] | [#xF8-#x2FF] | [#x370-#x37D] |
-                            [#x37F-#x1FFF] | [#x200C-#x200D] | [#x2070-#x218F] | [#x2C00-#x2FEF] | [#x3001-#xD7FF] |
-                            [#xF900-#xFDCF] | [#xFDF0-#xFFFD] | [#x10000-#xEFFFF]
-   [4a] NameChar ::= NameStartChar | "-" | "." | [0-9] | #xB7 | [#x0300-#x036F] | [#x203F-#x2040]
-   [5]  Name     ::= NameStartChar (NameChar)* */
-static HRESULT reader_parse_name(xmlreader *reader, strval *name)
+/* reads a chunk to raw buffer */
+static HRESULT readerinput_growraw(xmlreaderinput *readerinput)
 {
+    encoded_buffer *buffer = &readerinput->buffer->encoded;
+    ULONG len, read = 0;
+    HRESULT hr;
+
+    /* what is left over from the last conversion is less than one character, normally there is a lot of room */
+    if (buffer->allocated - buffer->written < 0x100)
+    {
+        char *data = readerinput_realloc(readerinput, buffer->data, buffer->allocated * 2);
+        if (!data) return E_OUTOFMEMORY;
+        buffer->data = data;
+        buffer->allocated *= 2;
+    }
+
+    len = (buffer->allocated - buffer->written) & ~3;
+    hr = ISequentialStream_Read(readerinput->stream, buffer->data + buffer->written, len, &read);
+    TRACE("written=%d, alloc=%d, requested=%ld, read=%ld, ret=%#lx\n", buffer->written, buffer->allocated, len, read, hr);
+    if (FAILED(hr)) return hr;
+    if (!read) return MX_E_INPUTEND;
+    buffer->written += min(read, len);
+    return S_OK;
+}
+
+/* grows UTF-16 buffer so it has at least 'length' WCHAR chars free on return, and room for a null */
+static HRESULT readerinput_grow(xmlreaderinput *readerinput, unsigned int length)
+{
+    encoded_buffer *buffer = &readerinput->buffer->utf16;
+    unsigned int size = buffer->written + (length + 2) * sizeof(WCHAR);
+
+    if (buffer->allocated < size)
+    {
+        char *data;
+
+        size = max(2 * buffer->allocated, size);
+        if (!(data = readerinput_realloc(readerinput, buffer->data, size))) return E_OUTOFMEMORY;
+        buffer->data = data;
+        buffer->allocated = size;
+    }
+    return S_OK;
+}
+
+/* No character of a document; stands for bytes that are none in the encoding of the input, and for a null,
+   so that a null in the converted text is always its end. */
+#define BAD_CHAR 0xffff
+
+/* Converts as many whole characters as there are. Returns the number of bytes used up. */
+static unsigned int decode_utf8(const BYTE *src, unsigned int len, WCHAR *dst, unsigned int *count)
+{
+    static const unsigned int least[] = { 0, 0, 0x80, 0x800, 0x10000 };
+    unsigned int i = 0, n = 0;
+
+    while (i < len)
+    {
+        unsigned int c = src[i], k, size;
+
+        if (c < 0x80)
+        {
+            dst[n++] = c ? c : BAD_CHAR;
+            i++;
+            continue;
+        }
+
+        size = c < 0xc2 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : c < 0xf5 ? 4 : 1;
+        c &= 0xff >> (size + 1);
+        for (k = 1; k < size && i + k < len; k++)
+        {
+            if ((src[i + k] & 0xc0) != 0x80) break;
+            c = c << 6 | (src[i + k] & 0x3f);
+        }
+        if (k < size && i + k == len) break; /* the rest is still to come */
+
+        if (size == 1 || k < size || c < least[size] || c > 0x10ffff || (c >= 0xd800 && c < 0xe000))
+            dst[n++] = BAD_CHAR;
+        else if (c >= 0x10000)
+        {
+            dst[n++] = 0xd800 + ((c - 0x10000) >> 10);
+            dst[n++] = 0xdc00 + (c & 0x3ff);
+        }
+        else
+            dst[n++] = c;
+        i += k;
+    }
+
+    *count = n;
+    return i;
+}
+
+static HRESULT decode(UINT cp, const BYTE *src, unsigned int len, WCHAR *dst, unsigned int *used, unsigned int *count)
+{
+    unsigned int i, n = 0, c;
+
+    switch (cp)
+    {
+    case CP_UTF8:
+        *used = decode_utf8(src, len, dst, count);
+        return S_OK;
+    case 1200:
+    case 1201: /* the other byte order */
+        for (i = 0; i + 1 < len; i += 2)
+        {
+            c = cp == 1200 ? src[i] | src[i + 1] << 8 : src[i] << 8 | src[i + 1];
+            dst[n++] = c ? c : BAD_CHAR;
+        }
+        break;
+    case 12000:
+    case 12001:
+        for (i = 0; i + 3 < len; i += 4)
+        {
+            c = cp == 12000 ? src[i] | src[i + 1] << 8 | src[i + 2] << 16 | (UINT)src[i + 3] << 24 :
+                    (UINT)src[i] << 24 | src[i + 1] << 16 | src[i + 2] << 8 | src[i + 3];
+            if (!c || c > 0x10ffff || (c >= 0xd800 && c < 0xe000)) dst[n++] = BAD_CHAR;
+            else if (c >= 0x10000)
+            {
+                dst[n++] = 0xd800 + ((c - 0x10000) >> 10);
+                dst[n++] = 0xdc00 + (c & 0x3ff);
+            }
+            else dst[n++] = c;
+        }
+        break;
+    case 20127:
+        for (i = 0; i < len; i++) dst[n++] = (src[i] & 0x7f) ? src[i] & 0x7f : BAD_CHAR;
+        break;
+    default: /* one byte for each character */
+        i = len;
+        if (len && !(n = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, (const char *)src, len, dst, len)))
+            return HRESULT_FROM_WIN32(GetLastError());
+        for (c = 0; c < n; c++) if (!dst[c]) dst[c] = BAD_CHAR;
+        break;
+    }
+
+    *used = i;
+    *count = n;
+    return S_OK;
+}
+
+/* Line ends are one character, however they are written. */
+static unsigned int normalize_line_ends(encoded_buffer *buffer, WCHAR *str, unsigned int count)
+{
+    unsigned int i, n = 0;
+
+    for (i = 0; i < count; i++)
+    {
+        if (str[i] == '\n' && buffer->prev_cr)
+        {
+            buffer->prev_cr = FALSE;
+            continue;
+        }
+        buffer->prev_cr = str[i] == '\r';
+        str[n++] = buffer->prev_cr ? '\n' : str[i];
+    }
+    return n;
+}
+
+/* Appends what the raw buffer holds to the UTF-16 one. */
+static HRESULT readerinput_convert(xmlreaderinput *readerinput)
+{
+    encoded_buffer *src = &readerinput->buffer->encoded, *dst = &readerinput->buffer->utf16;
+    unsigned int len = src->written - src->cur, used, count;
     WCHAR *ptr;
-    UINT start;
+    HRESULT hr;
 
-    if (reader->resume[XmlReadResume_Name])
-    {
-        start = reader->resume[XmlReadResume_Name];
-        ptr = reader_get_ptr(reader);
-    }
-    else
-    {
-        ptr = reader_get_ptr(reader);
-        start = reader_get_cur(reader);
-        if (!is_namestartchar(*ptr)) return WC_E_NAMECHARACTER;
-    }
+    /* no encoding has more characters than bytes */
+    if (FAILED(hr = readerinput_grow(readerinput, len))) return hr;
+    ptr = (WCHAR *)(dst->data + dst->written);
+    if (FAILED(hr = decode(readerinput->buffer->code_page, (const BYTE *)src->data + src->cur, len, ptr, &used, &count)))
+        return hr;
+    count = normalize_line_ends(dst, ptr, count);
+    dst->written += count * sizeof(WCHAR);
+    ptr[count] = 0;
 
-    while (is_namechar(*ptr))
-    {
-        reader_skipn(reader, 1);
-        ptr = reader_get_ptr(reader);
-    }
+    src->written = len - used;
+    memmove(src->data, src->data + src->cur + used, src->written);
+    src->cur = 0;
+    return S_OK;
+}
 
-    if (is_reader_pending(reader))
-    {
-        reader->resume[XmlReadResume_Name] = start;
-        return E_PENDING;
-    }
-    else
-        reader->resume[XmlReadResume_Name] = 0;
+/* At least one more character of the document; MX_E_INPUTEND if there is none. */
+static HRESULT readerinput_more(xmlreaderinput *readerinput)
+{
+    encoded_buffer *dst = &readerinput->buffer->utf16;
+    const unsigned int had = dst->written;
+    HRESULT hr;
 
-    reader_init_strvalue(start, reader_get_cur(reader)-start, name);
-    TRACE("name %s:%d\n", debug_strval(reader, name), name->len);
+    do
+    {
+        if (FAILED(hr = readerinput_growraw(readerinput)))
+        {
+            /* a piece of a character is left */
+            if (hr == MX_E_INPUTEND && readerinput->buffer->encoded.written) hr = MX_E_ENCODINGSIGNATURE;
+            return hr;
+        }
+        if (FAILED(hr = readerinput_convert(readerinput))) return hr;
+    }
+    while (dst->written == had);
 
     return S_OK;
 }
 
-/* [17] PITarget ::= Name - (('X' | 'x') ('M' | 'm') ('L' | 'l')) */
-static HRESULT reader_parse_pitarget(xmlreader *reader, strval *target)
+/* The declaration names the encoding everything that follows is in. All bytes of it have to be there. */
+static HRESULT readerinput_get_declaration(xmlreaderinput *readerinput, unsigned int width)
 {
-    static const strval xmlval = { (WCHAR *)L"xml", 3 };
-    strval name;
-    WCHAR *ptr;
+    static const char start[] = {'<','?','x','m','l'};
+    encoded_buffer *buffer = &readerinput->buffer->encoded;
     HRESULT hr;
+
+    for (;;)
+    {
+        const char *data = buffer->data + buffer->cur;
+        const unsigned int count = (buffer->written - buffer->cur) / width;
+        unsigned int i;
+
+        for (i = 0; i < count && i < ARRAY_SIZE(start); i++)
+            if (data[i * width] != start[i]) return S_OK;
+        for (; i < count; i++)
+            if (data[i * width] == '>') return S_OK;
+        if (FAILED(hr = readerinput_growraw(readerinput))) return hr == MX_E_INPUTEND ? S_OK : hr;
+    }
+}
+
+static UINT readerinput_get_declared_codepage(xmlreaderinput *readerinput)
+{
+    encoded_buffer *buffer = &readerinput->buffer->encoded;
+    const char *ptr = buffer->data + buffer->cur, *end = buffer->data + buffer->written;
+    WCHAR name[32];
+    unsigned int len = 0;
+    xml_encoding enc;
+    char quote;
+
+    if (end - ptr < 6 || memcmp(ptr, "<?xml", 5)) return 0;
+    for (;; ptr++)
+    {
+        if (end - ptr < 10 || *ptr == '>') return 0;
+        if (is_wchar_space(*ptr) && !memcmp(ptr + 1, "encoding", 8)) break;
+    }
+    for (ptr += 9; ptr < end && is_wchar_space(*ptr); ptr++) ;
+    if (ptr == end || *ptr++ != '=') return 0;
+    for (; ptr < end && is_wchar_space(*ptr); ptr++) ;
+    if (ptr == end || ((quote = *ptr++) != '"' && quote != '\'')) return 0;
+    while (ptr < end && *ptr != quote && len < ARRAY_SIZE(name) - 1) name[len++] = *ptr++;
+    name[len] = 0;
+    enc = parse_encoding_name(name, -1);
+    return enc == XmlEncoding_Unknown || enc == XmlEncoding_UTF16 ? 0 : xml_encoding_map[enc].cp;
+}
+
+/* The first bytes tell the encoding: a mark, or how the '<' looks. */
+static HRESULT readerinput_detect_encoding(xmlreaderinput *readerinput)
+{
+    static const struct { BYTE bytes[4]; unsigned int len, skip; UINT cp; } marks[] =
+    {
+        { { 0xef, 0xbb, 0xbf }, 3, 3, CP_UTF8 },
+        { { 0xff, 0xfe }, 2, 2, 1200 },
+        { { 0xfe, 0xff }, 2, 2, 1201 },
+        { { '<', 0, 0, 0 }, 4, 0, 12000 },
+        { { 0, 0, 0, '<' }, 4, 0, 12001 },
+        { { '<', 0 }, 2, 0, 1200 },
+        { { 0, '<' }, 2, 0, 1201 },
+    };
+    encoded_buffer *buffer = &readerinput->buffer->encoded;
+    UINT cp = 0, declared;
+    unsigned int i;
+    HRESULT hr;
+
+    if (readerinput->encoding != XmlEncoding_Unknown) get_code_page(readerinput->encoding, &cp);
+
+    while (buffer->written < 6)
+        if (FAILED(hr = readerinput_growraw(readerinput)))
+        {
+            if (hr == MX_E_INPUTEND) break;
+            return hr;
+        }
+
+    buffer->cur = 0;
+    for (i = 0; i < ARRAY_SIZE(marks); i++)
+    {
+        if (buffer->written < marks[i].len || memcmp(buffer->data, marks[i].bytes, marks[i].len)) continue;
+        if (cp && cp != marks[i].cp) break; /* the caller knows better */
+        cp = marks[i].cp;
+        buffer->cur = marks[i].skip;
+        break;
+    }
+
+    if (!cp || cp == CP_UTF8)
+    {
+        if (FAILED(hr = readerinput_get_declaration(readerinput, 1))) return hr;
+        if (!cp && (declared = readerinput_get_declared_codepage(readerinput))) cp = declared;
+        else cp = CP_UTF8;
+    }
+
+    TRACE("code page %u\n", cp);
+    readerinput->buffer->code_page = cp;
+    return readerinput_convert(readerinput);
+}
+
+/* shrinks parsed data a buffer begins with */
+static void reader_shrink(xmlreader *reader)
+{
+    encoded_buffer *buffer = &reader->input->buffer->utf16;
+
+    /* avoid to move too often using threshold shrink length */
+    if (buffer->cur*sizeof(WCHAR) > buffer->written / 2)
+    {
+        buffer->written -= buffer->cur*sizeof(WCHAR);
+        memmove(buffer->data, (WCHAR*)buffer->data + buffer->cur, buffer->written);
+        buffer->cur = 0;
+        *(WCHAR*)&buffer->data[buffer->written] = 0;
+    }
+}
+
+/* A place in the document. Tags are read with one of these: if the stream has nothing more for now
+   (E_PENDING) the reader itself has not moved, and the next attempt begins at the '<' again. */
+struct cursor
+{
+    UINT at; /* in the UTF-16 buffer */
+    struct reader_position position;
+};
+
+static struct cursor reader_get_cursor(const xmlreader *reader)
+{
+    struct cursor c = { reader->input->buffer->utf16.cur, reader->position };
+    return c;
+}
+
+static void reader_set_cursor(xmlreader *reader, const struct cursor *c)
+{
+    reader->input->buffer->utf16.cur = c->at;
+    reader->position = c->position;
+}
+
+/* The character n places behind the cursor. Null if there is none, input->status says why. The stream
+   is not asked again then: not at all after its end, and not before the next call of the reader if it
+   had nothing for now. */
+static WCHAR look(xmlreader *reader, const struct cursor *c, unsigned int n)
+{
+    encoded_buffer *buffer = &reader->input->buffer->utf16;
+
+    while (c->at + n >= buffer->written / sizeof(WCHAR))
+    {
+        if (reader->input->status) return 0;
+        if (reader->available_only)
+        {
+            reader->input->status = S_FALSE;
+            return 0;
+        }
+        if (FAILED(reader->input->status = readerinput_more(reader->input))) return 0;
+    }
+    return ((const WCHAR *)buffer->data)[c->at + n];
+}
+
+static void step(xmlreader *reader, struct cursor *c, unsigned int n)
+{
+    const WCHAR *ptr = reader_get_ptr2(reader, c->at);
+
+    c->at += n;
+    while (n--)
+    {
+        if (*ptr++ == '\n')
+        {
+            c->position.line_number++;
+            c->position.line_position = 1;
+        }
+        else c->position.line_position++;
+    }
+}
+
+/* What went wrong at the cursor: the document is not what it should be, or it ends here, or its input failed. */
+static HRESULT parse_error(xmlreader *reader, const struct cursor *c, unsigned int n, HRESULT wrong, HRESULT at_end)
+{
+    if (c->at + n < reader->input->buffer->utf16.written / sizeof(WCHAR)) return wrong;
+    return reader->input->status == MX_E_INPUTEND ? at_end : reader->input->status;
+}
+
+/* 1: the characters are there, 0: others are, or the document ends before (*hr says so) */
+static BOOL look_for(xmlreader *reader, const struct cursor *c, const char *str, HRESULT *hr)
+{
+    unsigned int i;
+
+    *hr = S_OK;
+    for (i = 0; str[i]; i++)
+    {
+        const WCHAR ch = look(reader, c, i);
+        if (!ch) *hr = reader->input->status;
+        if (ch != (BYTE)str[i]) return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL skip_spaces(xmlreader *reader, struct cursor *c)
+{
+    BOOL ret = FALSE;
+
+    while (is_wchar_space(look(reader, c, 0)))
+    {
+        step(reader, c, 1);
+        ret = TRUE;
+    }
+    return ret;
+}
+
+/* [7 NS] QName ::= PrefixedName | UnprefixedName, [4 NS] NCName. 'colon' is the error for one where none may be. */
+static HRESULT parse_name(xmlreader *reader, struct cursor *c, BOOL qualified, HRESULT wrong, HRESULT colon,
+        strval *prefix, strval *local, strval *qname)
+{
+    const struct cursor start = *c;
+    UINT name = c->at;
+    WCHAR ch;
+
+    reader_init_strvalue(0, 0, prefix);
+    if (!is_ncnamestartchar(look(reader, c, 0))) return parse_error(reader, c, 0, wrong, wrong);
+    for (;;)
+    {
+        do step(reader, c, 1);
+        while (is_ncnamechar(ch = look(reader, c, 0)));
+
+        if (!ch)
+        {
+            HRESULT hr = parse_error(reader, c, 0, wrong, wrong);
+            *c = start;
+            return hr;
+        }
+        if (ch != ':') break;
+        if (!qualified || prefix->len) return colon;
+
+        reader_init_strvalue(name, c->at - name, prefix);
+        step(reader, c, 1);
+        name = c->at;
+        if (!is_ncnamestartchar(look(reader, c, 0))) return parse_error(reader, c, 0, WC_E_NAME, WC_E_NAME);
+    }
+
+    reader_init_strvalue(name, c->at - name, local);
+    reader_init_strvalue(start.at, c->at - start.at, qname);
+    return S_OK;
+}
+
+static BOOL name_is(const xmlreader *reader, const strval *name, const char *str)
+{
+    const WCHAR *ptr = reader_get_strptr(reader, name);
     UINT i;
 
-    hr = reader_parse_name(reader, &name);
-    if (FAILED(hr)) return is_reader_pending(reader) ? E_PENDING : WC_E_PI;
+    for (i = 0; i < name->len; i++) if (ptr[i] != (BYTE)str[i]) return FALSE;
+    return !str[i];
+}
 
-    /* now that we got name check for illegal content */
-    if (strval_eq(reader, &name, &xmlval))
-        return WC_E_LEADINGXML;
+/* a string that grows */
+static HRESULT append_text(xmlreader *reader, strval *str, const WCHAR *text, UINT len)
+{
+    /* 'start' is the room there is */
+    if (!str->str || str->len + len >= str->start)
+    {
+        const UINT size = max(64, max(str->len + len + 1, 2 * str->start));
+        WCHAR *ptr = m_realloc(reader->imalloc, str->str, size * sizeof(WCHAR));
 
-    /* PITarget can't be a qualified name */
-    ptr = reader_get_strptr(reader, &name);
-    for (i = 0; i < name.len; i++)
-        if (ptr[i] == ':')
-            return i ? NC_E_NAMECOLON : WC_E_PI;
-
-    TRACE("pitarget %s:%d\n", debug_strval(reader, &name), name.len);
-    *target = name;
+        if (!ptr) return E_OUTOFMEMORY;
+        str->str = ptr;
+        str->start = size;
+    }
+    memcpy(str->str + str->len, text, len * sizeof(WCHAR));
+    str->len += len;
+    str->str[str->len] = 0;
     return S_OK;
-}
-
-/* [16] PI ::= '<?' PITarget (S (Char* - (Char* '?>' Char*)))? '?>' */
-static HRESULT reader_parse_pi(xmlreader *reader)
-{
-    strval target;
-    WCHAR *ptr;
-    UINT start;
-    HRESULT hr;
-
-    switch (reader->resumestate)
-    {
-    case XmlReadResumeState_Initial:
-        /* skip '<?' */
-        reader_skipn(reader, 2);
-        reader_shrink(reader);
-        reader->resumestate = XmlReadResumeState_PITarget;
-    case XmlReadResumeState_PITarget:
-        hr = reader_parse_pitarget(reader, &target);
-        if (FAILED(hr)) return hr;
-        reader_set_strvalue(reader, StringValue_LocalName, &target);
-        reader_set_strvalue(reader, StringValue_QualifiedName, &target);
-        reader_set_strvalue(reader, StringValue_Value, &strval_empty);
-        reader->resumestate = XmlReadResumeState_PIBody;
-        reader->resume[XmlReadResume_Body] = reader_get_cur(reader);
-    default:
-        ;
-    }
-
-    start = reader->resume[XmlReadResume_Body];
-    ptr = reader_get_ptr(reader);
-    while (*ptr)
-    {
-        if (ptr[0] == '?')
-        {
-            if (ptr[1] == '>')
-            {
-                UINT cur = reader_get_cur(reader);
-                strval value;
-
-                /* strip all leading whitespace chars */
-                while (start < cur)
-                {
-                    ptr = reader_get_ptr2(reader, start);
-                    if (!is_wchar_space(*ptr)) break;
-                    start++;
-                }
-
-                reader_init_strvalue(start, cur-start, &value);
-
-                /* skip '?>' */
-                reader_skipn(reader, 2);
-                TRACE("%s\n", debug_strval(reader, &value));
-                reader->nodetype = XmlNodeType_ProcessingInstruction;
-                reader->resumestate = XmlReadResumeState_Initial;
-                reader->resume[XmlReadResume_Body] = 0;
-                reader_set_strvalue(reader, StringValue_Value, &value);
-                return S_OK;
-            }
-        }
-
-        reader_skipn(reader, 1);
-        ptr = reader_get_ptr(reader);
-    }
-
-    return S_OK;
-}
-
-/* This one is used to parse significant whitespace nodes, like in Misc production */
-static HRESULT reader_parse_whitespace(xmlreader *reader)
-{
-    switch (reader->resumestate)
-    {
-    case XmlReadResumeState_Initial:
-        reader_shrink(reader);
-        reader->resumestate = XmlReadResumeState_Whitespace;
-        reader->resume[XmlReadResume_Body] = reader_get_cur(reader);
-        reader->nodetype = XmlNodeType_Whitespace;
-        reader_set_strvalue(reader, StringValue_LocalName, &strval_empty);
-        reader_set_strvalue(reader, StringValue_QualifiedName, &strval_empty);
-        reader_set_strvalue(reader, StringValue_Value, &strval_empty);
-        /* fallthrough */
-    case XmlReadResumeState_Whitespace:
-    {
-        strval value;
-        UINT start;
-
-        reader_skipspaces(reader);
-        if (is_reader_pending(reader)) return S_OK;
-
-        start = reader->resume[XmlReadResume_Body];
-        reader_init_strvalue(start, reader_get_cur(reader)-start, &value);
-        reader_set_strvalue(reader, StringValue_Value, &value);
-        TRACE("%s\n", debug_strval(reader, &value));
-        reader->resumestate = XmlReadResumeState_Initial;
-    }
-    default:
-        ;
-    }
-
-    return S_OK;
-}
-
-/* [27] Misc ::= Comment | PI | S */
-static HRESULT reader_parse_misc(xmlreader *reader)
-{
-    HRESULT hr = S_FALSE;
-
-    if (reader->resumestate != XmlReadResumeState_Initial)
-    {
-        hr = reader_more(reader);
-        if (FAILED(hr)) return hr;
-
-        /* finish current node */
-        switch (reader->resumestate)
-        {
-        case XmlReadResumeState_PITarget:
-        case XmlReadResumeState_PIBody:
-            return reader_parse_pi(reader);
-        case XmlReadResumeState_Comment:
-            return reader_parse_comment(reader);
-        case XmlReadResumeState_Whitespace:
-            return reader_parse_whitespace(reader);
-        default:
-            ERR("unknown resume state %d\n", reader->resumestate);
-        }
-    }
-
-    while (1)
-    {
-        const WCHAR *cur = reader_get_ptr(reader);
-
-        if (is_wchar_space(*cur))
-            hr = reader_parse_whitespace(reader);
-        else if (!reader_cmp(reader, L"<!--"))
-            hr = reader_parse_comment(reader);
-        else if (!reader_cmp(reader, L"<?"))
-            hr = reader_parse_pi(reader);
-        else
-            break;
-
-        if (hr != S_FALSE) return hr;
-    }
-
-    return hr;
-}
-
-/* [11] SystemLiteral ::= ('"' [^"]* '"') | ("'" [^']* "'") */
-static HRESULT reader_parse_sys_literal(xmlreader *reader, strval *literal)
-{
-    WCHAR *cur = reader_get_ptr(reader), quote;
-    UINT start;
-
-    if (*cur != '"' && *cur != '\'') return WC_E_QUOTE;
-
-    quote = *cur;
-    reader_skipn(reader, 1);
-
-    cur = reader_get_ptr(reader);
-    start = reader_get_cur(reader);
-    while (is_char(*cur) && *cur != quote)
-    {
-        reader_skipn(reader, 1);
-        cur = reader_get_ptr(reader);
-    }
-    reader_init_strvalue(start, reader_get_cur(reader)-start, literal);
-    if (*cur == quote) reader_skipn(reader, 1);
-
-    TRACE("%s\n", debug_strval(reader, literal));
-    return S_OK;
-}
-
-/* [12] PubidLiteral ::= '"' PubidChar* '"' | "'" (PubidChar - "'")* "'"
-   [13] PubidChar ::= #x20 | #xD | #xA | [a-zA-Z0-9] | [-'()+,./:=?;!*#@$_%] */
-static HRESULT reader_parse_pub_literal(xmlreader *reader, strval *literal)
-{
-    WCHAR *cur = reader_get_ptr(reader), quote;
-    UINT start;
-
-    if (*cur != '"' && *cur != '\'') return WC_E_QUOTE;
-
-    quote = *cur;
-    reader_skipn(reader, 1);
-
-    start = reader_get_cur(reader);
-    cur = reader_get_ptr(reader);
-    while (is_pubchar(*cur) && *cur != quote)
-    {
-        reader_skipn(reader, 1);
-        cur = reader_get_ptr(reader);
-    }
-    reader_init_strvalue(start, reader_get_cur(reader)-start, literal);
-    if (*cur == quote) reader_skipn(reader, 1);
-
-    TRACE("%s\n", debug_strval(reader, literal));
-    return S_OK;
-}
-
-/* [75] ExternalID ::= 'SYSTEM' S SystemLiteral | 'PUBLIC' S PubidLiteral S SystemLiteral */
-static HRESULT reader_parse_externalid(xmlreader *reader)
-{
-    static WCHAR systemW[] = L"SYSTEM";
-    static WCHAR publicW[] = L"PUBLIC";
-    struct reader_position position = reader->position;
-    strval name, sys;
-    HRESULT hr;
-    int cnt;
-
-    if (!reader_cmp(reader, publicW)) {
-        strval pub;
-
-        /* public id */
-        reader_skipn(reader, 6);
-        cnt = reader_skipspaces(reader);
-        if (!cnt) return WC_E_WHITESPACE;
-
-        hr = reader_parse_pub_literal(reader, &pub);
-        if (FAILED(hr)) return hr;
-
-        reader_init_cstrvalue(publicW, lstrlenW(publicW), &name);
-        hr = reader_add_attr(reader, NULL, &name, NULL, &pub, &position, 0);
-        if (FAILED(hr)) return hr;
-
-        cnt = reader_skipspaces(reader);
-        if (!cnt) return S_OK;
-
-        /* optional system id */
-        hr = reader_parse_sys_literal(reader, &sys);
-        if (FAILED(hr)) return S_OK;
-
-        reader_init_cstrvalue(systemW, lstrlenW(systemW), &name);
-        hr = reader_add_attr(reader, NULL, &name, NULL, &sys, &position, 0);
-        if (FAILED(hr)) return hr;
-
-        return S_OK;
-    } else if (!reader_cmp(reader, systemW)) {
-        /* system id */
-        reader_skipn(reader, 6);
-        cnt = reader_skipspaces(reader);
-        if (!cnt) return WC_E_WHITESPACE;
-
-        hr = reader_parse_sys_literal(reader, &sys);
-        if (FAILED(hr)) return hr;
-
-        reader_init_cstrvalue(systemW, lstrlenW(systemW), &name);
-        return reader_add_attr(reader, NULL, &name, NULL, &sys, &position, 0);
-    }
-
-    return S_FALSE;
-}
-
-/* [28] doctypedecl ::= '<!DOCTYPE' S Name (S ExternalID)? S? ('[' intSubset ']' S?)? '>' */
-static HRESULT reader_parse_dtd(xmlreader *reader)
-{
-    strval name;
-    WCHAR *cur;
-    HRESULT hr;
-
-    if (reader_cmp(reader, L"<!DOCTYPE")) return S_FALSE;
-    reader_shrink(reader);
-
-    /* DTD processing is not allowed by default */
-    if (reader->dtdmode == DtdProcessing_Prohibit) return WC_E_DTDPROHIBITED;
-
-    reader_skipn(reader, 9);
-    if (!reader_skipspaces(reader)) return WC_E_WHITESPACE;
-
-    /* name */
-    hr = reader_parse_name(reader, &name);
-    if (FAILED(hr)) return WC_E_DECLDOCTYPE;
-
-    reader_skipspaces(reader);
-
-    hr = reader_parse_externalid(reader);
-    if (FAILED(hr)) return hr;
-
-    reader_skipspaces(reader);
-
-    cur = reader_get_ptr(reader);
-    if (*cur != '>')
-    {
-        FIXME("internal subset parsing not implemented\n");
-        return E_NOTIMPL;
-    }
-
-    /* skip '>' */
-    reader_skipn(reader, 1);
-
-    reader->nodetype = XmlNodeType_DocumentType;
-    reader_set_strvalue(reader, StringValue_LocalName, &name);
-    reader_set_strvalue(reader, StringValue_QualifiedName, &name);
-
-    return S_OK;
-}
-
-/* [11 NS] LocalPart ::= NCName */
-static HRESULT reader_parse_local(xmlreader *reader, strval *local, BOOL check_for_separator)
-{
-    WCHAR *ptr;
-    UINT start;
-
-    if (reader->resume[XmlReadResume_Local])
-    {
-        start = reader->resume[XmlReadResume_Local];
-        ptr = reader_get_ptr(reader);
-    }
-    else
-    {
-        ptr = reader_get_ptr(reader);
-        start = reader_get_cur(reader);
-    }
-
-    while (is_ncnamechar(*ptr))
-    {
-        reader_skipn(reader, 1);
-        ptr = reader_get_ptr(reader);
-    }
-
-    if (check_for_separator && *ptr == ':')
-        return NC_E_QNAMECOLON;
-
-    if (is_reader_pending(reader))
-    {
-         reader->resume[XmlReadResume_Local] = start;
-         return E_PENDING;
-    }
-    else
-         reader->resume[XmlReadResume_Local] = 0;
-
-    reader_init_strvalue(start, reader_get_cur(reader)-start, local);
-
-    return S_OK;
-}
-
-/* [7 NS]  QName ::= PrefixedName | UnprefixedName
-   [8 NS]  PrefixedName ::= Prefix ':' LocalPart
-   [9 NS]  UnprefixedName ::= LocalPart
-   [10 NS] Prefix ::= NCName */
-static HRESULT reader_parse_qname(xmlreader *reader, strval *prefix, strval *local, strval *qname)
-{
-    WCHAR *ptr;
-    UINT start;
-    HRESULT hr;
-
-    if (reader->resume[XmlReadResume_Name])
-    {
-        start = reader->resume[XmlReadResume_Name];
-        ptr = reader_get_ptr(reader);
-    }
-    else
-    {
-        ptr = reader_get_ptr(reader);
-        start = reader_get_cur(reader);
-        reader->resume[XmlReadResume_Name] = start;
-        if (!is_ncnamechar(*ptr)) return NC_E_QNAMECHARACTER;
-    }
-
-    if (reader->resume[XmlReadResume_Local])
-    {
-        hr = reader_parse_local(reader, local, FALSE);
-        if (FAILED(hr)) return hr;
-
-        reader_init_strvalue(reader->resume[XmlReadResume_Name],
-                             local->start - reader->resume[XmlReadResume_Name] - 1,
-                             prefix);
-    }
-    else
-    {
-        /* skip prefix part */
-        while (is_ncnamechar(*ptr))
-        {
-            reader_skipn(reader, 1);
-            ptr = reader_get_ptr(reader);
-        }
-
-        if (is_reader_pending(reader)) return E_PENDING;
-
-        /* got a qualified name */
-        if (*ptr == ':')
-        {
-            reader_init_strvalue(start, reader_get_cur(reader)-start, prefix);
-
-            /* skip ':' */
-            reader_skipn(reader, 1);
-            hr = reader_parse_local(reader, local, TRUE);
-            if (FAILED(hr)) return hr;
-        }
-        else
-        {
-            reader_init_strvalue(reader->resume[XmlReadResume_Name], reader_get_cur(reader)-reader->resume[XmlReadResume_Name], local);
-            reader_init_strvalue(0, 0, prefix);
-        }
-    }
-
-    if (prefix->len)
-        TRACE("qname %s:%s\n", debug_strval(reader, prefix), debug_strval(reader, local));
-    else
-        TRACE("ncname %s\n", debug_strval(reader, local));
-
-    reader_init_strvalue(prefix->len ? prefix->start : local->start,
-                        /* count ':' too */
-                        (prefix->len ? prefix->len + 1 : 0) + local->len,
-                         qname);
-
-    reader->resume[XmlReadResume_Name] = 0;
-    reader->resume[XmlReadResume_Local] = 0;
-
-    return S_OK;
-}
-
-static WCHAR get_predefined_entity(const xmlreader *reader, const strval *name)
-{
-    static const strval lt   = { (WCHAR *)L"lt",   2 };
-    static const strval gt   = { (WCHAR *)L"gt",   2 };
-    static const strval amp  = { (WCHAR *)L"amp",  3 };
-    static const strval apos = { (WCHAR *)L"apos", 4 };
-    static const strval quot = { (WCHAR *)L"quot", 4 };
-    WCHAR *str = reader_get_strptr(reader, name);
-
-    switch (*str)
-    {
-    case 'l':
-        if (strval_eq(reader, name, &lt)) return '<';
-        break;
-    case 'g':
-        if (strval_eq(reader, name, &gt)) return '>';
-        break;
-    case 'a':
-        if (strval_eq(reader, name, &amp))
-            return '&';
-        else if (strval_eq(reader, name, &apos))
-            return '\'';
-        break;
-    case 'q':
-        if (strval_eq(reader, name, &quot)) return '\"';
-        break;
-    default:
-        ;
-    }
-
-    return 0;
 }
 
 /* [66] CharRef ::= '&#' [0-9]+ ';' | '&#x' [0-9a-fA-F]+ ';'
    [67] Reference ::= EntityRef | CharRef
    [68] EntityRef ::= '&' Name ';' */
-static HRESULT reader_parse_reference(xmlreader *reader)
+static HRESULT parse_reference(xmlreader *reader, struct cursor *c, BOOL in_value, WCHAR *out, UINT *count)
 {
-    encoded_buffer *buffer = &reader->input->buffer->utf16;
-    WCHAR *start = reader_get_ptr(reader), *ptr;
-    UINT cur = reader_get_cur(reader);
-    WCHAR ch = 0;
-    int len;
+    static const struct { const char *name; WCHAR ch; } entities[] =
+        { { "lt", '<' }, { "gt", '>' }, { "amp", '&' }, { "apos", '\'' }, { "quot", '"' } };
+#define AT_END(hr) (in_value ? MX_E_INPUTEND : (hr))
+    struct cursor start;
+    unsigned int i;
+    WCHAR ch;
 
-    /* skip '&' */
-    reader_skipn(reader, 1);
-    ptr = reader_get_ptr(reader);
-
-    if (*ptr == '#')
+    step(reader, c, 1);
+    if (look(reader, c, 0) == '#')
     {
-        reader_skipn(reader, 1);
-        ptr = reader_get_ptr(reader);
+        unsigned int value = 0, base = 10;
 
-        /* hex char or decimal */
-        if (*ptr == 'x')
+        step(reader, c, 1);
+        if (look(reader, c, 0) == 'x')
         {
-            reader_skipn(reader, 1);
-            ptr = reader_get_ptr(reader);
+            base = 16;
+            step(reader, c, 1);
+        }
+        start = *c;
+        for (;;)
+        {
+            unsigned int digit;
 
-            while (*ptr != ';')
-            {
-                if ((*ptr >= '0' && *ptr <= '9'))
-                    ch = ch*16 + *ptr - '0';
-                else if ((*ptr >= 'a' && *ptr <= 'f'))
-                    ch = ch*16 + *ptr - 'a' + 10;
-                else if ((*ptr >= 'A' && *ptr <= 'F'))
-                    ch = ch*16 + *ptr - 'A' + 10;
-                else
-                    return ch ? WC_E_SEMICOLON : WC_E_HEXDIGIT;
-                reader_skipn(reader, 1);
-                ptr = reader_get_ptr(reader);
-            }
+            ch = look(reader, c, 0);
+            digit = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : 16;
+            if (digit >= base) break;
+            if (value < 0x110000) value = value * base + digit;
+            step(reader, c, 1);
+        }
+        if (ch != ';')
+            return parse_error(reader, c, 0, WC_E_SEMICOLON, AT_END(c->at == start.at && base == 10 ? WC_E_DIGIT : WC_E_SEMICOLON));
+        if (value >= 0x110000 || (value < 0x10000 && (!is_char(value) || (value >= 0xd800 && value < 0xe000))))
+        {
+            *c = start;
+            return WC_E_XMLCHARACTER;
+        }
+        step(reader, c, 1);
+        if (value >= 0x10000)
+        {
+            out[0] = 0xd800 + ((value - 0x10000) >> 10);
+            out[1] = 0xdc00 + (value & 0x3ff);
+            *count = 2;
         }
         else
         {
-            while (*ptr != ';')
-            {
-                if ((*ptr >= '0' && *ptr <= '9'))
-                {
-                    ch = ch*10 + *ptr - '0';
-                    reader_skipn(reader, 1);
-                    ptr = reader_get_ptr(reader);
-                }
-                else
-                    return ch ? WC_E_SEMICOLON : WC_E_DIGIT;
-            }
+            out[0] = value;
+            *count = 1;
         }
-
-        if (!is_char(ch)) return WC_E_XMLCHARACTER;
-
-        /* normalize */
-        if (is_wchar_space(ch)) ch = ' ';
-
-        ptr = reader_get_ptr(reader);
-        start = reader_get_ptr2(reader, cur);
-        len = buffer->written - ((char *)ptr - buffer->data);
-        memmove(start + 1, ptr + 1, len);
-
-        buffer->written -= (reader_get_cur(reader) - cur) * sizeof(WCHAR);
-        *(WCHAR*)(buffer->data + buffer->written) = 0;
-        buffer->cur = cur + 1;
-
-        *start = ch;
+        return S_OK;
     }
-    else
+
+    start = *c;
+    if (!is_ncnamestartchar(look(reader, c, 0))) return parse_error(reader, c, 0, WC_E_NAMECHARACTER, AT_END(WC_E_NAMECHARACTER));
+    while (is_ncnamechar(ch = look(reader, c, 0))) step(reader, c, 1);
+    if (!ch)
+    {
+        HRESULT hr = parse_error(reader, c, 0, WC_E_NAMECHARACTER, AT_END(WC_E_NAMECHARACTER));
+        *c = start;
+        return hr;
+    }
+    if (ch != ';') return WC_E_SEMICOLON;
+
+    for (i = 0; i < ARRAY_SIZE(entities); i++)
     {
         strval name;
-        HRESULT hr;
 
-        hr = reader_parse_name(reader, &name);
-        if (FAILED(hr)) return hr;
-
-        ptr = reader_get_ptr(reader);
-        if (*ptr != ';') return WC_E_SEMICOLON;
-
-        /* predefined entities resolve to a single character */
-        ch = get_predefined_entity(reader, &name);
-        if (ch)
-        {
-            len = buffer->written - ((char*)ptr - buffer->data) - sizeof(WCHAR);
-            memmove(start+1, ptr+1, len);
-            buffer->cur = cur + 1;
-            buffer->written -= (ptr - start) * sizeof(WCHAR);
-            *(WCHAR*)(buffer->data + buffer->written) = 0;
-
-            *start = ch;
-        }
-        else
-        {
-            FIXME("undeclared entity %s\n", debug_strval(reader, &name));
-            return WC_E_UNDECLAREDENTITY;
-        }
-
+        reader_init_strvalue(start.at, c->at - start.at, &name);
+        if (!name_is(reader, &name, entities[i].name)) continue;
+        step(reader, c, 1);
+        out[0] = entities[i].ch;
+        *count = 1;
+        return S_OK;
     }
 
-    return S_OK;
+    *c = start;
+    return WC_E_UNDECLAREDENTITY;
+#undef AT_END
 }
 
 /* [10 NS] AttValue ::= '"' ([^<&"] | Reference)* '"' | "'" ([^<&'] | Reference)* "'" */
-static HRESULT reader_parse_attvalue(xmlreader *reader, strval *value)
+static HRESULT parse_attribute_value(xmlreader *reader, struct cursor *c, strval *value)
 {
-    WCHAR *ptr, quote;
-    UINT start;
+    const WCHAR quote = look(reader, c, 0);
+    struct cursor start;
+    HRESULT hr;
 
-    ptr = reader_get_ptr(reader);
+    if (quote != '"' && quote != '\'') return parse_error(reader, c, 0, WC_E_QUOTE, WC_E_QUOTE);
+    step(reader, c, 1);
+    start = *c;
+    if (FAILED(hr = append_text(reader, value, L"", 0))) return hr;
 
-    /* skip opening quote */
-    quote = *ptr;
-    if (quote != '\"' && quote != '\'') return WC_E_QUOTE;
-    reader_skipn(reader, 1);
-
-    ptr = reader_get_ptr(reader);
-    start = reader_get_cur(reader);
-    while (*ptr)
+    for (;;)
     {
-        if (*ptr == '<') return WC_E_LESSTHAN;
+        const UINT from = c->at;
+        WCHAR ch, chars[2];
+        UINT count;
 
-        if (*ptr == quote)
+        while ((ch = look(reader, c, 0)) != quote && ch != '<' && ch != '&' && !is_wchar_space(ch) && is_char(ch)) step(reader, c, 1);
+        if (c->at != from && FAILED(hr = append_text(reader, value, reader_get_ptr2(reader, from), c->at - from))) return hr;
+
+        if (ch == quote)
         {
-            reader_init_strvalue(start, reader_get_cur(reader)-start, value);
-            /* skip closing quote */
-            reader_skipn(reader, 1);
+            step(reader, c, 1);
             return S_OK;
         }
+        if (is_wchar_space(ch))
+        {
+            step(reader, c, 1);
+            chars[0] = ' ';
+            count = 1;
+        }
+        else if (ch == '&')
+        {
+            hr = parse_reference(reader, c, TRUE, chars, &count);
+        }
+        else hr = parse_error(reader, c, 0, ch == '<' ? WC_E_LESSTHAN : WC_E_XMLCHARACTER, MX_E_INPUTEND);
 
-        if (*ptr == '&')
+        if (FAILED(hr))
         {
-            HRESULT hr = reader_parse_reference(reader);
-            if (FAILED(hr)) return hr;
+            if (hr == MX_E_INPUTEND) *c = start;
+            return hr;
         }
-        else
-        {
-            /* replace all whitespace chars with ' ' */
-            if (is_wchar_space(*ptr)) *ptr = ' ';
-            reader_skipn(reader, 1);
-        }
-        ptr = reader_get_ptr(reader);
+
+        if (FAILED(hr = append_text(reader, value, chars, count))) return hr;
     }
+}
 
-    return WC_E_QUOTE;
+/* Attributes and namespaces of a tag that is not complete yet */
+static void reader_drop_tag(xmlreader *reader)
+{
+    struct ns *ns, *ns2;
+
+    reader_clear_attrs(reader);
+    LIST_FOR_EACH_ENTRY_SAFE(ns, ns2, &reader->ns, struct ns, entry)
+    {
+        if (ns->element) break;
+        list_remove(&ns->entry);
+        reader_free_strvalued(reader, &ns->prefix);
+        reader_free_strvalued(reader, &ns->uri);
+        reader_free(reader, ns);
+    }
+    LIST_FOR_EACH_ENTRY_SAFE(ns, ns2, &reader->nsdef, struct ns, entry)
+    {
+        if (ns->element) break;
+        list_remove(&ns->entry);
+        reader_free_strvalued(reader, &ns->uri);
+        reader_free(reader, ns);
+    }
+}
+
+static HRESULT check_namespace_definition(xmlreader *reader, const strval *prefix, const strval *uri, BOOL is_default)
+{
+    static const char xml_uri[] = "http://www.w3.org/XML/1998/namespace", xmlns_uri[] = "http://www.w3.org/2000/xmlns/";
+    const BOOL is_xml = name_is(reader, uri, xml_uri);
+
+    if (!is_default)
+    {
+        if (name_is(reader, prefix, "xmlns")) return NC_E_XMLNSPREFIXRESERVED;
+        if (name_is(reader, prefix, "xml")) return is_xml ? S_OK : NC_E_XMLPREFIXRESERVED;
+        if (!uri->len) return NC_E_EMPTYURI;
+    }
+    if (is_xml) return NC_E_XMLURIRESERVED;
+    if (name_is(reader, uri, xmlns_uri)) return NC_E_XMLNSURIRESERVED;
+    return S_OK;
 }
 
 /* [1  NS] NSAttName ::= PrefixedAttName | DefaultAttName
    [2  NS] PrefixedAttName ::= 'xmlns:' NCName
    [3  NS] DefaultAttName  ::= 'xmlns'
    [15 NS] Attribute ::= NSAttName Eq AttValue | QName Eq AttValue */
-static HRESULT reader_parse_attribute(xmlreader *reader)
+static HRESULT parse_attribute(xmlreader *reader, struct cursor *c)
 {
-    struct reader_position position = reader->position;
-    strval prefix, local, qname, value;
-    enum attribute_flags flags = 0;
+    const struct reader_position position = c->position;
+    strval prefix, local, qname, value = { 0 };
+    unsigned int flags = 0;
     HRESULT hr;
 
-    hr = reader_parse_qname(reader, &prefix, &local, &qname);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr = parse_name(reader, c, TRUE, NC_E_QNAMECHARACTER, NC_E_QNAMECOLON, &prefix, &local, &qname))) return hr;
+    skip_spaces(reader, c);
+    if (look(reader, c, 0) != '=') return parse_error(reader, c, 0, WC_E_EQUAL, WC_E_EQUAL);
+    step(reader, c, 1);
+    skip_spaces(reader, c);
 
-    if (strval_eq(reader, &prefix, &strval_xmlns))
-        flags |= ATTRIBUTE_NS_DEFINITION;
-
-    if (strval_eq(reader, &qname, &strval_xmlns))
-        flags |= ATTRIBUTE_DEFAULT_NS_DEFINITION;
-
-    hr = reader_parse_eq(reader);
-    if (FAILED(hr)) return hr;
-
-    hr = reader_parse_attvalue(reader, &value);
-    if (FAILED(hr)) return hr;
-
-    if (flags & (ATTRIBUTE_NS_DEFINITION | ATTRIBUTE_DEFAULT_NS_DEFINITION))
-        reader_push_ns(reader, &local, &value, !!(flags & ATTRIBUTE_DEFAULT_NS_DEFINITION));
-
-    TRACE("%s=%s\n", debug_strval(reader, &local), debug_strval(reader, &value));
-    return reader_add_attr(reader, &prefix, &local, &qname, &value, &position, flags);
-}
-
-/* [12 NS] STag ::= '<' QName (S Attribute)* S? '>'
-   [14 NS] EmptyElemTag ::= '<' QName (S Attribute)* S? '/>' */
-static HRESULT reader_parse_stag(xmlreader *reader, strval *prefix, strval *local, strval *qname)
-{
-    struct reader_position position = reader->position;
-    HRESULT hr;
-
-    hr = reader_parse_qname(reader, prefix, local, qname);
-    if (FAILED(hr)) return hr;
-
-    for (;;)
+    if (SUCCEEDED(hr = parse_attribute_value(reader, c, &value)))
     {
-        reader_skipspaces(reader);
+        if (name_is(reader, &prefix, "xmlns")) flags = ATTRIBUTE_NS_DEFINITION;
+        else if (name_is(reader, &qname, "xmlns")) flags = ATTRIBUTE_DEFAULT_NS_DEFINITION;
 
-        /* empty element */
-        if ((reader->is_empty_element = !reader_cmp(reader, L"/>")))
+        if (flags)
         {
-            struct element *element = &reader->empty_element;
-
-            /* skip '/>' */
-            reader_skipn(reader, 2);
-
-            reader_free_strvalued(reader, &element->qname);
-            reader_free_strvalued(reader, &element->localname);
-
-            element->prefix = *prefix;
-            reader_strvaldup(reader, qname, &element->qname);
-            reader_strvaldup(reader, local, &element->localname);
-            element->position = position;
-            reader_mark_ns_nodes(reader, element);
-            return S_OK;
+            if (SUCCEEDED(hr = check_namespace_definition(reader, &local, &value, flags & ATTRIBUTE_DEFAULT_NS_DEFINITION)))
+                hr = reader_push_ns(reader, &local, &value, !!(flags & ATTRIBUTE_DEFAULT_NS_DEFINITION));
         }
-
-        /* got a start tag */
-        if (!reader_cmp(reader, L">"))
-        {
-            /* skip '>' */
-            reader_skipn(reader, 1);
-            return reader_push_element(reader, prefix, local, qname, &position);
-        }
-
-        hr = reader_parse_attribute(reader);
-        if (FAILED(hr)) return hr;
+        else if (name_is(reader, &qname, "xml:space") && !name_is(reader, &value, "default") && !name_is(reader, &value, "preserve"))
+            hr = WC_E_INVALIDXMLSPACE;
     }
-
-    return S_OK;
-}
-
-/* [39] element ::= EmptyElemTag | STag content ETag */
-static HRESULT reader_parse_element(xmlreader *reader)
-{
-    HRESULT hr;
-
-    switch (reader->resumestate)
-    {
-    case XmlReadResumeState_Initial:
-        /* check if we are really on element */
-        if (reader_cmp(reader, L"<")) return S_FALSE;
-
-        /* skip '<' */
-        reader_skipn(reader, 1);
-
-        reader_shrink(reader);
-        reader->resumestate = XmlReadResumeState_STag;
-    case XmlReadResumeState_STag:
-    {
-        strval qname, prefix, local;
-
-        /* this handles empty elements too */
-        hr = reader_parse_stag(reader, &prefix, &local, &qname);
-        if (FAILED(hr)) return hr;
-
-        /* FIXME: need to check for defined namespace to reject invalid prefix */
-
-        /* if we got empty element and stack is empty go straight to Misc */
-        if (reader->is_empty_element && list_empty(&reader->elements))
-            reader->instate = XmlReadInState_MiscEnd;
-        else
-            reader->instate = XmlReadInState_Content;
-
-        reader->nodetype = XmlNodeType_Element;
-        reader->resumestate = XmlReadResumeState_Initial;
-        reader_set_strvalue(reader, StringValue_Prefix, &prefix);
-        reader_set_strvalue(reader, StringValue_QualifiedName, &qname);
-        reader_set_strvalue(reader, StringValue_Value, &strval_empty);
-        break;
-    }
-    default:
-        hr = E_FAIL;
-    }
-
+    if (SUCCEEDED(hr)) hr = reader_add_attr(reader, &prefix, &local, &qname, &value, &position, flags);
+    reader_free(reader, value.str);
     return hr;
 }
 
-/* [13 NS] ETag ::= '</' QName S? '>' */
-static HRESULT reader_parse_endtag(xmlreader *reader)
+/* What can only be said when all attributes are known. */
+static HRESULT check_attributes(xmlreader *reader, const strval *prefix)
 {
-    struct reader_position position;
+    struct attribute *attr, *other;
+
+    if (prefix->len && !name_is(reader, prefix, "xml") && !name_is(reader, prefix, "xmlns") && !reader_lookup_ns(reader, prefix))
+        return NC_E_UNDECLAREDPREFIX;
+    LIST_FOR_EACH_ENTRY(attr, &reader->attrs, struct attribute, entry)
+        if (attr->prefix.len && !(attr->flags & ATTRIBUTE_NS_DEFINITION) && !name_is(reader, &attr->prefix, "xml") && !reader_lookup_ns(reader, &attr->prefix))
+            return NC_E_UNDECLAREDPREFIX;
+
+    if (reader->attr_count < 2) return S_OK;
+    LIST_FOR_EACH_ENTRY(attr, &reader->attrs, struct attribute, entry)
+    {
+        struct ns *ns = attr->prefix.len && !(attr->flags & ATTRIBUTE_NS_DEFINITION) ? reader_lookup_ns(reader, &attr->prefix) : NULL, *ns2;
+
+        for (other = LIST_ENTRY(attr->entry.next, struct attribute, entry); &other->entry != &reader->attrs;
+                other = LIST_ENTRY(other->entry.next, struct attribute, entry))
+        {
+            if (strval_eq(reader, &attr->qname, &other->qname)) return WC_E_UNIQUEATTRIBUTE;
+            if (!ns || !other->prefix.len || !strval_eq(reader, &attr->localname, &other->localname)) continue;
+            if ((other->flags & ATTRIBUTE_NS_DEFINITION) || !(ns2 = reader_lookup_ns(reader, &other->prefix))) continue;
+            if (strval_eq(reader, &ns->uri, &ns2->uri)) return WC_E_UNIQUEATTRIBUTE;
+        }
+    }
+    return S_OK;
+}
+
+/* [12 NS] STag ::= '<' QName (S Attribute)* S? '>'
+   [14 NS] EmptyElemTag ::= '<' QName (S Attribute)* S? '/>'
+   The cursor is behind the '<'. */
+static HRESULT parse_start_tag(xmlreader *reader, struct cursor *c)
+{
+    const struct reader_position position = c->position;
     strval prefix, local, qname;
-    struct element *element;
     HRESULT hr;
 
-    /* skip '</' */
-    reader_skipn(reader, 2);
+    if (FAILED(hr = parse_name(reader, c, TRUE, NC_E_QNAMECHARACTER, NC_E_QNAMECOLON, &prefix, &local, &qname))) return hr;
+    for (;;)
+    {
+        const BOOL spaces = skip_spaces(reader, c);
+        const WCHAR ch = look(reader, c, 0);
 
-    position = reader->position;
-    hr = reader_parse_qname(reader, &prefix, &local, &qname);
-    if (FAILED(hr)) return hr;
+        if (ch == '>')
+        {
+            step(reader, c, 1);
+            reader->is_empty_element = FALSE;
+            break;
+        }
+        if (ch == '/')
+        {
+            if (look(reader, c, 1) != '>')
+            {
+                hr = parse_error(reader, c, 1, WC_E_GREATERTHAN, WC_E_GREATERTHAN);
+                if (!spaces) step(reader, c, 1);
+                return hr;
+            }
+            step(reader, c, 2);
+            reader->is_empty_element = TRUE;
+            break;
+        }
+        if (!ch) return parse_error(reader, c, 0, MX_E_INPUTEND, MX_E_INPUTEND);
+        if (!spaces) return is_ncnamestartchar(ch) || ch == ':' ? WC_E_WHITESPACE : NC_E_QNAMECHARACTER;
+        if (FAILED(hr = parse_attribute(reader, c))) return hr;
+    }
 
-    reader_skipspaces(reader);
+    if (FAILED(hr = check_attributes(reader, &prefix))) return hr;
 
-    if (reader_cmp(reader, L">")) return WC_E_GREATERTHAN;
+    if (reader->is_empty_element)
+    {
+        struct element *element = &reader->empty_element;
 
-    /* skip '>' */
-    reader_skipn(reader, 1);
+        reader_free_strvalued(reader, &element->prefix);
+        reader_free_strvalued(reader, &element->qname);
+        reader_free_strvalued(reader, &element->localname);
+        if (FAILED(hr = reader_strvaldup(reader, &prefix, &element->prefix)) || FAILED(hr = reader_strvaldup(reader, &qname, &element->qname)) ||
+                FAILED(hr = reader_strvaldup(reader, &local, &element->localname))) return hr;
+        element->position = position;
+        reader_mark_ns_nodes(reader, element);
+    }
+    else if (FAILED(hr = reader_push_element(reader, &prefix, &local, &qname, &position))) return hr;
 
-    /* Element stack should never be empty at this point, cause we shouldn't get to
-       content parsing if it's empty. */
-    element = LIST_ENTRY(list_head(&reader->elements), struct element, entry);
-    if (!strval_eq(reader, &element->qname, &qname)) return WC_E_ELEMENTMATCH;
+    /* a root without content is followed by Misc only */
+    reader->instate = list_empty(&reader->elements) ? XmlReadInState_MiscEnd : XmlReadInState_Content;
+    reader->nodetype = XmlNodeType_Element;
+    reader_set_strvalue(reader, StringValue_Prefix, &prefix);
+    reader_set_strvalue(reader, StringValue_QualifiedName, &qname);
+    return S_OK;
+}
+
+/* [13 NS] ETag ::= '</' QName S? '>'. The cursor is behind the '</'. */
+static HRESULT parse_end_tag(xmlreader *reader, struct cursor *c)
+{
+    struct element *element = LIST_ENTRY(list_head(&reader->elements), struct element, entry);
+    const struct cursor start = *c;
+    strval prefix, local, qname;
+    HRESULT hr;
+
+    if (FAILED(hr = parse_name(reader, c, TRUE, NC_E_QNAMECHARACTER, NC_E_QNAMECOLON, &prefix, &local, &qname))) return hr;
+    if (!strval_eq(reader, &element->qname, &qname))
+    {
+        *c = start;
+        return WC_E_ELEMENTMATCH;
+    }
+    skip_spaces(reader, c);
+    if (look(reader, c, 0) != '>') return parse_error(reader, c, 0, WC_E_GREATERTHAN, WC_E_GREATERTHAN);
+    step(reader, c, 1);
 
     /* update position stored for start tag, we won't be using it */
-    element->position = position;
-
+    element->position = start.position;
     reader->nodetype = XmlNodeType_EndElement;
     reader->is_empty_element = FALSE;
     reader_set_strvalue(reader, StringValue_Prefix, &prefix);
-
     return S_OK;
 }
 
-/* [18] CDSect ::= CDStart CData CDEnd
-   [19] CDStart ::= '<![CDATA['
-   [20] CData ::= (Char* - (Char* ']]>' Char*))
-   [21] CDEnd ::= ']]>' */
-static HRESULT reader_parse_cdata(xmlreader *reader)
+/* name="value" of the declaration */
+static HRESULT parse_declaration_item(xmlreader *reader, struct cursor *c, const char *name, strval *value, struct cursor *start)
 {
-    WCHAR *ptr;
+    const struct cursor item = *c;
+    struct reader_position position = c->position;
+    strval local;
+    HRESULT hr;
+    WCHAR quote;
+
+    if (!look_for(reader, c, name, &hr))
+        return !hr ? S_FALSE : hr == MX_E_INPUTEND ? WC_E_XMLDECL : hr;
+    step(reader, c, strlen(name));
+    reader_init_strvalue(item.at, c->at - item.at, &local);
+    skip_spaces(reader, c);
+    if (look(reader, c, 0) != '=') return parse_error(reader, c, 0, WC_E_EQUAL, WC_E_XMLDECL);
+    step(reader, c, 1);
+    skip_spaces(reader, c);
+    quote = look(reader, c, 0);
+    if (quote != '"' && quote != '\'') return parse_error(reader, c, 0, WC_E_QUOTE, WC_E_XMLDECL);
+    step(reader, c, 1);
+    *start = *c;
+    while (look(reader, c, 0) && look(reader, c, 0) != quote && look(reader, c, 0) != '>') step(reader, c, 1);
+    reader_init_strvalue(start->at, c->at - start->at, value);
+    if (look(reader, c, 0) != quote) return parse_error(reader, c, 0, WC_E_QUOTE, WC_E_XMLDECL);
+    step(reader, c, 1);
+    return reader_add_attr(reader, NULL, &local, NULL, value, &position, 0);
+}
+
+/* [23] XMLDecl ::= '<?xml' VersionInfo EncodingDecl? SDDecl? S? '?>'. S_FALSE if there is none. */
+static HRESULT parse_xml_declaration(xmlreader *reader, struct cursor *c)
+{
+    struct cursor start = *c, value_start;
+    HRESULT hr, encoding_error = S_OK;
+    BOOL spaces;
+    strval value;
+
+    if (!look_for(reader, c, "<?xml", &hr)) return hr && hr != MX_E_INPUTEND ? hr : S_FALSE;
+    if (!is_wchar_space(look(reader, c, 5))) return parse_error(reader, c, 5, S_FALSE, S_FALSE);
+    step(reader, &start, 2);
+    step(reader, c, 6);
+    skip_spaces(reader, c);
+
+    if ((hr = parse_declaration_item(reader, c, "version", &value, &value_start))) return hr == S_FALSE ? WC_E_XMLDECL : hr;
+    if (!name_is(reader, &value, "1.0"))
+    {
+        *c = value_start;
+        return WC_E_XMLDECL;
+    }
+
+    spaces = skip_spaces(reader, c);
+    if (spaces)
+    {
+        if (FAILED(hr = parse_declaration_item(reader, c, "encoding", &value, &value_start))) return hr;
+        if (hr == S_OK)
+        {
+            const WCHAR *name = reader_get_strptr(reader, &value);
+
+            if (!is_encoding_name(name, value.len))
+            {
+                *c = value_start;
+                return WC_E_ENCNAME;
+            }
+            /* the caller may know better than the document */
+            encoding_error = check_declared_encoding(name, value.len, reader->input->buffer->code_page);
+            if (encoding_error == MX_E_ENCODINGSWITCH && reader->input->encoding != XmlEncoding_Unknown) encoding_error = S_OK;
+            spaces = skip_spaces(reader, c);
+        }
+    }
+    if (spaces)
+    {
+        if (FAILED(hr = parse_declaration_item(reader, c, "standalone", &value, &value_start))) return hr;
+        if (hr == S_OK)
+        {
+            if (!name_is(reader, &value, "yes") && !name_is(reader, &value, "no"))
+            {
+                *c = value_start;
+                return WC_E_XMLDECL;
+            }
+            skip_spaces(reader, c);
+        }
+    }
+    if (!look_for(reader, c, "?>", &hr)) return !hr || hr == MX_E_INPUTEND ? WC_E_XMLDECL : hr;
+    step(reader, c, 2);
+    if (encoding_error) return encoding_error;
+
+    reader->nodetype = XmlNodeType_XmlDeclaration;
+    reader->empty_element.position = start.position;
+    reader_set_strvalue(reader, StringValue_LocalName, &strval_xml);
+    reader_set_strvalue(reader, StringValue_QualifiedName, &strval_xml);
+    return S_OK;
+}
+
+/* [11] SystemLiteral, [12] PubidLiteral */
+static HRESULT parse_literal(xmlreader *reader, struct cursor *c, BOOL is_public, strval *value)
+{
+    const WCHAR quote = look(reader, c, 0);
     UINT start;
 
-    if (reader->resumestate == XmlReadResumeState_CDATA)
+    if (quote != '"' && quote != '\'') return parse_error(reader, c, 0, WC_E_QUOTE, WC_E_QUOTE);
+    step(reader, c, 1);
+    start = c->at;
+    while (look(reader, c, 0) != quote)
     {
-        start = reader->resume[XmlReadResume_Body];
-        ptr = reader_get_ptr(reader);
+        const WCHAR ch = look(reader, c, 0);
+        if (!ch || (is_public ? !is_pubchar(ch) : !is_char(ch))) return parse_error(reader, c, 0, is_public ? WC_E_PUBLICID : WC_E_XMLCHARACTER, MX_E_INPUTEND);
+        step(reader, c, 1);
     }
-    else
-    {
-        /* skip markup '<![CDATA[' */
-        reader_skipn(reader, 9);
-        reader_shrink(reader);
-        ptr = reader_get_ptr(reader);
-        start = reader_get_cur(reader);
-        reader->nodetype = XmlNodeType_CDATA;
-        reader->resume[XmlReadResume_Body] = start;
-        reader->resumestate = XmlReadResumeState_CDATA;
-        reader_set_strvalue(reader, StringValue_Value, NULL);
-    }
+    reader_init_strvalue(start, c->at - start, value);
+    step(reader, c, 1);
+    return S_OK;
+}
 
-    while (*ptr)
+/* The declarations between '[' and ']' are skipped. */
+static HRESULT skip_internal_subset(xmlreader *reader, struct cursor *c)
+{
+    const UINT start = c->at;
+    WCHAR quote = 0, ch;
+    HRESULT hr;
+
+    FIXME("declarations are ignored\n");
+    for (;;)
     {
-        if (*ptr == ']' && *(ptr+1) == ']' && *(ptr+2) == '>')
+        if (!(ch = look(reader, c, 0))) return parse_error(reader, c, 0, MX_E_INPUTEND, MX_E_INPUTEND);
+        if (quote)
         {
-            strval value;
+            if (ch == quote) quote = 0;
+        }
+        else if (ch == '"' || ch == '\'') quote = ch;
+        else if (ch == '<' && look_for(reader, c, "<!--", &hr))
+        {
+            step(reader, c, 4);
+            while (!look_for(reader, c, "-->", &hr)) if (hr) return hr; else step(reader, c, 1);
+            step(reader, c, 2);
+        }
+        else if (ch == '<' && look_for(reader, c, "<?", &hr))
+        {
+            step(reader, c, 2);
+            while (!look_for(reader, c, "?>", &hr)) if (hr) return hr; else step(reader, c, 1);
+            step(reader, c, 1);
+        }
+        else if (ch == ']')
+        {
+            /* the text is the value of the node */
+            hr = append_text(reader, &reader->body, reader_get_ptr2(reader, start), c->at - start);
+            step(reader, c, 1);
+            return hr;
+        }
+        step(reader, c, 1);
+    }
+}
 
-            reader_init_strvalue(start, reader_get_cur(reader)-start, &value);
+/* [28] doctypedecl ::= '<!DOCTYPE' S Name (S ExternalID)? S? ('[' intSubset ']' S?)? '>'
+   [75] ExternalID ::= 'SYSTEM' S SystemLiteral | 'PUBLIC' S PubidLiteral S SystemLiteral
+   The cursor is behind the '<!'. */
+static HRESULT parse_doctype(xmlreader *reader, struct cursor *c)
+{
+    static WCHAR systemW[] = L"SYSTEM", publicW[] = L"PUBLIC";
+    struct cursor start;
+    strval prefix, local, name, id, value;
+    HRESULT hr;
 
-            /* skip ']]>' */
-            reader_skipn(reader, 3);
-            TRACE("%s\n", debug_strval(reader, &value));
+    /* DTD processing is not allowed by default */
+    if (reader->dtdmode == DtdProcessing_Prohibit) return WC_E_DTDPROHIBITED;
 
-            reader_set_strvalue(reader, StringValue_Value, &value);
-            reader->resume[XmlReadResume_Body] = 0;
-            reader->resumestate = XmlReadResumeState_Initial;
-            return S_OK;
+    step(reader, c, 7);
+    if (!skip_spaces(reader, c)) return parse_error(reader, c, 0, WC_E_WHITESPACE, MX_E_INPUTEND);
+    start = *c;
+    if (FAILED(hr = parse_name(reader, c, TRUE, WC_E_DECLDOCTYPE, NC_E_QNAMECOLON, &prefix, &local, &name)))
+    {
+        while (hr == WC_E_DECLDOCTYPE && is_ncnamechar(look(reader, c, 0))) step(reader, c, 1);
+        return hr == WC_E_DECLDOCTYPE && !look(reader, c, 0) ? parse_error(reader, c, 0, WC_E_SYNTAX, WC_E_SYNTAX) : hr;
+    }
+    skip_spaces(reader, c);
+
+    if (look_for(reader, c, "PUBLIC", &hr) || (!hr && look_for(reader, c, "SYSTEM", &hr)))
+    {
+        const struct reader_position position = c->position;
+        const BOOL is_public = look(reader, c, 0) == 'P';
+
+        step(reader, c, 6);
+        if (!skip_spaces(reader, c)) return parse_error(reader, c, 0, WC_E_WHITESPACE, MX_E_INPUTEND);
+        if (is_public)
+        {
+            if (FAILED(hr = parse_literal(reader, c, TRUE, &value))) return hr;
+            reader_init_cstrvalue(publicW, lstrlenW(publicW), &id);
+            if (FAILED(hr = reader_add_attr(reader, NULL, &id, NULL, &value, &position, 0))) return hr;
+            skip_spaces(reader, c);
+        }
+        {
+            if (FAILED(hr = parse_literal(reader, c, FALSE, &value))) return hr;
+            reader_init_cstrvalue(systemW, lstrlenW(systemW), &id);
+            if (FAILED(hr = reader_add_attr(reader, NULL, &id, NULL, &value, &position, 0))) return hr;
+        }
+        skip_spaces(reader, c);
+    }
+    else if (hr) return hr;
+
+    if (look(reader, c, 0) == '[')
+    {
+        step(reader, c, 1);
+        if (FAILED(hr = skip_internal_subset(reader, c))) return hr;
+        skip_spaces(reader, c);
+    }
+    if (look(reader, c, 0) != '>') return parse_error(reader, c, 0, WC_E_GREATERTHAN, MX_E_INPUTEND);
+    step(reader, c, 1);
+
+    reader->nodetype = XmlNodeType_DocumentType;
+    reader->empty_element.position = start.position;
+    reader_set_strvalue(reader, StringValue_LocalName, &name);
+    reader_set_strvalue(reader, StringValue_QualifiedName, &name);
+    return S_OK;
+}
+
+/* The text of comments, processing instructions, CDATA sections and of character data. The reader stops at such a node as
+   soon as it knows what it is; the rest is read when somebody asks for the value, or for the next node. Goes on until the
+   node is complete (S_OK, resumestate is Initial then) or 'enough' characters are there; S_FALSE if the stream had to be asked
+   and this is not wanted. */
+static HRESULT reader_parse_body(xmlreader *reader, UINT enough)
+{
+    static const char *const ends[] = { "?>", "]]>", "-->", "" };
+    const XmlReaderResumeState state = reader->resumestate;
+    const char *end = ends[state == XmlReadResumeState_PIBody ? 0 : state == XmlReadResumeState_CDATA ? 1 : state == XmlReadResumeState_Comment ? 2 : 3];
+    const BOOL content = reader->instate == XmlReadInState_Content;
+    HRESULT hr;
+
+    if (state == XmlReadResumeState_Initial) return S_OK;
+    if (reader->body_error) return reader->body_error;
+    for (;;)
+    {
+        struct cursor c = reader_get_cursor(reader), before;
+        const UINT from = c.at;
+        BOOL done = FALSE;
+        WCHAR ch, chars[2];
+        UINT count = 0;
+
+        reader_shrink(reader);
+        if (reader->input->buffer->utf16.cur != from) continue;
+        if (reader->body.len >= enough) return S_OK;
+
+        if (*end)
+        {
+            while ((ch = look(reader, &c, 0)) != *end && is_char(ch)) step(reader, &c, 1);
         }
         else
         {
-            reader_skipn(reader, 1);
-            ptr = reader_get_ptr(reader);
+            /* until the first character that is no space a node may be one or the other */
+            while ((ch = look(reader, &c, 0)) != '<' && ch != '&' && ch != ']' && is_char(ch) &&
+                    (state != XmlReadResumeState_Whitespace || is_wchar_space(ch))) step(reader, &c, 1);
         }
-    }
-
-    return S_OK;
-}
-
-/* [14] CharData ::= [^<&]* - ([^<&]* ']]>' [^<&]*) */
-static HRESULT reader_parse_chardata(xmlreader *reader)
-{
-    struct reader_position position;
-    WCHAR *ptr;
-    UINT start;
-
-    if (reader->resumestate == XmlReadResumeState_CharData)
-    {
-        start = reader->resume[XmlReadResume_Body];
-        ptr = reader_get_ptr(reader);
-    }
-    else
-    {
-        reader_shrink(reader);
-        ptr = reader_get_ptr(reader);
-        start = reader_get_cur(reader);
-        /* There's no text */
-        if (!*ptr || *ptr == '<') return S_OK;
-        reader->nodetype = is_wchar_space(*ptr) ? XmlNodeType_Whitespace : XmlNodeType_Text;
-        reader->resume[XmlReadResume_Body] = start;
-        reader->resumestate = XmlReadResumeState_CharData;
-        reader_set_strvalue(reader, StringValue_Value, NULL);
-    }
-
-    position = reader->position;
-    while (*ptr)
-    {
-        /* CDATA closing sequence ']]>' is not allowed */
-        if (ptr[0] == ']' && ptr[1] == ']' && ptr[2] == '>')
-            return WC_E_CDSECTEND;
-
-        /* Found next markup part */
-        if (ptr[0] == '<')
+        if (c.at != from)
         {
-            strval value;
+            if (FAILED(hr = append_text(reader, &reader->body, reader_get_ptr2(reader, from), c.at - from))) return hr;
+            reader_set_cursor(reader, &c);
+        }
 
-            reader->empty_element.position = position;
-            reader_init_strvalue(start, reader_get_cur(reader)-start, &value);
-            reader_set_strvalue(reader, StringValue_Value, &value);
-            reader->resume[XmlReadResume_Body] = 0;
+        hr = S_OK;
+        before = c;
+        if (!ch)
+        {
+            hr = reader->input->status;
+            if (hr == MX_E_INPUTEND)
+            {
+                if (!*end) done = TRUE; /* what follows is missing, not this */
+                else hr = state == XmlReadResumeState_PIBody ? WC_E_PI : state == XmlReadResumeState_CDATA ? WC_E_CDSECT : WC_E_COMMENT;
+            }
+        }
+        else if (*end && ch == *end)
+        {
+            if (look_for(reader, &c, end, &hr))
+            {
+                step(reader, &c, strlen(end));
+                done = TRUE;
+            }
+            else if (hr == MX_E_INPUTEND) hr = state == XmlReadResumeState_PIBody ? WC_E_PI : state == XmlReadResumeState_CDATA ? WC_E_CDSECT : WC_E_COMMENT;
+            else if (!hr)
+            {
+                /* two of them are not allowed in a comment */
+                if (state == XmlReadResumeState_Comment && look(reader, &c, 1) == '-') hr = WC_E_COMMENT;
+                chars[0] = ch;
+                count = 1;
+                step(reader, &c, 1);
+            }
+        }
+        else if (!*end && ch == '<') done = TRUE;
+        else if (!content && state == XmlReadResumeState_Whitespace) hr = WC_E_SYNTAX; /* nothing else outside of the root */
+        else if (!*end && ch == '&')
+        {
+            if (reader->available_only && reader->body.len && look(reader, &c, 1) != '#') return S_FALSE;
+            hr = parse_reference(reader, &c, FALSE, chars, &count);
+            if (hr == S_OK && state == XmlReadResumeState_Whitespace && !is_wchar_space(chars[0]))
+            {
+                reader->resumestate = XmlReadResumeState_CharData;
+                return S_OK;
+            }
+        }
+        else if (!*end && ch == ']' && state != XmlReadResumeState_Whitespace)
+        {
+            if (look_for(reader, &c, "]]>", &hr)) hr = WC_E_CDSECTEND;
+            else if (hr == MX_E_INPUTEND || !hr)
+            {
+                hr = S_OK;
+                chars[0] = ch;
+                count = 1;
+                step(reader, &c, 1);
+            }
+        }
+        else if (!*end && is_char(ch))
+        {
+            /* no space any more */
+            reader->resumestate = XmlReadResumeState_CharData;
+            return S_OK;
+        }
+        else hr = WC_E_XMLCHARACTER;
+
+        if (done)
+        {
+            reader_set_cursor(reader, &c);
             reader->resumestate = XmlReadResumeState_Initial;
             return S_OK;
         }
-
-        /* this covers a case when text has leading whitespace chars */
-        if (!is_wchar_space(*ptr)) reader->nodetype = XmlNodeType_Text;
-
-        if (!reader_cmp(reader, L"&"))
-            reader_parse_reference(reader);
-        else
-            reader_skipn(reader, 1);
-
-        ptr = reader_get_ptr(reader);
+        if (hr == S_FALSE) return hr;
+        if (FAILED(hr))
+        {
+            /* a place to be shown; nothing is lost if there is more to come */
+            if (hr != E_PENDING) reader->body_error = hr;
+            if (hr != E_PENDING) reader_set_cursor(reader, state == XmlReadResumeState_Comment && hr == WC_E_COMMENT ? &before : &c);
+            return hr;
+        }
+        if (FAILED(hr = append_text(reader, &reader->body, chars, count))) return hr;
+        reader_set_cursor(reader, &c);
     }
-
-    return S_OK;
 }
 
-/* [43] content ::= CharData? ((element | Reference | CDSect | PI | Comment) CharData?)* */
-static HRESULT reader_parse_content(xmlreader *reader)
+/* What can be read of the node without asking the stream; an error in there is one of this node. */
+static HRESULT reader_begin_body(xmlreader *reader)
 {
-    if (reader->resumestate != XmlReadResumeState_Initial)
+    HRESULT hr;
+
+    reader->available_only = TRUE;
+    hr = reader_parse_body(reader, ~0u);
+    reader->available_only = FALSE;
+    if (reader->input->status == S_FALSE) reader->input->status = S_OK;
+    return FAILED(hr) ? hr : S_OK;
+}
+
+/* A node with a text: the end of an empty one has to be there, or as many characters. */
+static HRESULT reader_start_body(xmlreader *reader, struct cursor *c, XmlNodeType type, XmlReaderResumeState state, unsigned int least, HRESULT at_end,
+        const struct reader_position *position)
+{
+    if (!look(reader, c, least - 1)) return parse_error(reader, c, least - 1, at_end, at_end);
+    reader->nodetype = type;
+    reader->empty_element.position = *position;
+    reader->resumestate = state;
+    reader_set_cursor(reader, c);
+    return reader_begin_body(reader);
+}
+
+/* [16] PI ::= '<?' PITarget (S (Char* - (Char* '?>' Char*)))? '?>'. The cursor is behind the '<?'. */
+static HRESULT parse_pi(xmlreader *reader, struct cursor *c)
+{
+    const struct cursor start = *c;
+    strval prefix, local, name;
+    const WCHAR *ptr;
+    HRESULT hr;
+
+    if (FAILED(hr = parse_name(reader, c, FALSE, WC_E_PI, NC_E_NAMECOLON, &prefix, &local, &name))) return hr;
+    ptr = reader_get_strptr(reader, &name);
+    if (name.len == 3 && (ptr[0] | 0x20) == 'x' && (ptr[1] | 0x20) == 'm' && (ptr[2] | 0x20) == 'l')
     {
-        switch (reader->resumestate)
+        *c = start;
+        return WC_E_TEXTXMLDECL;
+    }
+    if (!skip_spaces(reader, c))
+    {
+        if (look(reader, c, 0) != '?') return parse_error(reader, c, 0, WC_E_WHITESPACE, WC_E_PI);
+        if (look(reader, c, 1) != '>')
         {
-        case XmlReadResumeState_CDATA:
-            return reader_parse_cdata(reader);
-        case XmlReadResumeState_Comment:
-            return reader_parse_comment(reader);
-        case XmlReadResumeState_PIBody:
-        case XmlReadResumeState_PITarget:
-            return reader_parse_pi(reader);
-        case XmlReadResumeState_CharData:
-            return reader_parse_chardata(reader);
-        default:
-            ERR("unknown resume state %d\n", reader->resumestate);
+            hr = parse_error(reader, c, 1, WC_E_GREATERTHAN, WC_E_PI);
+            step(reader, c, 1);
+            return hr;
         }
     }
+    if (!look(reader, c, 1)) return parse_error(reader, c, 1, WC_E_PI, WC_E_PI);
+    reader_set_strvalue(reader, StringValue_LocalName, &name);
+    reader_set_strvalue(reader, StringValue_QualifiedName, &name);
+    return reader_start_body(reader, c, XmlNodeType_ProcessingInstruction, XmlReadResumeState_PIBody, 2, WC_E_PI, &start.position);
+}
 
-    reader_shrink(reader);
+/* Character data; whether it is more than spaces is found out here, too. */
+static HRESULT parse_text(xmlreader *reader)
+{
+    HRESULT hr;
 
-    /* handle end tag here, it indicates end of content as well */
-    if (!reader_cmp(reader, L"</"))
-        return reader_parse_endtag(reader);
+    if (reader->resumestate == XmlReadResumeState_Initial)
+    {
+        reader->empty_element.position = reader->position;
+        reader->resumestate = XmlReadResumeState_Whitespace;
+    }
+    if (reader->instate != XmlReadInState_Content)
+    {
+        /* outside of the root there is nothing else */
+        reader->nodetype = XmlNodeType_Whitespace;
+        return reader_begin_body(reader);
+    }
+    if (FAILED(hr = reader_parse_body(reader, ~0u)))
+    {
+        /* what was read stays there for the next attempt */
+        reader->nodetype = XmlNodeType_None;
+        return hr;
+    }
+    if (reader->resumestate == XmlReadResumeState_Initial)
+    {
+        reader->nodetype = XmlNodeType_Whitespace;
+        return S_OK;
+    }
+    reader->nodetype = XmlNodeType_Text;
+    return reader_begin_body(reader);
+}
 
-    if (!reader_cmp(reader, L"<!--"))
-        return reader_parse_comment(reader);
+/* Everything that begins with '<', and what is between it */
+static HRESULT parse_node(xmlreader *reader, struct cursor *c)
+{
+    const BOOL content = reader->instate == XmlReadInState_Content;
+    WCHAR ch = look(reader, c, 0);
+    HRESULT hr;
 
-    if (!reader_cmp(reader, L"<?"))
-        return reader_parse_pi(reader);
+    if (!ch)
+    {
+        if ((hr = reader->input->status) != MX_E_INPUTEND || content) return hr;
+        if (reader->instate != XmlReadInState_MiscEnd) return WC_E_ROOTELEMENT;
+        reader->instate = XmlReadInState_Eof;
+        reader->state = XmlReadState_EndOfFile;
+        reader->nodetype = XmlNodeType_None;
+        return S_FALSE;
+    }
 
-    if (!reader_cmp(reader, L"<![CDATA["))
-        return reader_parse_cdata(reader);
+    if (ch != '<')
+    {
+        if (!content && !is_wchar_space(ch)) return WC_E_SYNTAX;
+        return parse_text(reader);
+    }
 
-    if (!reader_cmp(reader, L"<"))
-        return reader_parse_element(reader);
+    step(reader, c, 1);
+    switch (look(reader, c, 0))
+    {
+    case 0:
+        return parse_error(reader, c, 0, MX_E_INPUTEND, MX_E_INPUTEND);
+    case '?':
+        step(reader, c, 1);
+        return parse_pi(reader, c);
+    case '!':
+        if (!look(reader, c, 1)) return parse_error(reader, c, 1, MX_E_INPUTEND, MX_E_INPUTEND);
+        if (look(reader, c, 1) == '-')
+        {
+            if (look(reader, c, 2) != '-')
+            {
+                hr = parse_error(reader, c, 2, WC_E_COMMENT, MX_E_INPUTEND);
+                if (hr == WC_E_COMMENT) step(reader, c, 2);
+                return hr;
+            }
+            step(reader, c, 3);
+            return reader_start_body(reader, c, XmlNodeType_Comment, XmlReadResumeState_Comment, 3, WC_E_COMMENT, &c->position);
+        }
+        if (look(reader, c, 1) == '[' && content)
+        {
+            struct cursor name = *c;
 
-    /* what's left must be CharData */
-    return reader_parse_chardata(reader);
+            step(reader, &name, 1);
+            if (look_for(reader, &name, "[CDATA[", &hr))
+            {
+                *c = name;
+                step(reader, c, 7);
+                return reader_start_body(reader, c, XmlNodeType_CDATA, XmlReadResumeState_CDATA, 3, WC_E_CDSECT, &c->position);
+            }
+            if (hr) return hr;
+            step(reader, c, 2);
+            return WC_E_CDSECT;
+        }
+        step(reader, c, 1);
+        if (look(reader, c, 0) == '[') return WC_E_ROOTELEMENT;
+        if (!content && look_for(reader, c, "DOCTYPE", &hr))
+        {
+            if (reader->instate != XmlReadInState_Misc_DTD && reader->dtdmode != DtdProcessing_Prohibit) return WC_E_SYNTAX;
+            if (SUCCEEDED(hr = parse_doctype(reader, c))) reader->instate = XmlReadInState_DTD_Misc;
+            return hr;
+        }
+        return !content && hr ? hr : WC_E_SYNTAX;
+    case '/':
+        if (!content) break;
+        step(reader, c, 1);
+        return parse_end_tag(reader, c);
+    default:
+        if (reader->instate == XmlReadInState_MiscEnd) return WC_E_ROOTELEMENT;
+        break;
+    }
+    return parse_start_tag(reader, c);
 }
 
 static HRESULT reader_parse_nextnode(xmlreader *reader)
 {
-    XmlNodeType nodetype = reader_get_nodetype(reader);
+    struct cursor c;
     HRESULT hr;
 
-    if (!is_reader_pending(reader))
-    {
-        reader->chunk_read_off = 0;
-        reader_clear_attrs(reader);
-    }
+    /* the rest of a node nobody wanted to see */
+    if (reader->nodetype != XmlNodeType_None)
+        while (reader->resumestate != XmlReadResumeState_Initial)
+        {
+            if (FAILED(hr = reader_parse_body(reader, 0x1000))) return hr;
+            reader->body.len = 0;
+        }
 
     /* When moving from EndElement or empty element, pop its own namespace definitions */
-    switch (nodetype)
+    switch (reader_get_nodetype(reader))
     {
     case XmlNodeType_Attribute:
         reader_dec_depth(reader);
         /* fallthrough */
     case XmlNodeType_Element:
+        if (reader->nodetype != XmlNodeType_Element) break;
         if (reader->is_empty_element)
             reader_pop_ns_nodes(reader, &reader->empty_element);
         else if (FAILED(hr = reader_inc_depth(reader)))
@@ -2550,96 +2247,62 @@ static HRESULT reader_parse_nextnode(xmlreader *reader)
         ;
     }
 
-    for (;;)
+    /* all of this happens once, a stream that has nothing for now or not */
+    if (reader->resumestate == XmlReadResumeState_Initial)
     {
-        switch (reader->instate)
+        reader->body.len = 0;
+        if (reader->body.str) reader->body.str[0] = 0;
+    }
+    reader->nodetype = XmlNodeType_None;
+    reader->is_empty_element = FALSE;
+    reader->chunk_read_off = 0;
+    reader->value_given = FALSE;
+    reader_clear_attrs(reader);
+    reader_set_strvalue(reader, StringValue_LocalName, &strval_empty);
+    reader_set_strvalue(reader, StringValue_Prefix, &strval_empty);
+    reader_set_strvalue(reader, StringValue_QualifiedName, &strval_empty);
+
+    if (reader->instate == XmlReadInState_Eof) return S_FALSE;
+    if (reader->resumestate != XmlReadResumeState_Initial) return parse_text(reader);
+
+    if (reader->instate == XmlReadInState_Initial)
+    {
+        encoded_buffer *buffer = &reader->input->buffer->utf16;
+
+        reader->position.line_number = 1;
+        reader->position.line_position = 1;
+        if (reader->input->buffer->code_page == ~0u && FAILED(hr = readerinput_detect_encoding(reader->input))) return hr;
+        /* enough to see if there is a declaration */
+        while (buffer->written < 6 * sizeof(WCHAR))
         {
-        /* if it's a first call for a new input we need to detect stream encoding */
-        case XmlReadInState_Initial:
-            {
-                xml_encoding enc;
-
-                hr = readerinput_growraw(reader->input);
-                if (FAILED(hr)) return hr;
-
-                reader->position.line_number = 1;
-                reader->position.line_position = 1;
-
-                /* try to detect encoding by BOM or data and set input code page */
-                hr = readerinput_detectencoding(reader->input, &enc);
-                TRACE("detected encoding %s, %#lx.\n", enc == XmlEncoding_Unknown ? "(unknown)" :
-                        debugstr_w(xml_encoding_map[enc].name), hr);
-                if (FAILED(hr)) return hr;
-
-                /* always switch first time cause we have to put something in */
-                readerinput_switchencoding(reader->input, enc);
-
-                /* parse xml declaration */
-                hr = reader_parse_xmldecl(reader);
-                if (FAILED(hr)) return hr;
-
-                readerinput_shrinkraw(reader->input, -1);
-                reader->instate = XmlReadInState_Misc_DTD;
-                if (hr == S_OK) return hr;
-            }
-            break;
-        case XmlReadInState_Misc_DTD:
-            hr = reader_parse_misc(reader);
-            if (FAILED(hr)) return hr;
-
-            if (hr == S_FALSE)
-                reader->instate = XmlReadInState_DTD;
-            else
-                return hr;
-            break;
-        case XmlReadInState_DTD:
-            hr = reader_parse_dtd(reader);
-            if (FAILED(hr)) return hr;
-
-            if (hr == S_OK)
-            {
-                reader->instate = XmlReadInState_DTD_Misc;
-                return hr;
-            }
-            else
-                reader->instate = XmlReadInState_Element;
-            break;
-        case XmlReadInState_DTD_Misc:
-            hr = reader_parse_misc(reader);
-            if (FAILED(hr)) return hr;
-
-            if (hr == S_FALSE)
-                reader->instate = XmlReadInState_Element;
-            else
-                return hr;
-            break;
-        case XmlReadInState_Element:
-            return reader_parse_element(reader);
-        case XmlReadInState_Content:
-            return reader_parse_content(reader);
-        case XmlReadInState_MiscEnd:
-            hr = reader_parse_misc(reader);
-            if (hr != S_FALSE) return hr;
-
-            if (*reader_get_ptr(reader))
-            {
-                WARN("found garbage in the end of XML\n");
-                return WC_E_SYNTAX;
-            }
-
-            reader->instate = XmlReadInState_Eof;
-            reader->state = XmlReadState_EndOfFile;
-            reader->nodetype = XmlNodeType_None;
+            if (SUCCEEDED(hr = readerinput_more(reader->input))) continue;
+            if (hr == MX_E_INPUTEND) break;
+            if (hr != E_PENDING) reader->position.line_position += buffer->written / sizeof(WCHAR);
             return hr;
-        case XmlReadInState_Eof:
-            return S_FALSE;
-        default:
-            FIXME("internal state %d not handled\n", reader->instate);
-            return E_NOTIMPL;
         }
+        c = reader_get_cursor(reader);
+        hr = parse_xml_declaration(reader, &c);
+        if (hr != S_FALSE)
+        {
+            if (hr == E_PENDING) reader_drop_tag(reader);
+            else reader_set_cursor(reader, &c);
+            if (hr == S_OK) reader->instate = XmlReadInState_Misc_DTD;
+            return hr;
+        }
+        reader->instate = XmlReadInState_Misc_DTD;
     }
 
-    return E_NOTIMPL;
+    reader_shrink(reader);
+    c = reader_get_cursor(reader);
+    hr = parse_node(reader, &c);
+    if (hr == E_PENDING)
+        reader_drop_tag(reader);
+    else if (hr == S_FALSE)
+        reader->position.line_number = reader->position.line_position = 0;
+    else if (reader->nodetype == XmlNodeType_Element || reader->nodetype == XmlNodeType_EndElement ||
+            reader->nodetype == XmlNodeType_DocumentType || (FAILED(hr) && reader->nodetype == XmlNodeType_None && reader->resumestate == XmlReadResumeState_Initial))
+        reader_set_cursor(reader, &c);
+    return hr;
 }
 
 static HRESULT WINAPI xmlreader_QueryInterface(IXmlReader *iface, REFIID riid, void** ppvObject)
@@ -2702,7 +2365,9 @@ static void reader_reset_parser(xmlreader *reader)
     reader->depth = 0;
     reader->nodetype = XmlNodeType_None;
     reader->resumestate = XmlReadResumeState_Initial;
-    memset(reader->resume, 0, sizeof(reader->resume));
+    reader->body_error = S_OK;
+    reader_free(reader, reader->body.str);
+    memset(&reader->body, 0, sizeof(reader->body));
     reader->is_empty_element = FALSE;
 }
 
@@ -2883,11 +2548,13 @@ static HRESULT WINAPI xmlreader_Read(IXmlReader* iface, XmlNodeType *nodetype)
         hr = This->error;
         break;
     default:
+        if (This->input->status == E_PENDING) This->input->status = S_OK;
         hr = reader_parse_nextnode(This);
         if (SUCCEEDED(hr) && oldtype == XmlNodeType_None && This->nodetype != oldtype)
             This->state = XmlReadState_Interactive;
 
-        if (FAILED(hr))
+        /* a stream that has nothing for now may be asked again */
+        if (FAILED(hr) && hr != E_PENDING)
         {
             This->state = XmlReadState_Error;
             This->nodetype = XmlNodeType_None;
@@ -2921,6 +2588,7 @@ static void reader_set_current_attribute(xmlreader *reader, struct attribute *at
         reader_inc_depth(reader);
     reader->attr = attr;
     reader->chunk_read_off = 0;
+    reader->value_given = FALSE;
     reader_set_strvalue(reader, StringValue_Prefix, &attr->prefix);
     reader_set_strvalue(reader, StringValue_QualifiedName, &attr->qname);
     reader_set_strvalue(reader, StringValue_Value, &attr->value);
@@ -3077,8 +2745,11 @@ static HRESULT WINAPI xmlreader_MoveToElement(IXmlReader* iface)
 
     This->attr = NULL;
 
-    /* FIXME: support other node types with 'attributes' like DTD */
-    if (This->is_empty_element) {
+    if (This->nodetype != XmlNodeType_Element) {
+        reader_set_strvalue(This, StringValue_Prefix, &strval_empty);
+        reader_set_strvalue(This, StringValue_QualifiedName, &This->strvalues[StringValue_LocalName]);
+    }
+    else if (This->is_empty_element) {
         reader_set_strvalue(This, StringValue_Prefix, &This->empty_element.prefix);
         reader_set_strvalue(This, StringValue_QualifiedName, &This->empty_element.qname);
     }
@@ -3090,6 +2761,7 @@ static HRESULT WINAPI xmlreader_MoveToElement(IXmlReader* iface)
         }
     }
     This->chunk_read_off = 0;
+    This->value_given = FALSE;
     reader_set_strvalue(This, StringValue_Value, &strval_empty);
 
     return S_OK;
@@ -3206,6 +2878,8 @@ static HRESULT WINAPI xmlreader_GetNamespaceUri(IXmlReader* iface, const WCHAR *
     case XmlNodeType_Comment:
     case XmlNodeType_Whitespace:
     case XmlNodeType_XmlDeclaration:
+    case XmlNodeType_DocumentType:
+    case XmlNodeType_None:
         *uri = emptyW;
         *len = 0;
         break;
@@ -3331,6 +3005,9 @@ static const strval *reader_get_value(xmlreader *reader, BOOL ensure_allocated)
         break;
     }
 
+    if (reader->nodetype != XmlNodeType_Element)
+        return reader->body.str ? &reader->body : &strval_empty;
+
     val = &reader->strvalues[StringValue_Value];
     if (!val->str && ensure_allocated)
     {
@@ -3344,37 +3021,37 @@ static const strval *reader_get_value(xmlreader *reader, BOOL ensure_allocated)
     return val;
 }
 
+/* the text of a node is read when it is wanted */
+static HRESULT reader_need_value(xmlreader *reader, UINT len)
+{
+    if (reader->attr || reader->nodetype == XmlNodeType_None) return S_OK;
+    if (reader->input->status == E_PENDING) reader->input->status = S_OK;
+    return reader_parse_body(reader, len);
+}
+
 static HRESULT WINAPI xmlreader_GetValue(IXmlReader* iface, const WCHAR **value, UINT *len)
 {
     xmlreader *reader = impl_from_IXmlReader(iface);
-    const strval *val = &reader->strvalues[StringValue_Value];
+    const strval *val;
+    HRESULT hr;
     UINT off;
 
     TRACE("%p, %p, %p.\n", iface, value, len);
 
     *value = NULL;
+    if (len) *len = 0;
 
-    if ((reader->nodetype == XmlNodeType_Comment && !val->str && !val->len) || is_reader_pending(reader))
-    {
-        XmlNodeType type;
-        HRESULT hr;
-
-        hr = IXmlReader_Read(iface, &type);
-        if (FAILED(hr)) return hr;
-
-        /* return if still pending, partially read values are not reported */
-        if (is_reader_pending(reader)) return E_PENDING;
-    }
+    if (FAILED(hr = reader_need_value(reader, ~0u))) return hr;
 
     val = reader_get_value(reader, TRUE);
     if (!val)
         return E_OUTOFMEMORY;
 
-    off = abs(reader->chunk_read_off);
+    off = reader->chunk_read_off;
     assert(off <= val->len);
     *value = val->str + off;
     if (len) *len = val->len - off;
-    reader->chunk_read_off = -off;
+    reader->value_given = TRUE;
     return S_OK;
 }
 
@@ -3386,13 +3063,16 @@ static HRESULT WINAPI xmlreader_ReadValueChunk(IXmlReader* iface, WCHAR *buffer,
 
     TRACE("%p, %p, %u, %p.\n", iface, buffer, chunk_size, read);
 
-    val = reader_get_value(reader, FALSE);
+    if (read) *read = 0;
 
-    /* If value is already read by GetValue, chunk_read_off is negative and chunked reads are not possible. */
-    if (reader->chunk_read_off >= 0)
+    /* When the value was read by GetValue chunked reads are not possible. */
+    if (!reader->value_given)
     {
-        assert(reader->chunk_read_off <= val->len);
+        HRESULT hr = reader_need_value(reader, reader->chunk_read_off + chunk_size);
+
+        val = reader_get_value(reader, FALSE);
         len = min(val->len - reader->chunk_read_off, chunk_size);
+        if (FAILED(hr) && !len) return hr;
     }
     if (read) *read = len;
 
@@ -3400,6 +3080,13 @@ static HRESULT WINAPI xmlreader_ReadValueChunk(IXmlReader* iface, WCHAR *buffer,
     {
         memcpy(buffer, reader_get_strptr(reader, val) + reader->chunk_read_off, len*sizeof(WCHAR));
         reader->chunk_read_off += len;
+
+        /* what was taken is not needed any more, a text may be longer than the memory */
+        if (val == &reader->body && reader->chunk_read_off == reader->body.len)
+        {
+            reader->chunk_read_off = reader->body.len = 0;
+            reader->body.str[0] = 0;
+        }
     }
 
     return len || !chunk_size ? S_OK : S_FALSE;
@@ -3409,13 +3096,19 @@ static HRESULT WINAPI xmlreader_GetBaseUri(IXmlReader* iface,
                                            LPCWSTR *baseUri,
                                            UINT *baseUri_length)
 {
-    FIXME("%p, %p, %p: stub\n", iface, baseUri, baseUri_length);
-    return E_NOTIMPL;
+    xmlreader *This = impl_from_IXmlReader(iface);
+
+    TRACE("%p, %p, %p.\n", iface, baseUri, baseUri_length);
+
+    *baseUri = This->input && This->input->baseuri ? This->input->baseuri : emptyW;
+    if (baseUri_length) *baseUri_length = lstrlenW(*baseUri);
+    return S_OK;
 }
 
 static BOOL WINAPI xmlreader_IsDefault(IXmlReader* iface)
 {
-    FIXME("%p: stub\n", iface);
+    /* attributes a DTD gives are not supported */
+    TRACE("%p.\n", iface);
     return FALSE;
 }
 
@@ -3450,12 +3143,11 @@ static HRESULT WINAPI xmlreader_GetLineNumber(IXmlReader* iface, UINT *line_numb
     case XmlNodeType_Attribute:
         *line_number = This->attr->position.line_number;
         break;
-    case XmlNodeType_Whitespace:
-    case XmlNodeType_XmlDeclaration:
-        *line_number = This->empty_element.position.line_number;
+    case XmlNodeType_None:
+        *line_number = This->position.line_number;
         break;
     default:
-        *line_number = This->position.line_number;
+        *line_number = This->empty_element.position.line_number;
         break;
     }
 
@@ -3482,12 +3174,11 @@ static HRESULT WINAPI xmlreader_GetLinePosition(IXmlReader* iface, UINT *line_po
     case XmlNodeType_Attribute:
         *line_position = This->attr->position.line_position;
         break;
-    case XmlNodeType_Whitespace:
-    case XmlNodeType_XmlDeclaration:
-        *line_position = This->empty_element.position.line_position;
+    case XmlNodeType_None:
+        *line_position = This->position.line_position;
         break;
     default:
-        *line_position = This->position.line_position;
+        *line_position = This->empty_element.position.line_position;
         break;
     }
 

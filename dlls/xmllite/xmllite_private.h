@@ -47,9 +47,27 @@ static inline void m_free(IMalloc *imalloc, void *mem)
 
 typedef enum
 {
+    XmlEncoding_ISO_8859_1,
+    XmlEncoding_ISO_8859_2,
+    XmlEncoding_ISO_8859_3,
+    XmlEncoding_ISO_8859_4,
+    XmlEncoding_ISO_8859_5,
+    XmlEncoding_ISO_8859_6,
+    XmlEncoding_ISO_8859_7,
+    XmlEncoding_ISO_8859_8,
+    XmlEncoding_ISO_8859_9,
     XmlEncoding_USASCII,
     XmlEncoding_UTF16,
     XmlEncoding_UTF8,
+    XmlEncoding_WINDOWS1250,
+    XmlEncoding_WINDOWS1251,
+    XmlEncoding_WINDOWS1252,
+    XmlEncoding_WINDOWS1253,
+    XmlEncoding_WINDOWS1254,
+    XmlEncoding_WINDOWS1255,
+    XmlEncoding_WINDOWS1256,
+    XmlEncoding_WINDOWS1257,
+    XmlEncoding_WINDOWS1258,
     XmlEncoding_Unknown
 } xml_encoding;
 
