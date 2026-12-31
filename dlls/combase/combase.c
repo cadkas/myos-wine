@@ -2182,13 +2182,11 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
         {
             TRACE("waiting for rpc completion or window message\n");
 
-            res = WAIT_TIMEOUT;
-
-            if (check_apc)
-            {
-                res = WaitForMultipleObjectsEx(handle_count, handles, !!(flags & COWAIT_WAITALL), 0, TRUE);
-                check_apc = FALSE;
-            }
+            /* MyOS (0283): the objects come first (measured on Windows 11: build/apptest/apps/msgobj.c).  MsgWaitForMultipleObjectsEx names
+             * input before a signalled object, there as here, and a dispatcher of WinUI 3 whose turn has not come (coreport.h) is input until
+             * it has been served: a wait inside of it for an event that was set long ago never ended (Paint: the pictures of the layers). */
+            res = WaitForMultipleObjectsEx(handle_count, handles, !!(flags & COWAIT_WAITALL), 0, check_apc);
+            check_apc = FALSE;
 
             if (res == WAIT_TIMEOUT)
                 res = MsgWaitForMultipleObjectsEx(handle_count, handles,
@@ -2259,6 +2257,7 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
 
             res = WaitForMultipleObjectsEx(handle_count, handles, !!(flags & COWAIT_WAITALL),
                     (timeout == INFINITE) ? INFINITE : start_time + timeout - now, !!(flags & COWAIT_ALERTABLE));
+            if (res == WAIT_TIMEOUT) *index = res;
         }
 
         switch (res)
