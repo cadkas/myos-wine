@@ -2547,6 +2547,61 @@ int FILEDLG95_ValidatePathAction(LPWSTR lpstrPathAndFile, IShellFolder **ppsf,
 }
 
 /***********************************************************************
+ *      COMDLG32_LinkTarget
+ *
+ * MyOS (0270): where does a shortcut lead to?  TRUE: target is the path of that file or folder and attr its attributes (INVALID_FILE_ATTRIBUTES when it
+ * is gone).  FALSE: this is no shortcut, or it leads to something that is no file.
+ */
+BOOL COMDLG32_LinkTarget( const WCHAR *file, WCHAR *target, DWORD *attr )
+{
+    WCHAR raw[MAX_PATH] = {0};
+    IPersistFile *persist;
+    IShellLinkW *link;
+    HRESULT hr;
+    DWORD own;
+
+    if (lstrcmpiW( PathFindExtensionW( file ), L".lnk" )) return FALSE;
+    own = GetFileAttributesW( file );
+    if (own == INVALID_FILE_ATTRIBUTES || (own & FILE_ATTRIBUTE_DIRECTORY)) return FALSE;
+    if (FAILED(CoCreateInstance( &CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&link ))) return FALSE;
+    if (SUCCEEDED(hr = IShellLinkW_QueryInterface( link, &IID_IPersistFile, (void **)&persist )))
+    {
+        if (SUCCEEDED(hr = IPersistFile_Load( persist, file, STGM_READ ))) hr = IShellLinkW_GetPath( link, raw, ARRAY_SIZE(raw), NULL, 0 );
+        IPersistFile_Release( persist );
+    }
+    IShellLinkW_Release( link );
+    if (FAILED(hr) || !raw[0]) return FALSE;
+    own = ExpandEnvironmentStringsW( raw, target, MAX_PATH );
+    if (!own || own > MAX_PATH) return FALSE;
+    *attr = GetFileAttributesW( target );
+    return TRUE;
+}
+
+/***********************************************************************
+ *      COMDLG32_FollowLink
+ *
+ * MyOS (0270): somebody chose or typed this file (a whole path, room for MAX_PATH characters).  The list shows shortcuts without their extension, so
+ * "Pictures" may mean Pictures.lnk (add_ext), and unless the program asks for shortcuts themselves it gets what they lead to (follow).
+ * FALSE: the shortcut leads nowhere any more; the dialog stays as it is then.
+ */
+BOOL COMDLG32_FollowLink( WCHAR *path, BOOL add_ext, BOOL follow )
+{
+    WCHAR target[MAX_PATH], *end = path + lstrlenW( path );
+    DWORD attr;
+
+    if (add_ext && end > path && end[-1] != '\\' && end - path + 5 <= MAX_PATH && !wcspbrk( PathFindFileNameW( path ), L"*?" ) &&
+        GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES)
+    {
+        lstrcpyW( end, L".lnk" );
+        if (GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES) *end = 0;
+    }
+    if (!follow || !COMDLG32_LinkTarget( path, target, &attr )) return TRUE;
+    if (attr == INVALID_FILE_ATTRIBUTES) return FALSE;
+    lstrcpyW( path, target );
+    return TRUE;
+}
+
+/***********************************************************************
  *      FILEDLG95_OnOpen
  *
  * Ok button WM_COMMAND message handler
@@ -2595,6 +2650,10 @@ BOOL FILEDLG95_OnOpen(HWND hwnd)
 
   COMDLG32_GetCanonicalPath(fodInfos->ShellInfos.pidlAbsCurrent, lpstrFileList, lpstrPathAndFile);
   free(lpstrFileList);
+
+  if (!COMDLG32_FollowLink( lpstrPathAndFile, !(fodInfos->DlgInfos.dwDlgProp & FODPROP_SAVEDLG),
+                            !(fodInfos->ofnInfos->Flags & OFN_NODEREFERENCELINKS) ))
+      return FALSE;
 
 /*
   Step 2: here we have a cleaned up path

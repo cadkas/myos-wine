@@ -124,6 +124,7 @@ typedef struct FileDialogImpl {
     DWORD ebevents_cookie;
 
     LPWSTR set_filename;
+    WCHAR *chosen_link, *box_then;   /* MyOS (0270): a shortcut to a folder is chosen in the list, and what the box for the name said at that moment */
     LPWSTR default_ext;
     LPWSTR custom_title;
     LPWSTR custom_okbutton;
@@ -491,6 +492,10 @@ static void fill_filename_from_selection(FileDialogImpl *This)
     UINT valid_count;
     UINT len_total, i;
 
+    CoTaskMemFree(This->chosen_link);
+    CoTaskMemFree(This->box_then);
+    This->chosen_link = This->box_then = NULL;
+
     if(!This->psia_selection)
         return;
 
@@ -507,9 +512,31 @@ static void fill_filename_from_selection(FileDialogImpl *This)
         hr = IShellItemArray_GetItemAt(This->psia_selection, i, &psi);
         if(SUCCEEDED(hr))
         {
-            DWORD attr;
+            WCHAR *path, target[MAX_PATH];
+            BOOL is_link = FALSE;
+            DWORD attr, target_attr;
 
             hr = IShellItem_GetAttributes(psi, SFGAO_FOLDER, &attr);
+            if(SUCCEEDED(hr) && !(attr & SFGAO_FOLDER) && SUCCEEDED(IShellItem_GetDisplayName(psi, SIGDN_FILESYSPATH, &path)))
+            {
+                is_link = COMDLG32_LinkTarget(path, target, &target_attr);
+                if(is_link && target_attr != INVALID_FILE_ATTRIBUTES && (target_attr & FILE_ATTRIBUTE_DIRECTORY))
+                {
+                    /* it counts as the folder it leads to: its name does not come into the box */
+                    if(item_count == 1)
+                    {
+                        WCHAR *now = NULL;
+
+                        This->chosen_link = path;
+                        if(get_file_name(This, &now)) This->box_then = now;
+                        else CoTaskMemFree(now);
+                    }
+                    else CoTaskMemFree(path);
+                    IShellItem_Release(psi);
+                    continue;
+                }
+                CoTaskMemFree(path);
+            }
             if(SUCCEEDED(hr) &&
                (( (This->options & FOS_PICKFOLDERS) && !(attr & SFGAO_FOLDER)) ||
                 (!(This->options & FOS_PICKFOLDERS) &&  (attr & SFGAO_FOLDER))))
@@ -518,6 +545,8 @@ static void fill_filename_from_selection(FileDialogImpl *This)
             hr = IShellItem_GetDisplayName(psi, (This->options & FOS_PICKFOLDERS) ? SIGDN_FILESYSPATH : SIGDN_PARENTRELATIVEPARSING, &names[valid_count]);
             if(SUCCEEDED(hr))
             {
+                /* without the extension, as in the list */
+                if(is_link && This->dlg_type == ITEMDLG_TYPE_OPEN) PathRemoveExtensionW(names[valid_count]);
                 len_total += lstrlenW(names[valid_count]) + 3;
                 valid_count++;
             }
@@ -608,9 +637,33 @@ static HRESULT on_default_action(FileDialogImpl *This)
     UINT file_count = 0, len, i;
     int open_action;
     HRESULT hr, ret = E_FAIL;
+    BOOL nowhere = FALSE;
 
     len = get_file_name(This, &tmp_files);
-    if(len)
+    if(This->chosen_link && (!len || (This->box_then && !lstrcmpW(tmp_files, This->box_then))))
+    {
+        /* MyOS (0270): a shortcut to a folder is chosen in the list, and nobody has typed anything since */
+        if(len) CoTaskMemFree(tmp_files);
+        len = lstrlenW(This->chosen_link);
+        if((files = calloc(len + 2, sizeof(WCHAR))))
+        {
+            lstrcpyW(files, This->chosen_link);
+            file_count = 1;
+        }
+    }
+    else if(!len && (This->options & FOS_PICKFOLDERS) && This->psi_folder &&
+            SUCCEEDED(IShellItem_GetDisplayName(This->psi_folder, SIGDN_FILESYSPATH, &tmp_files)))
+    {
+        /* MyOS (0270): "select folder" with nothing chosen means the folder that is open */
+        len = lstrlenW(tmp_files);
+        if((files = calloc(len + 2, sizeof(WCHAR))))
+        {
+            lstrcpyW(files, tmp_files);
+            file_count = 1;
+        }
+        CoTaskMemFree(tmp_files);
+    }
+    else if(len)
     {
         UINT size_used;
         file_count = COMDLG32_SplitFileNames(tmp_files, len, &files, &size_used);
@@ -628,7 +681,7 @@ static HRESULT on_default_action(FileDialogImpl *This)
 
     TRACE("Acting on %d file(s).\n", file_count);
 
-    pidla = malloc(sizeof(LPITEMIDLIST) * file_count);
+    pidla = calloc(file_count, sizeof(LPITEMIDLIST));
     open_action = ONOPEN_OPEN;
     fn_iter = files;
 
@@ -638,6 +691,12 @@ static HRESULT on_default_action(FileDialogImpl *This)
         psf_parent = NULL;
 
         COMDLG32_GetCanonicalPath(current_folder, fn_iter, canon_filename);
+
+        if(!COMDLG32_FollowLink(canon_filename, This->dlg_type == ITEMDLG_TYPE_OPEN, !(This->options & FOS_NODEREFERENCELINKS)))
+        {
+            nowhere = TRUE;
+            break;
+        }
 
         if( (This->options & FOS_NOVALIDATE) &&
             !(This->options & FOS_FILEMUSTEXIST) )
@@ -714,7 +773,7 @@ static HRESULT on_default_action(FileDialogImpl *This)
     if((This->options & FOS_PICKFOLDERS) && open_action == ONOPEN_BROWSE)
         open_action = ONOPEN_OPEN; /* FIXME: Multiple folders? */
 
-    switch(open_action)
+    if(!nowhere) switch(open_action)
     {
     case ONOPEN_SEARCH:
         set_current_filter(This, filter);
@@ -2530,6 +2589,8 @@ static ULONG WINAPI IFileDialog2_fnRelease(IFileDialog2 *iface)
         if(This->psia_results)      IShellItemArray_Release(This->psia_results);
 
         LocalFree(This->set_filename);
+        CoTaskMemFree(This->chosen_link);
+        CoTaskMemFree(This->box_then);
         LocalFree(This->default_ext);
         LocalFree(This->custom_title);
         LocalFree(This->custom_okbutton);
@@ -3758,10 +3819,28 @@ static HRESULT WINAPI ICommDlgBrowser3_fnIncludeObject(ICommDlgBrowser3 *iface,
     }
 
     hr = IShellItem_GetAttributes(psi, SFGAO_FOLDER|SFGAO_LINK, &attr);
-    if(FAILED(hr) || (attr & (SFGAO_FOLDER | SFGAO_LINK)))
+    if(FAILED(hr) || (attr & SFGAO_FOLDER))
     {
         IShellItem_Release(psi);
         return S_OK;
+    }
+    if(attr & SFGAO_LINK)
+    {
+        /* MyOS (0270): shortcuts to folders always, others when what they lead to fits the filter, and none of these where a folder is asked for */
+        WCHAR target[MAX_PATH];
+        DWORD target_attr;
+
+        hr = S_OK;
+        if(SUCCEEDED(IShellItem_GetDisplayName(psi, SIGDN_FILESYSPATH, &filename)))
+        {
+            if(COMDLG32_LinkTarget(filename, target, &target_attr) &&
+               (target_attr == INVALID_FILE_ATTRIBUTES || !(target_attr & FILE_ATTRIBUTE_DIRECTORY)) &&
+               ((This->options & FOS_PICKFOLDERS) || !PathMatchSpecW(PathFindFileNameW(target), This->current_filter)))
+                hr = S_FALSE;
+            CoTaskMemFree(filename);
+        }
+        IShellItem_Release(psi);
+        return hr;
     }
 
     if((This->options & FOS_PICKFOLDERS) && !(attr & (SFGAO_FOLDER | SFGAO_LINK)))

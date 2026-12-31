@@ -893,9 +893,22 @@ static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_IncludeObject(ICommDlgBr
         !(ulAttr & (SFGAO_FILESYSTEM | SFGAO_FILESYSANCESTOR))) /* special folder */
         return S_FALSE;
 
-    /* always include directories and links */
-    if(ulAttr & (SFGAO_FOLDER | SFGAO_LINK))
+    /* always include directories; MyOS (0270): and shortcuts to directories, other shortcuts when what they lead to fits the filter */
+    if(ulAttr & SFGAO_FOLDER)
         return S_OK;
+    if(ulAttr & SFGAO_LINK)
+    {
+        const WCHAR *filter = fodInfos->ShellInfos.lpstrCurrentFilter;
+        WCHAR target[MAX_PATH];
+        DWORD attr;
+
+        if (filter && filter[0] &&
+            SUCCEEDED(IShellFolder_GetDisplayNameOf(fodInfos->Shell.FOIShellFolder, pidl, SHGDN_FORPARSING, &str)) &&
+            SUCCEEDED(StrRetToBufW(&str, pidl, szPathW, MAX_PATH)) && COMDLG32_LinkTarget( szPathW, target, &attr ) &&
+            (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) && !PathMatchSpecW( PathFindFileNameW( target ), filter ))
+            return S_FALSE;
+        return S_OK;
+    }
 
     /* if the application takes care of including the item we are done */
     if(fodInfos->ofnInfos->Flags & OFN_ENABLEINCLUDENOTIFY &&

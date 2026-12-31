@@ -2747,6 +2747,11 @@ static HRESULT WINAPI FolderView_ItemCount(IFolderView2 *iface, UINT flags, int 
 
     TRACE("(%p)->(%u %p)\n", This, flags, items);
 
+    if ((flags & SVGIO_TYPE_MASK) == SVGIO_SELECTION)      /* MyOS (0270) */
+    {
+        *items = SendMessageW(This->hWndList, LVM_GETSELECTEDCOUNT, 0, 0);
+        return S_OK;
+    }
     if (flags != SVGIO_ALLVIEW)
         FIXME("some flags unsupported, %x\n", flags & ~SVGIO_ALLVIEW);
 
@@ -3009,8 +3014,22 @@ static HRESULT WINAPI FolderView2_GetSortColumns(IFolderView2 *iface, SORTCOLUMN
 static HRESULT WINAPI FolderView2_GetItem(IFolderView2 *iface, int item, REFIID riid, void **ppv)
 {
     IShellViewImpl *This = impl_from_IFolderView2(iface);
-    FIXME("(%p)->(%d %s %p), stub\n", This, item, debugstr_guid(riid), ppv);
-    return E_NOTIMPL;
+    PITEMID_CHILD pidl;
+    IShellItem *found;
+    HRESULT hr;
+
+    /* MyOS (0270) */
+    TRACE("(%p)->(%d %s %p)\n", This, item, debugstr_guid(riid), ppv);
+
+    *ppv = NULL;
+    if (FAILED(hr = IFolderView2_Item(iface, item, &pidl))) return hr;
+    if (SUCCEEDED(hr = SHCreateShellItem(NULL, This->pSFParent, pidl, &found)))
+    {
+        hr = IShellItem_QueryInterface(found, riid, ppv);
+        IShellItem_Release(found);
+    }
+    ILFree(pidl);
+    return hr;
 }
 
 static HRESULT WINAPI FolderView2_GetVisibleItem(IFolderView2 *iface, int start, BOOL previous,
@@ -3024,16 +3043,43 @@ static HRESULT WINAPI FolderView2_GetVisibleItem(IFolderView2 *iface, int start,
 static HRESULT WINAPI FolderView2_GetSelectedItem(IFolderView2 *iface, int start, int *item)
 {
     IShellViewImpl *This = impl_from_IFolderView2(iface);
-    FIXME("(%p)->(%d %p), stub\n", This, start, item);
-    return E_NOTIMPL;
+    /* MyOS (0270) */
+    TRACE("(%p)->(%d %p)\n", This, start, item);
+
+    *item = SendMessageW(This->hWndList, LVM_GETNEXTITEM, start, MAKELPARAM(LVNI_SELECTED, 0));
+    return *item == -1 ? S_FALSE : S_OK;
 }
 
 static HRESULT WINAPI FolderView2_GetSelection(IFolderView2 *iface, BOOL none_implies_folder,
     IShellItemArray **array)
 {
     IShellViewImpl *This = impl_from_IFolderView2(iface);
-    FIXME("(%p)->(%d %p), stub\n", This, none_implies_folder, array);
-    return E_NOTIMPL;
+    IPersistFolder2 *folder;
+    IDataObject *data;
+    ITEMIDLIST *pidl;
+    HRESULT hr;
+
+    /* MyOS (0270) */
+    TRACE("(%p)->(%d %p)\n", This, none_implies_folder, array);
+
+    *array = NULL;
+    if (SendMessageW(This->hWndList, LVM_GETSELECTEDCOUNT, 0, 0))
+    {
+        hr = IShellView3_GetItemObject(&This->IShellView3_iface, SVGIO_SELECTION, &IID_IDataObject, (void **)&data);
+        if (FAILED(hr)) return hr;
+        hr = SHCreateShellItemArrayFromDataObject(data, &IID_IShellItemArray, (void **)array);
+        IDataObject_Release(data);
+        return hr;
+    }
+    if (!none_implies_folder) return S_FALSE;
+    if (FAILED(hr = IShellFolder_QueryInterface(This->pSFParent, &IID_IPersistFolder2, (void **)&folder))) return hr;
+    if (SUCCEEDED(hr = IPersistFolder2_GetCurFolder(folder, &pidl)))
+    {
+        hr = SHCreateShellItemArrayFromIDLists(1, (const ITEMIDLIST **)&pidl, array);
+        ILFree(pidl);
+    }
+    IPersistFolder2_Release(folder);
+    return hr;
 }
 
 static HRESULT WINAPI FolderView2_GetSelectionState(IFolderView2 *iface, PCUITEMID_CHILD pidl,
@@ -3047,8 +3093,26 @@ static HRESULT WINAPI FolderView2_GetSelectionState(IFolderView2 *iface, PCUITEM
 static HRESULT WINAPI FolderView2_InvokeVerbOnSelection(IFolderView2 *iface, LPCSTR verb)
 {
     IShellViewImpl *This = impl_from_IFolderView2(iface);
-    FIXME("(%p)->(%s), stub\n", This, debugstr_a(verb));
-    return E_NOTIMPL;
+    CMINVOKECOMMANDINFO info = { sizeof(info) };
+    IContextMenu *menu;
+    HRESULT hr;
+
+    /* MyOS (0270) */
+    TRACE("(%p)->(%s)\n", This, debugstr_a(verb));
+
+    if (!SendMessageW(This->hWndList, LVM_GETSELECTEDCOUNT, 0, 0)) return S_OK;
+    if (!verb)      /* as a double click */
+    {
+        if (OnDefaultCommand(This) != S_OK) ShellView_OpenSelectedItems(This);
+        return S_OK;
+    }
+    if (FAILED(hr = IShellView3_GetItemObject(&This->IShellView3_iface, SVGIO_SELECTION, &IID_IContextMenu, (void **)&menu))) return hr;
+    info.hwnd = This->hWnd;
+    info.lpVerb = verb;
+    info.nShow = SW_SHOWNORMAL;
+    hr = IContextMenu_InvokeCommand(menu, &info);
+    IContextMenu_Release(menu);
+    return hr;
 }
 
 static HRESULT WINAPI FolderView2_SetViewModeAndIconSize(IFolderView2 *iface, FOLDERVIEWMODE mode,
