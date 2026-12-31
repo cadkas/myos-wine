@@ -752,8 +752,8 @@ HRESULT d2d_bitmap_render_target_init(struct d2d_bitmap_render_target *render_ta
     }
     else if (size)
     {
-        bitmap_size.width = ceilf((size->width * parent_target->desc.dpiX) / 96.0f);
-        bitmap_size.height = ceilf((size->height * parent_target->desc.dpiY) / 96.0f);
+        bitmap_size.width = ceilf((size->width * parent_target->dots_x) / 96.0f);
+        bitmap_size.height = ceilf((size->height * parent_target->dots_y) / 96.0f);
     }
     else
     {
@@ -768,8 +768,8 @@ HRESULT d2d_bitmap_render_target_init(struct d2d_bitmap_render_target *render_ta
     }
     else
     {
-        dxgi_rt_desc.dpiX = parent_target->desc.dpiX;
-        dxgi_rt_desc.dpiY = parent_target->desc.dpiY;
+        dxgi_rt_desc.dpiX = parent_target->dots_x;
+        dxgi_rt_desc.dpiY = parent_target->dots_y;
     }
 
     if (!pixel_format || pixel_format->format == DXGI_FORMAT_UNKNOWN)

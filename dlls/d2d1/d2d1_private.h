@@ -243,6 +243,7 @@ struct d2d_device_context
             [D2D_SAMPLER_EXTEND_MODE_COUNT];
 
     struct d2d_error_state error;
+    float dots_x, dots_y;               /* MyOS (0296): what SetDpi() said; "desc" says 96 while the units are pixels */
     HRESULT target_error;               /* MyOS (0293): the last SetTarget() was given something else */
     D2D1_DRAWING_STATE_DESCRIPTION1 drawing_state;
     IDWriteRenderingParams *text_rendering_params;
@@ -437,7 +438,7 @@ HRESULT d2d_image_brush_create(ID2D1Factory *factory, ID2D1Image *image,
         struct d2d_brush **brush);
 void d2d_brush_bind_resources(struct d2d_brush *brush, struct d2d_device_context *context,
         unsigned int brush_idx);
-BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb);
+BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb, BOOL pixels);
 void d2d_brush_prepare(struct d2d_brush *brush, struct d2d_device_context *context);
 struct d2d_brush *unsafe_impl_from_ID2D1Brush(ID2D1Brush *iface);
 
@@ -506,6 +507,7 @@ struct d2d_bitmap
     float dpi_x;
     float dpi_y;
     D2D1_BITMAP_OPTIONS options;
+    BOOL own_dots;                      /* MyOS (0296): they count with pixels as units, too (the letters' three parts of a pixel) */
 };
 
 HRESULT d2d_bitmap_create(struct d2d_device_context *context, D2D1_SIZE_U size, const void *src_data,
@@ -958,6 +960,10 @@ HRESULT d2d_geometry_fill_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point,
         float tolerance, BOOL *contains);
 HRESULT d2d_geometry_stroke_contains(ID2D1Geometry *geometry, D2D1_POINT_2F point, float width, ID2D1StrokeStyle *style,
         const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL simple, D2D1_LINE_JOIN join, BOOL *contains);
+
+/* MyOS (0296): device.c */
+void d2d_device_context_update_dots(struct d2d_device_context *context);
+D2D1_SIZE_F d2d_bitmap_get_units(ID2D1Bitmap *bitmap, D2D1_UNIT_MODE mode);
 
 /* MyOS (0264): effect_draw.c */
 struct d2d_effect *d2d_effect_from_image(ID2D1Image *image);

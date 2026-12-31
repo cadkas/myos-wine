@@ -891,6 +891,29 @@ static void STDMETHODCALLTYPE d2d_device_context_FillEllipse(ID2D1DeviceContext6
     ID2D1EllipseGeometry_Release(geometry);
 }
 
+/* MyOS (0296): With pixels as units everything is drawn as if there were 96 dots, bitmaps included (what Windows 11 does:
+ * build/apptest/apps/d2dunits.cpp).  Win2D draws that way. */
+void d2d_device_context_update_dots(struct d2d_device_context *context)
+{
+    BOOL pixels = context->drawing_state.unitMode == D2D1_UNIT_MODE_PIXELS;
+
+    context->desc.dpiX = pixels ? 96.0f : context->dots_x;
+    context->desc.dpiY = pixels ? 96.0f : context->dots_y;
+}
+
+D2D1_SIZE_F d2d_bitmap_get_units(ID2D1Bitmap *bitmap, D2D1_UNIT_MODE mode)
+{
+    D2D1_SIZE_F size;
+    D2D1_SIZE_U u;
+
+    if (mode != D2D1_UNIT_MODE_PIXELS)
+        return ID2D1Bitmap_GetSize(bitmap);
+    u = ID2D1Bitmap_GetPixelSize(bitmap);
+    size.width = u.width;
+    size.height = u.height;
+    return size;
+}
+
 static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *context,
         struct d2d_brush *brush, struct d2d_brush *opacity_brush, BOOL outline, BOOL is_arc)
 {
@@ -917,9 +940,9 @@ static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *contex
     cb_data->is_arc = is_arc;
     cb_data->pad[0] = 0;
     cb_data->pad[1] = 0;
-    if (!d2d_brush_fill_cb(brush, &cb_data->colour_brush))
+    if (!d2d_brush_fill_cb(brush, &cb_data->colour_brush, context->drawing_state.unitMode == D2D1_UNIT_MODE_PIXELS))
         WARN("Failed to initialize colour brush buffer.\n");
-    if (!d2d_brush_fill_cb(opacity_brush, &cb_data->opacity_brush))
+    if (!d2d_brush_fill_cb(opacity_brush, &cb_data->opacity_brush, context->drawing_state.unitMode == D2D1_UNIT_MODE_PIXELS))
         WARN("Failed to initialize opacity brush buffer.\n");
 
     ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->ps_cb, 0);
@@ -1528,7 +1551,7 @@ static void d2d_device_context_fill_opacity_mask(struct d2d_device_context *cont
     D2D1_RECT_F s, d;
     HRESULT hr;
 
-    size = ID2D1Bitmap_GetSize(mask);
+    size = d2d_bitmap_get_units(mask, context->drawing_state.unitMode);
     d2d_rect_set(&s, 0.0f, 0.0f, size.width, size.height);
     if (src_rect && src_rect->left <= src_rect->right && src_rect->top <= src_rect->bottom)
         d2d_rect_intersect(&s, src_rect);
@@ -1604,7 +1627,7 @@ static void d2d_device_context_draw_bitmap(struct d2d_device_context *context, I
     if (perspective_transform)
         FIXME("Perspective transform is ignored.\n");
 
-    size = ID2D1Bitmap_GetSize(bitmap);
+    size = d2d_bitmap_get_units(bitmap, context->drawing_state.unitMode);
     d2d_rect_set(&s, 0.0f, 0.0f, size.width, size.height);
     if (src_rect && src_rect->left <= src_rect->right
             && src_rect->top <= src_rect->bottom)
@@ -1955,6 +1978,7 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
         ERR("Failed to create opacity bitmap, hr %#lx.\n", hr);
         goto done;
     }
+    unsafe_impl_from_ID2D1Bitmap(opacity_bitmap)->own_dots = TRUE;
 
     scale_x = context->desc.dpiX / 96.0f;
     scale_y = context->desc.dpiY / 96.0f;
@@ -2509,6 +2533,7 @@ static void STDMETHODCALLTYPE d2d_device_context_RestoreDrawingState(ID2D1Device
     }
 
     context->drawing_state = state_block_impl->drawing_state;
+    d2d_device_context_update_dots(context);
     if (state_block_impl->text_rendering_params)
         IDWriteRenderingParams_AddRef(state_block_impl->text_rendering_params);
     if (context->text_rendering_params)
@@ -2739,8 +2764,9 @@ static void STDMETHODCALLTYPE d2d_device_context_SetDpi(ID2D1DeviceContext6 *ifa
     else if (dpi_x <= 0.0f || dpi_y <= 0.0f)
         return;
 
-    render_target->desc.dpiX = dpi_x;
-    render_target->desc.dpiY = dpi_y;
+    render_target->dots_x = dpi_x;
+    render_target->dots_y = dpi_y;
+    d2d_device_context_update_dots(render_target);
 }
 
 static void STDMETHODCALLTYPE d2d_device_context_GetDpi(ID2D1DeviceContext6 *iface, float *dpi_x, float *dpi_y)
@@ -2749,8 +2775,8 @@ static void STDMETHODCALLTYPE d2d_device_context_GetDpi(ID2D1DeviceContext6 *ifa
 
     TRACE("iface %p, dpi_x %p, dpi_y %p.\n", iface, dpi_x, dpi_y);
 
-    *dpi_x = render_target->desc.dpiX;
-    *dpi_y = render_target->desc.dpiY;
+    *dpi_x = render_target->dots_x;
+    *dpi_y = render_target->dots_y;
 }
 
 static D2D1_SIZE_F * STDMETHODCALLTYPE d2d_device_context_GetSize(ID2D1DeviceContext6 *iface, D2D1_SIZE_F *size)
@@ -2759,8 +2785,8 @@ static D2D1_SIZE_F * STDMETHODCALLTYPE d2d_device_context_GetSize(ID2D1DeviceCon
 
     TRACE("iface %p, size %p.\n", iface, size);
 
-    size->width = render_target->pixel_size.width / (render_target->desc.dpiX / 96.0f);
-    size->height = render_target->pixel_size.height / (render_target->desc.dpiY / 96.0f);
+    size->width = render_target->pixel_size.width / (render_target->dots_x / 96.0f);
+    size->height = render_target->pixel_size.height / (render_target->dots_y / 96.0f);
     return size;
 }
 
@@ -3460,6 +3486,7 @@ static void STDMETHODCALLTYPE d2d_device_context_SetUnitMode(ID2D1DeviceContext6
         d2d_command_list_set_unit_mode(context->target.command_list, unit_mode);
 
     context->drawing_state.unitMode = unit_mode;
+    d2d_device_context_update_dots(context);
 }
 
 static D2D1_UNIT_MODE STDMETHODCALLTYPE d2d_device_context_GetUnitMode(ID2D1DeviceContext6 *iface)
@@ -3526,12 +3553,14 @@ static void d2d_device_context_draw_command_list(struct d2d_device_context *cont
     hr = d2d_command_list_play(command_list, context, &world);
 
     context->drawing_state = state;
+    d2d_device_context_update_dots(context);
     context->drawing_state.transform = world;
     if (command_list->clears)
         d2d_device_context_pop_layer(context);
     if (rect)
         ID2D1DeviceContext6_PopAxisAlignedClip(iface);
     context->drawing_state = state;
+    d2d_device_context_update_dots(context);
     if (context->text_rendering_params)
         IDWriteRenderingParams_Release(context->text_rendering_params);
     context->text_rendering_params = params;
@@ -5370,8 +5399,8 @@ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
         goto err;
     }
 
-    render_target->desc.dpiX = 96.0f;
-    render_target->desc.dpiY = 96.0f;
+    render_target->desc.dpiX = render_target->dots_x = 96.0f;
+    render_target->desc.dpiY = render_target->dots_y = 96.0f;
 
     return S_OK;
 

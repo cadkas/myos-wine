@@ -30,6 +30,8 @@ struct d2d_replay
     struct d2d_device_context *context;
     ID2D1DeviceContext *dc;
     D2D1_MATRIX_3X2_F world;            /* where the list lies */
+    D2D1_MATRIX_3X2_F place, own;       /* MyOS (0296): the same for the units of the list; its own transform */
+    D2D1_UNIT_MODE outer, unit;         /* the units around it and its own */
 
     /* Only for measuring. */
     BOOL measure, any;
@@ -201,8 +203,9 @@ static HRESULT STDMETHODCALLTYPE d2d_replay_SetTransform(ID2D1CommandSink *iface
 {
     struct d2d_replay *replay = impl_from_ID2D1CommandSink(iface);
 
+    replay->own = *transform;
     replay->transform = *transform;
-    d2d_matrix_multiply(&replay->transform, &replay->world);
+    d2d_matrix_multiply(&replay->transform, &replay->place);
     if (!replay->measure)
         ID2D1DeviceContext_SetTransform(replay->dc, &replay->transform);
     return S_OK;
@@ -221,9 +224,31 @@ static HRESULT STDMETHODCALLTYPE d2d_replay_SetUnitMode(ID2D1CommandSink *iface,
 {
     struct d2d_replay *replay = impl_from_ID2D1CommandSink(iface);
 
+    D2D1_MATRIX_3X2_F own = replay->own;
+    float x, y;
+
     if (!replay->measure && ID2D1DeviceContext_GetUnitMode(replay->dc) != mode)
         ID2D1DeviceContext_SetUnitMode(replay->dc, mode);
-    return S_OK;
+    if (mode == replay->unit)
+        return S_OK;
+    /* how many of the units around it one of the list's is */
+    replay->unit = mode;
+    replay->place = replay->world;
+    x = mode == replay->outer ? 1.0f : mode == D2D1_UNIT_MODE_PIXELS ? 96.0f / replay->context->dots_x : replay->context->dots_x / 96.0f;
+    y = mode == replay->outer ? 1.0f : mode == D2D1_UNIT_MODE_PIXELS ? 96.0f / replay->context->dots_y : replay->context->dots_y / 96.0f;
+    if (replay->measure)
+    {
+        D2D1_MATRIX_3X2_F scale = {{{x, 0.0f, 0.0f, y, 0.0f, 0.0f}}};
+
+        replay->place = scale;
+        d2d_matrix_multiply(&replay->place, &replay->world);
+    }
+    else
+    {
+        replay->place._31 /= x;
+        replay->place._32 /= y;
+    }
+    return d2d_replay_SetTransform(iface, &own);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_replay_Clear(ID2D1CommandSink *iface, const D2D1_COLOR_F *color)
@@ -333,7 +358,7 @@ static HRESULT STDMETHODCALLTYPE d2d_replay_DrawBitmap(ID2D1CommandSink *iface, 
 
     if (replay->measure)
     {
-        D2D1_SIZE_F size = ID2D1Bitmap_GetSize(bitmap);
+        D2D1_SIZE_F size = d2d_bitmap_get_units(bitmap, replay->unit);
         D2D1_RECT_F r = {0.0f, 0.0f, size.width, size.height};
 
         return d2d_replay_add_rect(replay, dst_rect ? dst_rect : src_rect ? src_rect : &r, 0.0f);
@@ -402,7 +427,7 @@ static HRESULT STDMETHODCALLTYPE d2d_replay_FillOpacityMask(ID2D1CommandSink *if
 
     if (replay->measure)
     {
-        D2D1_SIZE_F size = ID2D1Bitmap_GetSize(bitmap);
+        D2D1_SIZE_F size = d2d_bitmap_get_units(bitmap, replay->unit);
         D2D1_RECT_F r = {0.0f, 0.0f, size.width, size.height};
 
         return d2d_replay_add_rect(replay, dst_rect ? dst_rect : &r, 0.0f);
@@ -520,8 +545,10 @@ static void d2d_replay_init(struct d2d_replay *replay, struct d2d_device_context
     replay->ID2D1CommandSink_iface.lpVtbl = &d2d_replay_vtbl;
     replay->context = context;
     replay->dc = (ID2D1DeviceContext *)&context->ID2D1DeviceContext6_iface;
-    replay->world = *world;
+    replay->world = replay->place = *world;
     replay->transform = *world;
+    replay->own = identity;
+    replay->outer = replay->unit = context->drawing_state.unitMode;
 }
 
 /* the list comes to lie where the transform WORLD says; the caller saves and restores the drawing state */

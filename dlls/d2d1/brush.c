@@ -1433,8 +1433,8 @@ void d2d_brush_prepare(struct d2d_brush *brush, struct d2d_device_context *conte
     if (brush->u.image.image && SUCCEEDED(ID2D1Image_QueryInterface(brush->u.image.image, &IID_ID2D1Bitmap, (void **)&bitmap)))
     {
         whole = unsafe_impl_from_ID2D1Bitmap(bitmap);
-        scale = whole->dpi_x / 96.0f;
-        size = ID2D1Bitmap_GetSize(bitmap);
+        scale = context->drawing_state.unitMode == D2D1_UNIT_MODE_PIXELS ? 1.0f : whole->dpi_x / 96.0f;
+        size = d2d_bitmap_get_units(bitmap, context->drawing_state.unitMode);
         if (rect->left == 0.0f && rect->top == 0.0f && rect->right == size.width && rect->bottom == size.height)
             tile = whole;
         else
@@ -1467,7 +1467,7 @@ void d2d_brush_prepare(struct d2d_brush *brush, struct d2d_device_context *conte
     brush->u.image.tile = tile;
 }
 
-BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
+BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb, BOOL pixels)
 {
     float theta, sin_theta, cos_theta;
     float dpi_scale, d, s1, s2, t, u;
@@ -1566,10 +1566,11 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
             /* Scale for bitmap size and dpi.  (MyOS, 0286: before the matrix, not after it: the difference is seen when it turns
              * or slants; build/apptest/apps/d2dturn.cpp.) */
             b = brush->transform;
-            dpi_scale = bitmap->pixel_size.width * (96.0f / bitmap->dpi_x);
+            pixels = pixels && !bitmap->own_dots;       /* MyOS (0296) */
+            dpi_scale = bitmap->pixel_size.width * (pixels ? 1.0f : 96.0f / bitmap->dpi_x);
             b._11 *= dpi_scale;
             b._12 *= dpi_scale;
-            dpi_scale = bitmap->pixel_size.height * (96.0f / bitmap->dpi_y);
+            dpi_scale = bitmap->pixel_size.height * (pixels ? 1.0f : 96.0f / bitmap->dpi_y);
             b._21 *= dpi_scale;
             b._22 *= dpi_scale;
 

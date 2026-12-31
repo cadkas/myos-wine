@@ -324,10 +324,11 @@ static HRESULT d2d_draw_command_list(struct d2d_effect_draw *draw, struct d2d_co
 
     ID2D1DeviceContext6_GetTarget(iface, &target);
     old = context->drawing_state.transform;
-    dpi_x = context->desc.dpiX;
-    dpi_y = context->desc.dpiY;
+    dpi_x = context->dots_x;
+    dpi_y = context->dots_y;
     ID2D1DeviceContext6_SetTarget(iface, (ID2D1Image *)&bitmap->ID2D1Bitmap1_iface);
-    context->desc.dpiX = context->desc.dpiY = 96.0f;
+    context->dots_x = context->dots_y = 96.0f;
+    d2d_device_context_update_dots(context);
     ID2D1DeviceContext6_Clear(iface, &clear);
     world._31 = -r.left;
     world._32 = -r.top;
@@ -336,8 +337,9 @@ static HRESULT d2d_draw_command_list(struct d2d_effect_draw *draw, struct d2d_co
             D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
     context->drawing_state.transform = old;
     ID2D1DeviceContext6_SetTarget(iface, target);
-    context->desc.dpiX = dpi_x;
-    context->desc.dpiY = dpi_y;
+    context->dots_x = dpi_x;
+    context->dots_y = dpi_y;
+    d2d_device_context_update_dots(context);
     if (target)
         ID2D1Image_Release(target);
 

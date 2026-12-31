@@ -490,8 +490,8 @@ HRESULT d2d_bitmap_create(struct d2d_device_context *context, D2D1_SIZE_U size, 
     if (desc->dpiX == 0.0f && desc->dpiY == 0.0f)
     {
         bitmap_desc = *desc;
-        bitmap_desc.dpiX = context->desc.dpiX;
-        bitmap_desc.dpiY = context->desc.dpiY;
+        bitmap_desc.dpiX = context->dots_x;
+        bitmap_desc.dpiY = context->dots_y;
         desc = &bitmap_desc;
     }
     else if (desc->dpiX <= 0.0f || desc->dpiY <= 0.0f)
@@ -706,9 +706,9 @@ HRESULT d2d_bitmap_create_shared(struct d2d_device_context *context, REFIID iid,
         if (d.dpiX == 0.0f || d.dpiY == 0.0f)
         {
             if (d.dpiX == 0.0f)
-                d.dpiX = context->desc.dpiX;
+                d.dpiX = context->dots_x;
             if (d.dpiY == 0.0f)
-                d.dpiY = context->desc.dpiY;
+                d.dpiY = context->dots_y;
         }
 
         pixel_size.width = surface_desc.Width;
