@@ -130,6 +130,7 @@ BOOL wic_any_can(const struct wic_any *src, const struct wic_any *dst)
 
 BOOL wic_any_is_better(const struct wic_any *src, const struct wic_any *dst)
 {
+    if (src && dst && src->pre && !dst->pre && !strchr(dst->order, 'A')) return wic_any_can(src, dst);      /* the functions of converter.c forget that the colours are multiplied */
     return wic_any_can(src, dst) && src != dst && !((is_plain(src) || src->bpp == 8) && is_plain(dst));
 }
 
@@ -163,7 +164,7 @@ static BOOL WINAPI make_tables(INIT_ONCE *once, void *param, void **context)
     for (i = 0; i < 256; ++i)
     {
         linear_of[i] = to_linear(i / 255.0f);
-        edge_of[i] = i < 255 ? to_linear((i + 0.5f) / 255.0f) : 2.0f;
+        edge_of[i] = i < 255 ? to_linear((i + 0.484f) / 255.0f) : 2.0f;         /* (Windows goes up a little before the middle: MyOS, wicgray.cpp) */
     }
     for (i = 0; i <= 4096; ++i)
     {
@@ -298,7 +299,11 @@ static void store(const struct wic_any *a, const float *line, int width, BYTE *d
     float v, k;
     UINT32 u;
 
-    if (a->number == BITS) memset(dst, 0, (width * a->bpp + 7) / 8);
+    if (a->number == BITS)
+    {
+        memset(dst, 0, width * a->bpp / 8);
+        if (width * a->bpp % 8) dst[width * a->bpp / 8] &= 0xff >> width * a->bpp % 8;      /* nobody touches what lies behind the line */
+    }
     for (x = 0; x < width; ++x, p += 4)
     {
         switch (a->number)
@@ -319,7 +324,8 @@ static void store(const struct wic_any *a, const float *line, int width, BYTE *d
             }
             break;
         case BITS:
-            dst[x * a->bpp / 8] |= whole(p[0], (1 << a->bpp) - 1) << (8 - a->bpp - x * a->bpp % 8);
+            /* 16 tones are the upper bits of 256, 4 and 2 are the nearest ones */
+            dst[x * a->bpp / 8] |= (a->bpp == 4 ? whole(p[0], 255) >> 4 : whole(p[0], (1 << a->bpp) - 1)) << (8 - a->bpp - x * a->bpp % 8);
             break;
         case P565:
             ((USHORT *)dst)[x] = whole(p[0], 31) << 11 | whole(p[1], 63) << 5 | whole(p[2], 31);
@@ -382,7 +388,7 @@ static void convert(const struct wic_any *src, const struct wic_any *dst, int wi
             float f = p[3] ? 1.0f / p[3] : 0.0f;
 
             for (i = 0; i < 3; ++i) p[i] *= f;
-            if (src->number == U8) for (i = 0; i < 3; ++i) p[i] = min(1.0f, p[i]);
+            if (src->number == U8) for (i = 0; i < 3; ++i) p[i] = p[i] < 1.0f ? floorf(p[i] * 255.0f + 0.002f) / 255.0f : 1.0f;     /* whole numbers, never up */
         }
         pre = FALSE;
     }
@@ -390,14 +396,14 @@ static void convert(const struct wic_any *src, const struct wic_any *dst, int wi
     {
         for (p = line; p < line + count; p += 4)
         {
-            if (src->number == U8 && !src->pre) for (i = 0; i < 3; ++i) p[i] = linear_of[(int)(p[i] * 255.0f + 0.5f)];
+            if (src->number == U8) for (i = 0; i < 3; ++i) p[i] = linear_of[(int)(p[i] * 255.0f + 0.5f)];
             else for (i = 0; i < 3; ++i) p[i] = to_linear(p[i]);
         }
         linear = TRUE;
     }
     if (brightness)
         for (p = line; p < line + count; p += 4) p[0] = p[1] = p[2] = 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2];
-    bytes = linear && !want && dst->number == U8 && !dst->pre;
+    bytes = linear && !want && (dst->number == U8 || dst->number == BITS) && !dst->pre;
     if (bytes)          /* straight into the 8 bits */
     {
         for (p = line; p < line + count; p += 4)

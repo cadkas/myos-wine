@@ -782,9 +782,9 @@ static HRESULT copypixels_to_32bppBGRA(struct FormatConverter *This, const WICRe
                     BYTE alpha = pbBuffer[cbStride*y+4*x+3];
                     if (alpha != 0 && alpha != 255)
                     {
-                        pbBuffer[cbStride*y+4*x] = pbBuffer[cbStride*y+4*x] * 255 / alpha;
-                        pbBuffer[cbStride*y+4*x+1] = pbBuffer[cbStride*y+4*x+1] * 255 / alpha;
-                        pbBuffer[cbStride*y+4*x+2] = pbBuffer[cbStride*y+4*x+2] * 255 / alpha;
+                        pbBuffer[cbStride*y+4*x] = min(255, pbBuffer[cbStride*y+4*x] * 255 / alpha);
+                        pbBuffer[cbStride*y+4*x+1] = min(255, pbBuffer[cbStride*y+4*x+1] * 255 / alpha);
+                        pbBuffer[cbStride*y+4*x+2] = min(255, pbBuffer[cbStride*y+4*x+2] * 255 / alpha);
                     }
                 }
         }
@@ -1134,9 +1134,9 @@ static HRESULT copypixels_to_32bppRGBA(struct FormatConverter *This, const WICRe
                     BYTE alpha = pbBuffer[cbStride*y+4*x+3];
                     if (alpha != 0 && alpha != 255)
                     {
-                        pbBuffer[cbStride*y+4*x] = pbBuffer[cbStride*y+4*x] * 255 / alpha;
-                        pbBuffer[cbStride*y+4*x+1] = pbBuffer[cbStride*y+4*x+1] * 255 / alpha;
-                        pbBuffer[cbStride*y+4*x+2] = pbBuffer[cbStride*y+4*x+2] * 255 / alpha;
+                        pbBuffer[cbStride*y+4*x] = min(255, pbBuffer[cbStride*y+4*x] * 255 / alpha);
+                        pbBuffer[cbStride*y+4*x+1] = min(255, pbBuffer[cbStride*y+4*x+1] * 255 / alpha);
+                        pbBuffer[cbStride*y+4*x+2] = min(255, pbBuffer[cbStride*y+4*x+2] * 255 / alpha);
                     }
                 }
         }
@@ -1925,6 +1925,54 @@ static HRESULT copypixels_to_8bppIndexed(struct FormatConverter *This, const WIC
     return hr;
 }
 
+/* MyOS (0362): 2, 4 and 16 colours are found like 256; until then no picture could be saved with so few (what is left of the last byte of a row stays as it is) */
+static HRESULT copypixels_to_few_colors(struct FormatConverter *This, const WICRect *prc,
+    UINT cbStride, BYTE *pbBuffer, enum pixelformat source_format, unsigned int bits)
+{
+    HRESULT hr;
+    BYTE *index;
+    INT x, y;
+
+    if (!prc)
+        return copypixels_to_8bppIndexed(This, NULL, 0, 0, NULL, source_format);
+    if (!(index = malloc(prc->Width * prc->Height)))
+        return E_OUTOFMEMORY;
+    if (SUCCEEDED(hr = copypixels_to_8bppIndexed(This, prc, prc->Width, prc->Width * prc->Height, index, source_format)))
+    {
+        for (y = 0; y < prc->Height; ++y)
+        {
+            const BYTE *src = index + y * prc->Width;
+            BYTE *dst = pbBuffer + y * cbStride;
+
+            for (x = 0; x < prc->Width; ++x)
+            {
+                unsigned int shift = 8 - bits - (x * bits & 7);
+                BYTE mask = ((1 << bits) - 1) << shift, *p = dst + x * bits / 8;
+
+                *p = (*p & ~mask) | (src[x] << shift & mask);
+            }
+        }
+    }
+    free(index);
+    return hr;
+}
+
+static HRESULT copypixels_to_2bppIndexed(struct FormatConverter *This, const WICRect *prc,
+    UINT cbStride, UINT cbBufferSize, BYTE *pbBuffer, enum pixelformat source_format)
+{
+    if (source_format == format_2bppIndexed)
+        return prc ? IWICBitmapSource_CopyPixels(This->source, prc, cbStride, cbBufferSize, pbBuffer) : S_OK;
+    return copypixels_to_few_colors(This, prc, cbStride, pbBuffer, source_format, 2);
+}
+
+static HRESULT copypixels_to_4bppIndexed(struct FormatConverter *This, const WICRect *prc,
+    UINT cbStride, UINT cbBufferSize, BYTE *pbBuffer, enum pixelformat source_format)
+{
+    if (source_format == format_4bppIndexed)
+        return prc ? IWICBitmapSource_CopyPixels(This->source, prc, cbStride, cbBufferSize, pbBuffer) : S_OK;
+    return copypixels_to_few_colors(This, prc, cbStride, pbBuffer, source_format, 4);
+}
+
 static HRESULT copypixels_to_1bppIndexed(struct FormatConverter *This, const WICRect *prc,
     UINT cbStride, UINT cbBufferSize, BYTE *pbBuffer, enum pixelformat source_format)
 {
@@ -1936,8 +1984,7 @@ static HRESULT copypixels_to_1bppIndexed(struct FormatConverter *This, const WIC
             return IWICBitmapSource_CopyPixels(This->source, prc, cbStride, cbBufferSize, pbBuffer);
         return S_OK;
     default:
-        FIXME("Unimplemented conversion path! %d\n", source_format);
-        return WINCODEC_ERR_UNSUPPORTEDOPERATION;
+        return copypixels_to_few_colors(This, prc, cbStride, pbBuffer, source_format, 1);
     }
 }
 
@@ -2547,8 +2594,8 @@ static HRESULT copypixels_to_128bppRGBFloat(struct FormatConverter *This, const 
 
 static const struct pixelformatinfo supported_formats[] = {
     {format_1bppIndexed, &GUID_WICPixelFormat1bppIndexed, copypixels_to_1bppIndexed, TRUE},
-    {format_2bppIndexed, &GUID_WICPixelFormat2bppIndexed, NULL, TRUE},
-    {format_4bppIndexed, &GUID_WICPixelFormat4bppIndexed, NULL, TRUE},
+    {format_2bppIndexed, &GUID_WICPixelFormat2bppIndexed, copypixels_to_2bppIndexed, TRUE},
+    {format_4bppIndexed, &GUID_WICPixelFormat4bppIndexed, copypixels_to_4bppIndexed, TRUE},
     {format_8bppIndexed, &GUID_WICPixelFormat8bppIndexed, copypixels_to_8bppIndexed, TRUE},
     {format_BlackWhite, &GUID_WICPixelFormatBlackWhite, copypixels_to_BlackWhite},
     {format_2bppGray, &GUID_WICPixelFormat2bppGray, NULL},
