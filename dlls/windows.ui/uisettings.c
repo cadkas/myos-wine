@@ -504,13 +504,15 @@ static DWORD get_app_theme(void)
     return ret;
 }
 
+/* Windows 11's blue: three lighter tones, the colour itself, three darker ones, and one that is seen beside them.
+ * Windows 10 had other tones and another blue (0078D7). */
+static const DWORD windows11_palette[8] = { 0x00ffeb99, 0x00ffc24c, 0x00f89100, 0x00d47800, 0x00c06700, 0x00923e00, 0x00681a00, 0x000c63f7 };
+static const DWORD windows10_palette[7] = { 0x00ffd8a6, 0x00edb976, 0x00e39c42, 0x00d77800, 0x009e5a00, 0x00754200, 0x00422600 };
+
 static DWORD initialize_accent_palette( HKEY hkey, DWORD offset )
 {
-    DWORD palette[7] = { 0x00ffd8a6, 0x00edb976, 0x00e39c42, 0x00d77800, 0x009e5a00, 0x00754200, 0x00422600 };
-    DWORD len = sizeof(palette);
-
-    RegSetValueExW( hkey, L"AccentPalette", 0, REG_BINARY, (const BYTE *)&palette, len );
-    return palette[offset];
+    RegSetValueExW( hkey, L"AccentPalette", 0, REG_BINARY, (const BYTE *)windows11_palette, sizeof(windows11_palette) );
+    return windows11_palette[offset];
 }
 
 static void dword_to_color( DWORD color, Color *out )
@@ -523,13 +525,15 @@ static void dword_to_color( DWORD color, Color *out )
 
 static void get_accent_palette_color( DWORD offset, Color *out )
 {
-    DWORD palette[7];
+    DWORD palette[8];
     DWORD ret = 0, len = sizeof(palette), type;
     HKEY hkey;
 
     if (!RegCreateKeyW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", &hkey ))
     {
-        if (RegQueryValueExW( hkey, L"AccentPalette", NULL, &type, (BYTE *)&palette, &len ) || type != REG_BINARY)
+        /* seven colours and Windows 10's ones: written by an older version of this library, nobody has chosen them */
+        if (RegQueryValueExW( hkey, L"AccentPalette", NULL, &type, (BYTE *)&palette, &len ) || type != REG_BINARY ||
+            len < sizeof(windows10_palette) || (len == sizeof(windows10_palette) && !memcmp( palette, windows10_palette, len )))
             ret = initialize_accent_palette( hkey, offset );
         else
             ret = palette[offset];
