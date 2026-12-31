@@ -327,6 +327,12 @@ static void media_stream_send_sample(struct media_stream *stream, IMFSample *sam
     if (FAILED(hr)) ERR("Failed to send stream %p sample, hr %#lx\n", stream, hr);
 }
 
+static BOOL is_mp4_source(const struct media_source *source)
+{
+    return !wcscmp(source->mime_type, L"video/mp4") || !wcscmp(source->mime_type, L"audio/mp4")
+            || !wcscmp(source->mime_type, L"video/quicktime");
+}
+
 static struct media_stream *media_stream_from_index(struct media_source *source, UINT index)
 {
     UINT i;
@@ -1145,17 +1151,19 @@ static ULONG WINAPI media_source_IMFRateControl_Release(IMFRateControl *iface)
 static HRESULT media_source_async_set_rate(struct media_source *source, IMFAsyncResult *result)
 {
     struct async_set_rate_params *params;
+    PROPVARIANT value = {.vt = VT_R4};
     IUnknown *state;
 
     if (!(state = IMFAsyncResult_GetStateNoAddRef(result))) return E_INVALIDARG;
     params = async_set_rate_params_from_IUnknown(state);
+    value.fltVal = params->rate;
 
     EnterCriticalSection(&source->cs);
     source->rate = params->rate;
     source->thin = params->thin;
     LeaveCriticalSection(&source->cs);
 
-    queue_media_event_value(source->queue, MESourceRateChanged, NULL);
+    queue_media_event_value(source->queue, MESourceRateChanged, &value);
     return S_OK;
 }
 
@@ -1304,6 +1312,7 @@ static HRESULT WINAPI media_source_QueueEvent(IMFMediaSource *iface, MediaEventT
 static HRESULT WINAPI media_source_GetCharacteristics(IMFMediaSource *iface, DWORD *characteristics)
 {
     struct media_source *source = media_source_from_IMFMediaSource(iface);
+    DWORD caps = 0;
     HRESULT hr;
 
     TRACE("source %p, characteristics %p\n", source, characteristics);
@@ -1314,6 +1323,8 @@ static HRESULT WINAPI media_source_GetCharacteristics(IMFMediaSource *iface, DWO
     else
     {
         *characteristics = MFMEDIASOURCE_CAN_SEEK | MFMEDIASOURCE_CAN_PAUSE;
+        if (SUCCEEDED(IMFByteStream_GetCapabilities(source->stream, &caps)) && (caps & MFBYTESTREAM_DOES_NOT_USE_NETWORK))
+            *characteristics |= MFMEDIASOURCE_DOES_NOT_USE_NETWORK;
         hr = S_OK;
     }
     LeaveCriticalSection(&source->cs);
@@ -1357,6 +1368,23 @@ static HRESULT WINAPI media_source_CreatePresentationDescriptor(IMFMediaSource *
             WARN("Failed to set presentation descriptor MF_PD_TOTAL_FILE_SIZE, hr %#lx\n", hr);
         if (FAILED(hr = IMFPresentationDescriptor_SetUINT64(*descriptor, &MF_PD_DURATION, source->duration)))
             WARN("Failed to set presentation descriptor MF_PD_DURATION, hr %#lx\n", hr);
+        if (source->stream_count == 1 && !is_mp4_source(source))
+        {
+            IMFMediaTypeHandler *handler;
+            IMFMediaType *type;
+            UINT32 bytes;
+
+            if (SUCCEEDED(IMFStreamDescriptor_GetMediaTypeHandler(source->streams[0]->descriptor, &handler)))
+            {
+                if (SUCCEEDED(IMFMediaTypeHandler_GetMediaTypeByIndex(handler, 0, &type)))
+                {
+                    if (SUCCEEDED(IMFMediaType_GetUINT32(type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &bytes)))
+                        IMFPresentationDescriptor_SetUINT32(*descriptor, &MF_PD_AUDIO_ENCODING_BITRATE, bytes * 8);
+                    IMFMediaType_Release(type);
+                }
+                IMFMediaTypeHandler_Release(handler);
+            }
+        }
 
         for (i = 0; i < source->stream_count; ++i)
         {
@@ -1393,6 +1421,8 @@ static HRESULT WINAPI media_source_Start(IMFMediaSource *iface, IMFPresentationD
         hr = MF_E_SHUTDOWN;
     else if (!IsEqualIID(format, &GUID_NULL))
         hr = MF_E_UNSUPPORTED_TIME_FORMAT;
+    else if (position && position->vt == VT_I8 && source->duration > 0 && position->hVal.QuadPart > source->duration)
+        hr = MF_E_INVALID_POSITION;
     else if (SUCCEEDED(hr = async_start_params_create(descriptor, format, position, &op)))
     {
         hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_start_iface, op);
@@ -1496,6 +1526,8 @@ static const IMFMediaSourceVtbl media_source_vtbl =
 
 static HRESULT media_type_from_mf_video_format( const MFVIDEOFORMAT *format, IMFMediaType **media_type )
 {
+    static const GUID format_mpeg2_video = {0xe06d80e3,0xdb46,0x11cf,{0xb4,0xd1,0x00,0x80,0x5f,0x6c,0xbb,0xea}};
+    const BYTE *extra = (const BYTE *)(format + 1);
     HRESULT hr;
 
     TRACE("format %p, media_type %p\n", format, media_type);
@@ -1505,7 +1537,17 @@ static HRESULT media_type_from_mf_video_format( const MFVIDEOFORMAT *format, IMF
         return hr;
 
     if (FAILED(IMFMediaType_GetItem(*media_type, &MF_MT_VIDEO_ROTATION, NULL)))
-        IMFMediaType_SetUINT32(*media_type, &MF_MT_VIDEO_ROTATION, MFVideoRotationFormat_0);
+        IMFMediaType_SetUINT32(*media_type, &MF_MT_VIDEO_ROTATION, (UINT32)(format->videoInfo.VideoFlags >> 62) * 90);
+    if (IsEqualGUID(&format->guidFormat, &MFVideoFormat_H264) && format->dwSize > sizeof(*format) + 6
+            && !extra[0] && !extra[1] && extra[2] == 1 && (extra[3] & 31) == 7)
+    {
+        IMFMediaType_SetBlob(*media_type, &MF_MT_MPEG_SEQUENCE_HEADER, extra, format->dwSize - sizeof(*format));
+        IMFMediaType_DeleteItem(*media_type, &MF_MT_USER_DATA);
+        IMFMediaType_SetUINT32(*media_type, &MF_MT_MPEG2_PROFILE, extra[4]);
+        IMFMediaType_SetUINT32(*media_type, &MF_MT_MPEG2_LEVEL, extra[6]);
+        IMFMediaType_SetGUID(*media_type, &MF_MT_AM_FORMAT_TYPE, &format_mpeg2_video);
+        IMFMediaType_SetUINT32(*media_type, &MF_MT_SAMPLE_SIZE, 1);
+    }
 
     return hr;
 }
@@ -1549,7 +1591,7 @@ static void media_source_init_stream_map(struct media_source *source, UINT strea
 
     TRACE("source %p, stream_count %d\n", source, stream_count);
 
-    if (wcscmp(source->mime_type, L"video/mp4"))
+    if (!is_mp4_source(source))
     {
         for (i = 0; i < stream_count; i++)
         {
@@ -1649,7 +1691,7 @@ static void media_source_init_descriptors(struct media_source *source)
         GUID major;
 
         if ((status = winedmo_demuxer_stream_lang(source->winedmo_demuxer, source->stream_map[i], buffer, ARRAY_SIZE(buffer)))
-                || (!wcscmp(source->mime_type, L"video/mp4") && FAILED(normalize_mp4_language_code(source, buffer)))
+                || (is_mp4_source(source) && FAILED(normalize_mp4_language_code(source, buffer)))
                 || FAILED(IMFStreamDescriptor_SetString(stream->descriptor, &MF_SD_LANGUAGE, buffer)))
             WARN("Failed to set stream descriptor language, status %#lx\n", status);
         if ((status = winedmo_demuxer_stream_name(source->winedmo_demuxer, source->stream_map[i], buffer, ARRAY_SIZE(buffer)))
@@ -1683,7 +1725,7 @@ static void media_source_init_descriptors(struct media_source *source)
         }
     }
 
-    if (!wcscmp(source->mime_type, L"video/mp4"))
+    if (is_mp4_source(source))
     {
         if (last_audio != -1)
             source->streams[last_audio]->active = TRUE;
@@ -2033,7 +2075,8 @@ static BOOL use_gst_byte_stream_handler(void)
                        RRF_RT_REG_DWORD, NULL, &result, &size ))
         return !result;
 
-    return TRUE;
+    /* winedmo gives the packets as they are in the file, as Windows does, and has the same readers here */
+    return FALSE;
 }
 
 static HRESULT WINAPI asf_byte_stream_plugin_factory_CreateInstance(IClassFactory *iface,
@@ -2165,3 +2208,29 @@ static const IClassFactoryVtbl mp3_byte_stream_plugin_factory_vtbl =
 };
 
 IClassFactory mp3_byte_stream_plugin_factory = {&mp3_byte_stream_plugin_factory_vtbl};
+
+static HRESULT WINAPI adts_byte_stream_plugin_factory_CreateInstance(IClassFactory *iface,
+        IUnknown *outer, REFIID riid, void **out)
+{
+    NTSTATUS status;
+
+    if ((status = winedmo_demuxer_check("audio/aac")) || use_gst_byte_stream_handler())
+    {
+        static const GUID CLSID_GStreamerByteStreamHandler = {0x317df618,0x5e5a,0x468a,{0x9f,0x15,0xd8,0x27,0xa9,0xa0,0x81,0x62}};
+        if (status) WARN("Unsupported demuxer, status %#lx.\n", status);
+        return CoCreateInstance(&CLSID_GStreamerByteStreamHandler, outer, CLSCTX_INPROC_SERVER, riid, out);
+    }
+
+    return byte_stream_plugin_create(outer, riid, out);
+}
+
+static const IClassFactoryVtbl adts_byte_stream_plugin_factory_vtbl =
+{
+    class_factory_QueryInterface,
+    class_factory_AddRef,
+    class_factory_Release,
+    adts_byte_stream_plugin_factory_CreateInstance,
+    class_factory_LockServer,
+};
+
+IClassFactory adts_byte_stream_plugin_factory = {&adts_byte_stream_plugin_factory_vtbl};

@@ -22,6 +22,8 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
 
+static const GUID CLSID_ADTSByteStreamPlugin = {0x926f41f7,0x003e,0x4382,{0x9e,0x84,0x9e,0x95,0x3b,0xe1,0x05,0x62}};
+
 /***********************************************************************
  *              DllGetClassObject (mfsrcsnk.@)
  */
@@ -35,6 +37,8 @@ HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
         return IClassFactory_QueryInterface(&wav_byte_stream_plugin_factory, riid, out);
     if (IsEqualGUID(clsid, &CLSID_MP3ByteStreamPlugin))
         return IClassFactory_QueryInterface(&mp3_byte_stream_plugin_factory, riid, out);
+    if (IsEqualGUID(clsid, &CLSID_ADTSByteStreamPlugin))
+        return IClassFactory_QueryInterface(&adts_byte_stream_plugin_factory, riid, out);
 
     if (IsEqualGUID(clsid, &CLSID_MFWAVESinkClassFactory))
         return IClassFactory_QueryInterface(wave_sink_class_factory, riid, out);

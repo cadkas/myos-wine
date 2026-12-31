@@ -45,3 +45,10 @@ coclass WAVByteStreamPlugin {}
     uuid(a82e50ba-8e92-41eb-9df2-433f50ec2993)
 ]
 coclass MP3ByteStreamPlugin {}
+
+[
+    helpstring("ADTS Byte Stream Handler"),
+    threading(both),
+    uuid(926f41f7-003e-4382-9e84-9e953be10562)
+]
+coclass ADTSByteStreamPlugin {}

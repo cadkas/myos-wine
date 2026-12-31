@@ -50,6 +50,47 @@ HKLM
                     {
                         val '{a82e50ba-8e92-41eb-9df2-433f50ec2993}' = s 'MP3 Byte Stream Handler'
                     }
+                    'audio/mpeg'
+                    {
+                        val '{a82e50ba-8e92-41eb-9df2-433f50ec2993}' = s 'MP3 Byte Stream Handler'
+                    }
+                    'audio/mpeg3'
+                    {
+                        val '{a82e50ba-8e92-41eb-9df2-433f50ec2993}' = s 'MP3 Byte Stream Handler'
+                    }
+                    'audio/x-mpeg'
+                    {
+                        val '{a82e50ba-8e92-41eb-9df2-433f50ec2993}' = s 'MP3 Byte Stream Handler'
+                    }
+
+                    '.aac'
+                    {
+                        val '{926f41f7-003e-4382-9e84-9e953be10562}' = s 'ADTS Byte Stream Handler'
+                    }
+                    '.adt'
+                    {
+                        val '{926f41f7-003e-4382-9e84-9e953be10562}' = s 'ADTS Byte Stream Handler'
+                    }
+                    '.adts'
+                    {
+                        val '{926f41f7-003e-4382-9e84-9e953be10562}' = s 'ADTS Byte Stream Handler'
+                    }
+                    'audio/aac'
+                    {
+                        val '{926f41f7-003e-4382-9e84-9e953be10562}' = s 'ADTS Byte Stream Handler'
+                    }
+                    'audio/aacp'
+                    {
+                        val '{926f41f7-003e-4382-9e84-9e953be10562}' = s 'ADTS Byte Stream Handler'
+                    }
+                    'audio/vnd.dlna.adts'
+                    {
+                        val '{926f41f7-003e-4382-9e84-9e953be10562}' = s 'ADTS Byte Stream Handler'
+                    }
+                    'audio/x-aac'
+                    {
+                        val '{926f41f7-003e-4382-9e84-9e953be10562}' = s 'ADTS Byte Stream Handler'
+                    }
                 }
             }
         }
