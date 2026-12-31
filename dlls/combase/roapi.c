@@ -215,13 +215,75 @@ void WINAPI RoUninitialize(void)
 /***********************************************************************
  *      RoGetActivationFactory (combase.@)
  */
+/* MyOS (0300): every class of Windows itself is there on Windows.  Those that nobody has here, and interfaces the one who has the class does not know,
+ * come from a library that is made of Windows' own description of its classes (wine/myosrt). */
+static BOOL is_winui3(void *caller)
+{
+    /* one of the libraries of the Windows App SDK: they mean Windows' own composition when they name it */
+    WCHAR path[MAX_PATH];
+    void *module;
+
+    return RtlPcToFileHeader(caller, &module) && GetModuleFileNameW(module, path, ARRAY_SIZE(path)) && wcsstr(path, L"\\Microsoft.WindowsAppRuntime.");
+}
+
+static HRESULT factory_of_xaml(HSTRING classid, REFIID iid, void **class_factory, void *caller)
+{
+    /* the old XAML and its composition: on top of WinUI 3 (wine/myosxaml) */
+    static PFNGETACTIVATIONFACTORY get;
+    static LONG tried;
+    const WCHAR *name = WindowsGetStringRawBuffer(classid, NULL);
+    IActivationFactory *factory;
+    HRESULT hr;
+
+    /* composition without XAML is dcomp's (kernel/registry.c); and WinUI 3 asks for the resources of a program that knows only the old names, and for its
+     * classes of WinUI 2 by the names they have there (OldMicrosoft) */
+    if (wcsncmp(name, L"Windows.UI.Xaml.", 16) &&
+        ((wcsncmp(name, L"Windows.UI.Composition.", 23) && wcsncmp(name, L"OldMicrosoft.", 13) && wcscmp(name, L"Microsoft.Windows.ApplicationModel.Resources.ResourceManager")) || !GetModuleHandleW(L"windows.ui.xaml.dll"))) return REGDB_E_CLASSNOTREG;
+    if (!wcsncmp(name, L"Windows.UI.Composition.", 23) && is_winui3(caller)) return REGDB_E_CLASSNOTREG;
+    if (!get && !InterlockedExchange(&tried, 1))
+    {
+        HMODULE module = LoadLibraryW(L"windows.ui.xaml.dll");
+        if (module) get = (void *)GetProcAddress(module, "DllGetActivationFactory");
+    }
+    if (!get || FAILED(get(classid, &factory)) || !factory) return REGDB_E_CLASSNOTREG;
+    hr = IActivationFactory_QueryInterface(factory, iid, class_factory);
+    IActivationFactory_Release(factory);
+    return hr;
+}
+
+static HRESULT factory_of_the_rest(HSTRING classid, REFIID iid, void **class_factory)
+{
+    static PFNGETACTIVATIONFACTORY get;
+    static LONG tried;
+    IActivationFactory *factory;
+    HRESULT hr;
+
+    if (wcsncmp(WindowsGetStringRawBuffer(classid, NULL), L"Windows.", 8)) return REGDB_E_CLASSNOTREG;
+    if (!get && !InterlockedExchange(&tried, 1))
+    {
+        HMODULE module = LoadLibraryW(L"windows.myos.classes.dll");
+        if (module) get = (void *)GetProcAddress(module, "DllGetActivationFactory");
+    }
+    if (!get || FAILED(get(classid, &factory))) return REGDB_E_CLASSNOTREG;
+    hr = IActivationFactory_QueryInterface(factory, iid, class_factory);
+    IActivationFactory_Release(factory);
+    return hr;
+}
+
 HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID iid, void **class_factory)
 {
     PFNGETACTIVATIONFACTORY pDllGetActivationFactory;
+    /* classes Wine only has shells of */
+    static const WCHAR *const better[] = { L"Windows.Storage.Streams.DataWriter", L"Windows.Foundation.Collections.PropertySet", L"Windows.Web.Http.HttpClient", L"Windows.Web.Http.Filters.HttpBaseProtocolFilter", L"Windows.Management.Deployment.PackageManager", L"Windows.System.LauncherOptions",
+        L"Windows.UI.ViewManagement.AccessibilitySettings", L"Windows.Globalization.GeographicRegion", L"Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher", L"Windows.Media.Transcoding.MediaTranscoder",
+        /* the view of a thread */
+        L"Windows.UI.Core.CoreWindow", L"Windows.ApplicationModel.Core.CoreApplication", L"Windows.UI.ViewManagement.ApplicationView", L"Windows.Graphics.Display.DisplayInformation", L"Windows.UI.ViewManagement.UIViewSettings",
+        L"Windows.UI.ViewManagement.InputPane", L"Windows.ApplicationModel.DataTransfer.DataTransferManager", L"Windows.UI.ColorHelper" };
     IActivationFactory *factory;
     WCHAR *library;
     HMODULE module;
     HRESULT hr;
+    UINT i;
 
     FIXME("(%s, %s, %p): semi-stub\n", debugstr_hstring(classid), debugstr_guid(iid), class_factory);
 
@@ -231,7 +293,11 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID 
     if (FAILED(hr = ensure_mta()))
         return hr;
 
+    if (SUCCEEDED(hr = factory_of_xaml(classid, iid, class_factory, __builtin_return_address(0))) || hr == E_NOINTERFACE) return hr;
+    for (i = 0; i < ARRAY_SIZE(better); i++) if (!wcscmp(WindowsGetStringRawBuffer(classid, NULL), better[i]) && SUCCEEDED(factory_of_the_rest(classid, iid, class_factory))) return S_OK;
+
     hr = get_library_for_classid(WindowsGetStringRawBuffer(classid, NULL), &library);
+    if (hr == REGDB_E_CLASSNOTREG && SUCCEEDED(factory_of_the_rest(classid, iid, class_factory))) return S_OK;
     if (FAILED(hr))
     {
         ERR("Failed to find library for %s\n", debugstr_hstring(classid));
@@ -269,10 +335,19 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID 
 
     TRACE("Found library %s for class %s\n", debugstr_w(library), debugstr_hstring(classid));
 
+    /* MyOS: a library that has been entered stays loaded, whatever comes out.  A factory of WinUI's Microsoft.UI.Xaml.Phone.dll registers its
+     * properties with callbacks; it was asked for an interface it has not, the library went, and WinUI called into nothing. */
     hr = pDllGetActivationFactory(classid, &factory);
+    module = NULL;
     if (SUCCEEDED(hr))
     {
         hr = IActivationFactory_QueryInterface(factory, iid, class_factory);
+        if (hr == E_NOINTERFACE && SUCCEEDED(factory_of_the_rest(classid, iid, class_factory)))
+        {
+            static LONG shown;
+            if (InterlockedIncrement(&shown) <= 40) ERR("%s: %s comes from the general library\n", debugstr_hstring(classid), debugstr_guid(iid));
+            hr = S_OK;
+        }
         if (SUCCEEDED(hr))
         {
             TRACE("Created interface %p\n", *class_factory);
