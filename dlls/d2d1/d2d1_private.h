@@ -121,7 +121,8 @@ struct d2d_ps_cb
 {
     BOOL outline;
     BOOL is_arc;
-    BOOL pad[2];
+    BOOL darker;                        /* MyOS (0331): D2D1_PRIMITIVE_BLEND_MIN */
+    float missing;                      /* ... how much of the pixels is not covered (edges of rectangles) */
     struct d2d_brush_cb colour_brush;
     struct d2d_brush_cb opacity_brush;
 };
@@ -237,6 +238,12 @@ struct d2d_device_context
     ID3D11Buffer *vb;
     ID3D11RasterizerState *rs;
     ID3D11BlendState *bs;
+    struct                              /* MyOS (0331): for D2D1_PRIMITIVE_BLEND, made when they are needed */
+    {
+        ID3D11BlendState *states[D2D1_PRIMITIVE_BLEND_MAX + 1], *cover_state;
+        ID3D11PixelShader *cover_ps;
+        float missing;
+    } blend;
     ID3D11SamplerState *sampler_states
             [D2D_SAMPLER_INTERPOLATION_MODE_COUNT]
             [D2D_SAMPLER_EXTEND_MODE_COUNT]
@@ -1032,9 +1039,7 @@ struct d2d_command_list
     enum d2d_command_list_state state;
     unsigned int flags;
 
-    size_t size;
-    size_t capacity;
-    void *data;
+    struct d2d_command_block *first, *last;     /* MyOS (0331) */
 
     size_t objects_count;
     size_t objects_capacity;
@@ -1061,6 +1066,7 @@ HRESULT d2d_command_list_create(ID2D1Factory *factory, struct d2d_command_list *
 struct d2d_command_list *unsafe_impl_from_ID2D1CommandList(ID2D1CommandList *iface);
 void d2d_command_list_begin_draw(struct d2d_command_list *command_list, const struct d2d_device_context *context);
 void d2d_command_list_set_antialias_mode(struct d2d_command_list *command_list, D2D1_ANTIALIAS_MODE mode);
+BOOL d2d_command_sink_is_own(ID2D1CommandSink *sink);
 void d2d_command_list_set_primitive_blend(struct d2d_command_list *command_list,
         D2D1_PRIMITIVE_BLEND primitive_blend);
 void d2d_command_list_set_unit_mode(struct d2d_command_list *command_list, D2D1_UNIT_MODE mode);

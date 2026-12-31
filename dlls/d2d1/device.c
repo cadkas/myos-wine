@@ -109,6 +109,47 @@ static BOOL d2d_clip_stack_push(struct d2d_clip_stack *stack, const D2D1_RECT_F 
     return TRUE;
 }
 
+static ID3D11PixelShader *d2d_device_context_create_cover_ps(struct d2d_device_context *context);
+
+/* MyOS (0331): how what is drawn meets what is there, measured on Windows 11 (build/apptest/apps/d2dblend.cpp).  "Copy" has to know how much of a pixel is
+ * covered where something is masked or has a smooth edge: another shader says it beside the colour. */
+static ID3D11BlendState *d2d_device_context_get_blend(struct d2d_device_context *context, BOOL masked, ID3D11PixelShader **ps)
+{
+    const D2D1_PRIMITIVE_BLEND mode = context->drawing_state.primitiveBlend;
+    D3D11_RENDER_TARGET_BLEND_DESC *t;
+    ID3D11BlendState **state;
+    D3D11_BLEND_DESC desc;
+    HRESULT hr;
+
+    if (mode == D2D1_PRIMITIVE_BLEND_SOURCE_OVER || (unsigned int)mode >= ARRAY_SIZE(context->blend.states))
+        return context->bs;
+    if ((masked = mode == D2D1_PRIMITIVE_BLEND_COPY && (masked || context->blend.missing)))
+    {
+        if (!context->blend.cover_ps && !(context->blend.cover_ps = d2d_device_context_create_cover_ps(context)))
+            return context->bs;
+        *ps = context->blend.cover_ps;
+    }
+    state = masked ? &context->blend.cover_state : &context->blend.states[mode];
+    if (*state)
+        return *state;
+
+    memset(&desc, 0, sizeof(desc));
+    t = &desc.RenderTarget[0];
+    t->BlendEnable = TRUE;
+    t->SrcBlend = t->SrcBlendAlpha = D3D11_BLEND_ONE;
+    t->DestBlend = masked ? D3D11_BLEND_INV_SRC1_COLOR : mode == D2D1_PRIMITIVE_BLEND_COPY ? D3D11_BLEND_ZERO : D3D11_BLEND_ONE;
+    t->DestBlendAlpha = masked ? D3D11_BLEND_INV_SRC1_ALPHA : t->DestBlend;
+    t->BlendOp = t->BlendOpAlpha = mode == D2D1_PRIMITIVE_BLEND_MIN ? D3D11_BLEND_OP_MIN
+            : mode == D2D1_PRIMITIVE_BLEND_MAX ? D3D11_BLEND_OP_MAX : D3D11_BLEND_OP_ADD;
+    t->RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(hr = ID3D11Device1_CreateBlendState(context->d3d_device, &desc, state)))
+    {
+        WARN("Failed to create blend state, hr %#lx.\n", hr);
+        return context->bs;
+    }
+    return *state;
+}
+
 static void d2d_clip_stack_pop(struct d2d_clip_stack *stack)
 {
     if (!stack->count)
@@ -200,7 +241,12 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
     ID3D11DeviceContext1_OMSetRenderTargets(context, 1, &render_target->target.bitmap->rtv, NULL);
     if (brush)
     {
-        ID3D11DeviceContext1_OMSetBlendState(context, render_target->bs, NULL, D3D11_DEFAULT_SAMPLE_MASK);
+        ID3D11PixelShader *ps = NULL;   /* MyOS (0331) */
+
+        ID3D11DeviceContext1_OMSetBlendState(context, d2d_device_context_get_blend(render_target, !!opacity_brush, &ps),
+                NULL, D3D11_DEFAULT_SAMPLE_MASK);
+        if (ps)
+            ID3D11DeviceContext1_PSSetShader(context, ps, NULL, 0);
         d2d_brush_bind_resources(brush, render_target, 0);
     }
     else
@@ -400,6 +446,15 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
             IDWriteRenderingParams_Release(context->text_rendering_params);
         if (context->bs)
             ID3D11BlendState_Release(context->bs);
+        for (i = 0; i < ARRAY_SIZE(context->blend.states); ++i)     /* MyOS (0331) */
+        {
+            if (context->blend.states[i])
+                ID3D11BlendState_Release(context->blend.states[i]);
+        }
+        if (context->blend.cover_state)
+            ID3D11BlendState_Release(context->blend.cover_state);
+        if (context->blend.cover_ps)
+            ID3D11PixelShader_Release(context->blend.cover_ps);
         ID3D11RasterizerState_Release(context->rs);
         ID3D11Buffer_Release(context->vb);
         ID3D11Buffer_Release(context->ib);
@@ -938,8 +993,8 @@ static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *contex
     cb_data = map_desc.pData;
     cb_data->outline = outline;
     cb_data->is_arc = is_arc;
-    cb_data->pad[0] = 0;
-    cb_data->pad[1] = 0;
+    cb_data->darker = context->drawing_state.primitiveBlend == D2D1_PRIMITIVE_BLEND_MIN;
+    cb_data->missing = context->blend.missing;
     if (!d2d_brush_fill_cb(brush, &cb_data->colour_brush, context->drawing_state.unitMode == D2D1_UNIT_MODE_PIXELS))
         WARN("Failed to initialize colour brush buffer.\n");
     if (!d2d_brush_fill_cb(opacity_brush, &cb_data->opacity_brush, context->drawing_state.unitMode == D2D1_UNIT_MODE_PIXELS))
@@ -1460,10 +1515,12 @@ static BOOL d2d_device_context_fill_box(struct d2d_device_context *context, cons
             if (FAILED(ID2D1Factory_CreateRectangleGeometry(context->factory, &rect, &geometry)))
                 continue;
             brush->opacity = max(0.0f, min(opacity, 1.0f)) * columns[i].cover * rows[j].cover;
+            context->blend.missing = 1.0f - columns[i].cover * rows[j].cover;               /* MyOS (0331) */
             d2d_device_context_fill_geometry_faces(context, unsafe_impl_from_ID2D1Geometry((ID2D1Geometry *)geometry), brush, NULL);
             ID2D1RectangleGeometry_Release(geometry);
         }
     }
+    context->blend.missing = 0.0f;
     brush->opacity = opacity;
     brush->transform = brush_transform;
     context->drawing_state.transform = transform;
@@ -2366,6 +2423,7 @@ static void d2d_device_context_draw_layer(struct d2d_device_context *context, co
     D2D1_BRUSH_PROPERTIES brush_desc;
     struct d2d_brush *brush;
     ID2D1Geometry *shape;
+    size_t clips;
     HRESULT hr;
 
     brush_desc.opacity = l->opacity;
@@ -2407,8 +2465,13 @@ static void d2d_device_context_draw_layer(struct d2d_device_context *context, co
             ID2D1Brush_SetTransform(l->opacity_brush, &m);
         }
 
+        /* MyOS (0331): "copy" replaces what lies within the bounds of the layer; that is the clip it began with. */
+        clips = context->clip_stack.count;
+        if (context->drawing_state.primitiveBlend == D2D1_PRIMITIVE_BLEND_COPY && l->clip_count < context->clip_stack.size)
+            context->clip_stack.count = l->clip_count + 1;
         d2d_device_context_fill_geometry(context, unsafe_impl_from_ID2D1Geometry(shape), brush,
                 unsafe_impl_from_ID2D1Brush(l->opacity_brush));
+        context->clip_stack.count = clips;
 
         if (l->opacity_brush)
             ID2D1Brush_SetTransform(l->opacity_brush, &brush_transform);
@@ -3709,6 +3772,17 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *
         return;
     }
 
+    if (context->drawing_state.primitiveBlend != D2D1_PRIMITIVE_BLEND_SOURCE_OVER)
+    {
+        /* MyOS (0331): images do not look at it. */
+        D2D1_PRIMITIVE_BLEND blend = context->drawing_state.primitiveBlend;
+
+        context->drawing_state.primitiveBlend = D2D1_PRIMITIVE_BLEND_SOURCE_OVER;
+        d2d_device_context_DrawImage(iface, image, target_offset, image_rect, interpolation_mode, composite_mode);
+        context->drawing_state.primitiveBlend = blend;
+        return;
+    }
+
     if (composite_mode != D2D1_COMPOSITE_MODE_SOURCE_OVER)
         FIXME("Unhandled composite mode %#x.\n", composite_mode);
 
@@ -4980,6 +5054,8 @@ static const char shape_ps_code[] =
     "\n"
     "bool outline;\n"
     "bool is_arc;\n"
+    "bool darker;\n"
+    "float missing;\n"
     "struct brush\n"
     "{\n"
     "    uint type;\n"
@@ -5125,10 +5201,20 @@ static const char shape_ps_code[] =
     "    return float4(0.0, 0.0, 0.0, brush.opacity);\n"
     "}\n"
     "\n"
+    /* MyOS (0331): COVER: how much of the pixel is covered goes out beside the colour. */
+    "#ifdef COVER\n"
+    "float4 main(struct input i, out float4 cover : SV_Target1) : SV_Target0\n"
+    "#else\n"
     "float4 main(struct input i) : SV_Target\n"
+    "#endif\n"
     "{\n"
     "    float4 colour;\n"
     "\n"
+    "#ifdef COVER\n"
+    "    cover = 1.0f - missing;\n"
+    "    if (opacity_brush.type < BRUSH_TYPE_COUNT)\n"
+    "        cover *= sample_brush(opacity_brush, t1, s1, b1, i.p).a;\n"
+    "#endif\n"
     "    colour = sample_brush(colour_brush, t0, s0, b0, i.p);\n"
     "    if (opacity_brush.type < BRUSH_TYPE_COUNT)\n"
     "        colour *= sample_brush(opacity_brush, t1, s1, b1, i.p).a;\n"
@@ -5188,8 +5274,31 @@ static const char shape_ps_code[] =
     "        }\n"
     "    }\n"
     "\n"
+    /* MyOS (0331): the smaller value of both is what stays: 1 where nothing is drawn */
+    "    if (darker)\n"
+    "        colour += 1.0f - colour.a;\n"
     "    return colour;\n"
     "}\n";
+
+static ID3D11PixelShader *d2d_device_context_create_cover_ps(struct d2d_device_context *context)
+{
+    static const D3D_SHADER_MACRO macros[] = {{"COVER", "1"}, {NULL, NULL}};
+    ID3D11PixelShader *ps = NULL;
+    ID3D10Blob *compiled;
+    HRESULT hr;
+
+    if (FAILED(hr = D3DCompile(shape_ps_code, sizeof(shape_ps_code) - 1, "ps", macros, NULL, "main", "ps_4_0", 0, 0, &compiled, NULL)))
+    {
+        WARN("Failed to compile the pixel shader, hr %#lx.\n", hr);
+        return NULL;
+    }
+    if (FAILED(hr = ID3D11Device1_CreatePixelShader(context->d3d_device, ID3D10Blob_GetBufferPointer(compiled),
+            ID3D10Blob_GetBufferSize(compiled), NULL, &ps)))
+        WARN("Failed to create the pixel shader, hr %#lx.\n", hr);
+    ID3D10Blob_Release(compiled);
+    return ps;
+}
+
 static const struct shape_info
 {
     enum d2d_shape_type shape_type;

@@ -220,6 +220,12 @@ static HRESULT STDMETHODCALLTYPE d2d_replay_SetPrimitiveBlend(ID2D1CommandSink *
     return S_OK;
 }
 
+/* MyOS (0331): this one takes every primitive blend; others have a newer interface for those that came later. */
+BOOL d2d_command_sink_is_own(ID2D1CommandSink *sink)
+{
+    return sink->lpVtbl->SetPrimitiveBlend == d2d_replay_SetPrimitiveBlend;
+}
+
 static HRESULT STDMETHODCALLTYPE d2d_replay_SetUnitMode(ID2D1CommandSink *iface, D2D1_UNIT_MODE mode)
 {
     struct d2d_replay *replay = impl_from_ID2D1CommandSink(iface);

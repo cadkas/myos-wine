@@ -57,6 +57,15 @@ struct d2d_command
     size_t size;
 };
 
+/* MyOS (0331): the commands lie in blocks that never move: they have pointers to what follows them (rectangles, glyphs), and these went to memory
+ * that was free already when the list grew. */
+struct d2d_command_block
+{
+    struct d2d_command_block *next;
+    size_t size, capacity;
+    UINT64 data[1];
+};
+
 struct d2d_command_set_antialias_mode
 {
     struct d2d_command c;
@@ -246,6 +255,7 @@ static ULONG STDMETHODCALLTYPE d2d_command_list_Release(ID2D1CommandList *iface)
 {
     struct d2d_command_list *command_list = impl_from_ID2D1CommandList(iface);
     ULONG refcount = InterlockedDecrement(&command_list->refcount);
+    struct d2d_command_block *block;
     size_t i;
 
     TRACE("%p decreasing refcount to %lu.\n", iface, refcount);
@@ -256,7 +266,11 @@ static ULONG STDMETHODCALLTYPE d2d_command_list_Release(ID2D1CommandList *iface)
         for (i = 0; i < command_list->objects_count; ++i)
             IUnknown_Release(command_list->objects[i]);
         free(command_list->objects);
-        free(command_list->data);
+        while ((block = command_list->first))
+        {
+            command_list->first = block->next;
+            free(block);
+        }
         free(command_list);
     }
 
@@ -275,7 +289,8 @@ static void STDMETHODCALLTYPE d2d_command_list_GetFactory(ID2D1CommandList *ifac
 static HRESULT STDMETHODCALLTYPE d2d_command_list_Stream(ID2D1CommandList *iface, ID2D1CommandSink *sink)
 {
     struct d2d_command_list *command_list = impl_from_ID2D1CommandList(iface);
-    const void *data, *end;
+    const struct d2d_command_block *block = command_list->first;
+    const void *data = NULL, *end = NULL;
     HRESULT hr;
 
     TRACE("iface %p, sink %p.\n", iface, sink);
@@ -285,11 +300,17 @@ static HRESULT STDMETHODCALLTYPE d2d_command_list_Stream(ID2D1CommandList *iface
     if (FAILED(hr = ID2D1CommandSink_BeginDraw(sink)))
         return hr;
 
-    data = command_list->data;
-    end = (char *)command_list->data + command_list->size;
-    while (data < end)
+    while (data < end || block)
     {
-        const struct d2d_command *command = data;
+        const struct d2d_command *command;
+
+        if (data == end)
+        {
+            data = block->data;
+            end = (char *)data + block->size;
+            block = block->next;
+        }
+        command = data;
 
         switch (command->op)
         {
@@ -329,6 +350,11 @@ static HRESULT STDMETHODCALLTYPE d2d_command_list_Stream(ID2D1CommandList *iface
                 ID2D1CommandSink1 *sink1;
                 ID2D1CommandSink4 *sink4;
 
+                if (d2d_command_sink_is_own(sink))         /* MyOS (0331) */
+                {
+                    hr = ID2D1CommandSink_SetPrimitiveBlend(sink, c->primitive_blend);
+                    break;
+                }
                 switch (c->primitive_blend)
                 {
                     case D2D1_PRIMITIVE_BLEND_SOURCE_OVER:
@@ -524,15 +550,30 @@ struct d2d_command_list *unsafe_impl_from_ID2D1CommandList(ID2D1CommandList *ifa
 
 static void * d2d_command_list_require_space(struct d2d_command_list *command_list, size_t size)
 {
+    struct d2d_command_block *block = command_list->last;
     struct d2d_command *command;
 
-    if (!d2d_array_reserve(&command_list->data, &command_list->capacity, command_list->size + size, 1))
-        return NULL;
+    size = (size + 7) & ~(size_t)7;
+    if (!block || block->capacity - block->size < size)
+    {
+        size_t capacity = max(size, block ? min(2 * block->capacity, 65536) : 1024);
 
-    command = (struct d2d_command *)((char *)command_list->data + command_list->size);
+        if (!(block = malloc(offsetof(struct d2d_command_block, data[0]) + capacity)))
+            return NULL;
+        block->next = NULL;
+        block->size = 0;
+        block->capacity = capacity;
+        if (command_list->last)
+            command_list->last->next = block;
+        else
+            command_list->first = block;
+        command_list->last = block;
+    }
+
+    command = (struct d2d_command *)((char *)block->data + block->size);
     command->size = size;
 
-    command_list->size += size;
+    block->size += size;
 
     return command;
 }
@@ -637,6 +678,8 @@ void d2d_command_list_set_primitive_blend(struct d2d_command_list *command_list,
     command = d2d_command_list_require_space(command_list, sizeof(*command));
     command->c.op = D2D_COMMAND_SET_PRIMITIVE_BLEND;
     command->primitive_blend = primitive_blend;
+    if (primitive_blend != D2D1_PRIMITIVE_BLEND_SOURCE_OVER)    /* MyOS (0331): it meets what else is in the list, not what lies below. */
+        command_list->clears = TRUE;
 }
 
 void d2d_command_list_set_unit_mode(struct d2d_command_list *command_list, D2D1_UNIT_MODE mode)
