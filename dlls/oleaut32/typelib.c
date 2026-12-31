@@ -1211,6 +1211,7 @@ typedef struct tagITypeInfoImpl
     LONG ref;
     BOOL not_attached_to_typelib;
     BOOL needs_layout;
+    BOOL from_table;            /* MyOS (0350): made by CreateDispTypeInfo */
 
     TLBGuid *guid;
     TYPEATTR typeattr;
@@ -6053,6 +6054,7 @@ static HRESULT WINAPI ITypeInfo_fnGetFuncDesc( ITypeInfo2 *iface, UINT index,
 
     if (!ppFuncDesc)
         return E_INVALIDARG;
+    if (This->from_table) return E_FAIL;                                                            /* MyOS (0350) */
 
     if (This->needs_layout)
         ICreateTypeInfo2_LayOut(&This->ICreateTypeInfo2_iface);
@@ -7535,7 +7537,7 @@ static HRESULT WINAPI ITypeInfo_fnInvoke(
                 VariantClear(&missing_arg[i]);
             }
 
-            if ((V_VT(&varresult) == VT_ERROR) && FAILED(V_ERROR(&varresult)))
+            if ((V_VT(&varresult) == VT_ERROR) && FAILED(V_ERROR(&varresult)) && !This->from_table)     /* (there it is a value) */
             {
                 WARN("invoked function failed with error %#lx.\n", V_ERROR(&varresult));
                 hres = DISP_E_EXCEPTION;
@@ -7554,7 +7556,7 @@ static HRESULT WINAPI ITypeInfo_fnInvoke(
                     }
                 }
             }
-            if (V_VT(&varresult) != VT_ERROR)
+            if (V_VT(&varresult) != VT_ERROR || This->from_table)
             {
                 TRACE("varresult value: %s\n", debugstr_variant(&varresult));
 
@@ -7656,12 +7658,28 @@ func_fail:
 
     /* not found, look for it in inherited interfaces */
     ITypeInfo2_GetTypeKind(iface, &type_kind);
-    if(type_kind == TKIND_INTERFACE || type_kind == TKIND_DISPATCH) {
+    /* MyOS (0350): CreateDispTypeInfo gives a class that has the interface with the functions (no name, no GUID).  Nothing looked into it: every call of every object made with
+     * CreateStdDispatch failed with DISP_E_MEMBERNOTFOUND (build/apptest/apps/stddisp.cpp) */
+    if(type_kind == TKIND_INTERFACE || type_kind == TKIND_DISPATCH || This->from_table) {
         if(This->impltypes) {
             /* recursive search */
             ITypeInfo *pTInfo;
             hres = ITypeInfo2_GetRefTypeInfo(iface, This->impltypes[0].hRef, &pTInfo);
             if(SUCCEEDED(hres)){
+                if (This->from_table && pDispParams)            /* the number of arguments is taken exactly */
+                {
+                    const ITypeInfoImpl *functions = impl_from_ITypeInfo(pTInfo);
+                    UINT k;
+
+                    for (k = 0; k < functions->typeattr.cFuncs; ++k)
+                    {
+                        const FUNCDESC *f = &functions->funcdescs[k].funcdesc;
+                        if (f->memid != memid || !(wFlags & f->invkind)) continue;
+                        if (pDispParams->cArgs == f->cParams) break;
+                        ITypeInfo_Release(pTInfo);
+                        return f->invkind == INVOKE_PROPERTYGET || (f->invkind != INVOKE_FUNC && pDispParams->cArgs > f->cParams) ? DISP_E_NOTACOLLECTION : DISP_E_BADPARAMCOUNT;
+                    }
+                }
                 hres = ITypeInfo_Invoke(pTInfo,pIUnk,memid,wFlags,pDispParams,pVarResult,pExcepInfo,pArgErr);
                 ITypeInfo_Release(pTInfo);
                 return hres;
@@ -8116,6 +8134,8 @@ static HRESULT WINAPI ITypeInfo_fnGetContainingTypeLib( ITypeInfo2 *iface,
         ITypeLib  * *ppTLib, UINT  *pIndex)
 {
     ITypeInfoImpl *This = impl_from_ITypeInfo2(iface);
+
+    if (This->from_table) return E_NOTIMPL;                                                         /* MyOS (0350) */
 
     /* If a pointer is null, we simply ignore it, the ATL in particular passes pIndex as 0 */
     if (pIndex) {
@@ -8653,6 +8673,7 @@ HRESULT WINAPI CreateDispTypeInfo(
 
     pTIIface = pTypeLibImpl->typeinfos[0] = ITypeInfoImpl_Constructor();
     pTIIface->pTypeLib = pTypeLibImpl;
+    pTIIface->from_table = TRUE;
     pTIIface->index = 0;
     pTIIface->Name = NULL;
     pTIIface->dwHelpContext = -1;
@@ -8707,6 +8728,7 @@ HRESULT WINAPI CreateDispTypeInfo(
 
     pTIClass = pTypeLibImpl->typeinfos[1] = ITypeInfoImpl_Constructor();
     pTIClass->pTypeLib = pTypeLibImpl;
+    pTIClass->from_table = TRUE;
     pTIClass->index = 1;
     pTIClass->Name = NULL;
     pTIClass->dwHelpContext = -1;
