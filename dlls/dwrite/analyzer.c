@@ -332,6 +332,9 @@ system_fallback_config[] =
 
     /* Dingbats - 2700-27BF */
     { "2700-27BF",              L"Noto Sans Symbols2, Noto Sans Symbols 2, DejaVu Sans" },
+    /* MyOS: the letters of formulas (Windows takes Cambria Math) and the signs few fonts have */
+    { "1D400-1D7FF",            L"Cambria Math, STIX Two Math, DejaVu Sans" },
+    { "27C0-27EF, 2980-2AFF",   L"DejaVu Sans, STIX Two Math" },
 
     { "2C80-2CFF",              L"Noto Sans Coptic" },
     { "2D30-2D7F",              L"Noto Sans Tifinagh, DejaVu Sans" },
