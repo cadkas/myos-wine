@@ -23,10 +23,10 @@
 @ stdcall SetPropertyInteractionContext(ptr long long)
 @ stdcall StopInteractionContext(ptr)
 
-2500 stub @
+2500 stdcall @(ptr ptr ptr ptr ptr) GetInertiaEndInteractionContext
 2501 stdcall @(ptr int64) ProcessInertiaWithTimeInteractionContext
 2502 stdcall @(ptr int64) StopWithTimeInteractionContext
 2503 stub @
 2504 stdcall @(ptr int64) SetInertiaInitialTimeInteractionContext
-2505 stub @
+2505 stdcall @(ptr int64 int64 int64 int64 ptr) OutputPredictionInteractionContext
 2506 stub @

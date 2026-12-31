@@ -578,6 +578,476 @@ interface IUIAnimationTransitionLibrary : IUnknown
         [out, retval] IUIAnimationTransition **transition);
 }
 
+/* MyOS (0337): the second version */
+interface IDCompositionAnimation;
+interface IUIAnimationManager2;
+interface IUIAnimationVariable2;
+interface IUIAnimationStoryboard2;
+interface IUIAnimationTransition2;
+interface IUIAnimationLoopIterationChangeHandler2;
+interface IUIAnimationStoryboardEventHandler2;
+interface IUIAnimationVariableChangeHandler2;
+interface IUIAnimationVariableIntegerChangeHandler2;
+interface IUIAnimationVariableCurveChangeHandler2;
+interface IUIAnimationManagerEventHandler2;
+interface IUIAnimationPriorityComparison2;
+interface IUIAnimationTransitionLibrary2;
+
+typedef [v1_enum] enum
+{
+    UI_ANIMATION_REPEAT_MODE_NORMAL,
+    UI_ANIMATION_REPEAT_MODE_ALTERNATE
+} UI_ANIMATION_REPEAT_MODE;
+
+[
+    local,
+    object,
+    uuid(d8b6f7d4-4109-4d3f-acee-879926968cb1),
+    pointer_default(unique)
+]
+interface IUIAnimationManager2 : IUnknown
+{
+    HRESULT CreateAnimationVectorVariable(
+        [in] double *initialValue,
+        [in] UINT cDimension,
+        [out] IUIAnimationVariable2 **variable);
+    HRESULT CreateAnimationVariable(
+        [in] double initialValue,
+        [out] IUIAnimationVariable2 **variable);
+    HRESULT ScheduleTransition(
+        [in] IUIAnimationVariable2 *variable,
+        [in] IUIAnimationTransition2 *transition,
+        [in] double timeNow);
+    HRESULT CreateStoryboard(
+        [out] IUIAnimationStoryboard2 **storyboard);
+    HRESULT FinishAllStoryboards(
+        [in] double completionDeadline);
+    HRESULT AbandonAllStoryboards();
+    HRESULT Update(
+        [in] double timeNow,
+        [out] UI_ANIMATION_UPDATE_RESULT *updateResult);
+    HRESULT GetVariableFromTag(
+        [in] IUnknown *object,
+        [in] UINT32 id,
+        [out] IUIAnimationVariable2 **variable);
+    HRESULT GetStoryboardFromTag(
+        [in] IUnknown *object,
+        [in] UINT32 id,
+        [out] IUIAnimationStoryboard2 **storyboard);
+    HRESULT EstimateNextEventTime(
+        [out] double *seconds);
+    HRESULT GetStatus(
+        [out] UI_ANIMATION_MANAGER_STATUS *status);
+    HRESULT SetAnimationMode(
+        [in] UI_ANIMATION_MODE mode);
+    HRESULT Pause();
+    HRESULT Resume();
+    HRESULT SetManagerEventHandler(
+        [in] IUIAnimationManagerEventHandler2 *handler,
+        [in] BOOL fRegisterForNextAnimationEvent);
+    HRESULT SetCancelPriorityComparison(
+        [in] IUIAnimationPriorityComparison2 *comparison);
+    HRESULT SetTrimPriorityComparison(
+        [in] IUIAnimationPriorityComparison2 *comparison);
+    HRESULT SetCompressPriorityComparison(
+        [in] IUIAnimationPriorityComparison2 *comparison);
+    HRESULT SetConcludePriorityComparison(
+        [in] IUIAnimationPriorityComparison2 *comparison);
+    HRESULT SetDefaultLongestAcceptableDelay(
+        [in] double delay);
+    HRESULT Shutdown();
+}
+
+[
+    local,
+    object,
+    uuid(4914b304-96ab-44d9-9e77-d5109b7e7466),
+    pointer_default(unique)
+]
+interface IUIAnimationVariable2 : IUnknown
+{
+    HRESULT GetDimension(
+        [out] UINT *dimension);
+    HRESULT GetValue(
+        [out] double *value);
+    HRESULT GetVectorValue(
+        [out] double *value,
+        [in] UINT cDimension);
+    HRESULT GetCurve(
+        [in] IDCompositionAnimation *animation);
+    HRESULT GetVectorCurve(
+        [in] IDCompositionAnimation **animation,
+        [in] UINT cDimension);
+    HRESULT GetFinalValue(
+        [out] double *finalValue);
+    HRESULT GetFinalVectorValue(
+        [out] double *finalValue,
+        [in] UINT cDimension);
+    HRESULT GetPreviousValue(
+        [out] double *previousValue);
+    HRESULT GetPreviousVectorValue(
+        [out] double *previousValue,
+        [in] UINT cDimension);
+    HRESULT GetIntegerValue(
+        [out] INT *value);
+    HRESULT GetIntegerVectorValue(
+        [out] INT *value,
+        [in] UINT cDimension);
+    HRESULT GetFinalIntegerValue(
+        [out] INT *finalValue);
+    HRESULT GetFinalIntegerVectorValue(
+        [out] INT *finalValue,
+        [in] UINT cDimension);
+    HRESULT GetPreviousIntegerValue(
+        [out] INT *previousValue);
+    HRESULT GetPreviousIntegerVectorValue(
+        [out] INT *previousValue,
+        [in] UINT cDimension);
+    HRESULT GetCurrentStoryboard(
+        [out] IUIAnimationStoryboard2 **storyboard);
+    HRESULT SetLowerBound(
+        [in] double bound);
+    HRESULT SetLowerBoundVector(
+        [out] double *bound,
+        [in] UINT cDimension);
+    HRESULT SetUpperBound(
+        [in] double bound);
+    HRESULT SetUpperBoundVector(
+        [out] double *bound,
+        [in] UINT cDimension);
+    HRESULT SetRoundingMode(
+        [in] UI_ANIMATION_ROUNDING_MODE mode);
+    HRESULT SetTag(
+        [in] IUnknown *object,
+        [in] UINT32 id);
+    HRESULT GetTag(
+        [out] IUnknown **object,
+        [out] UINT32 *id);
+    HRESULT SetVariableChangeHandler(
+        [in] IUIAnimationVariableChangeHandler2 *handler,
+        [in] BOOL fRegisterForNextAnimationEvent);
+    HRESULT SetVariableIntegerChangeHandler(
+        [in] IUIAnimationVariableIntegerChangeHandler2 *handler,
+        [in] BOOL fRegisterForNextAnimationEvent);
+    HRESULT SetVariableCurveChangeHandler(
+        [in] IUIAnimationVariableCurveChangeHandler2 *handler);
+}
+
+[
+    local,
+    object,
+    uuid(ae289cd2-12d4-4945-9419-9e41be034df2),
+    pointer_default(unique)
+]
+interface IUIAnimationStoryboard2 : IUnknown
+{
+    HRESULT AddTransition(
+        [in] IUIAnimationVariable2 *variable,
+        [in] IUIAnimationTransition2 *transition);
+    HRESULT AddKeyframeAtOffset(
+        [in] UI_ANIMATION_KEYFRAME existingKeyframe,
+        [in] double offset,
+        [out] UI_ANIMATION_KEYFRAME *keyframe);
+    HRESULT AddKeyframeAfterTransition(
+        [in] IUIAnimationTransition2 *transition,
+        [out] UI_ANIMATION_KEYFRAME *keyframe);
+    HRESULT AddTransitionAtKeyframe(
+        [in] IUIAnimationVariable2 *variable,
+        [in] IUIAnimationTransition2 *transition,
+        [in] UI_ANIMATION_KEYFRAME startKeyframe);
+    HRESULT AddTransitionBetweenKeyframes(
+        [in] IUIAnimationVariable2 *variable,
+        [in] IUIAnimationTransition2 *transition,
+        [in] UI_ANIMATION_KEYFRAME startKeyframe,
+        [in] UI_ANIMATION_KEYFRAME endKeyframe);
+    HRESULT RepeatBetweenKeyframes(
+        [in] UI_ANIMATION_KEYFRAME startKeyframe,
+        [in] UI_ANIMATION_KEYFRAME endKeyframe,
+        [in] double cRepetition,
+        [in] UI_ANIMATION_REPEAT_MODE repeatMode,
+        [in] IUIAnimationLoopIterationChangeHandler2 *pIterationChangeHandler,
+        [in] UINT_PTR id,
+        [in] BOOL fRegisterForNextAnimationEvent);
+    HRESULT HoldVariable(
+        [in] IUIAnimationVariable2 *variable);
+    HRESULT SetLongestAcceptableDelay(
+        [in] double delay);
+    HRESULT SetSkipDuration(
+        [in] double secondsDuration);
+    HRESULT Schedule(
+        [in] double timeNow,
+        [out] UI_ANIMATION_SCHEDULING_RESULT *schedulingResult);
+    HRESULT Conclude();
+    HRESULT Finish(
+        [in] double completionDeadline);
+    HRESULT Abandon();
+    HRESULT SetTag(
+        [in] IUnknown *object,
+        [in] UINT32 id);
+    HRESULT GetTag(
+        [out] IUnknown **object,
+        [out] UINT32 *id);
+    HRESULT GetStatus(
+        [out] UI_ANIMATION_STORYBOARD_STATUS *status);
+    HRESULT GetElapsedTime(
+        [out] double *elapsedTime);
+    HRESULT SetStoryboardEventHandler(
+        [in] IUIAnimationStoryboardEventHandler2 *handler,
+        [in] BOOL fRegisterStatusChangeForNextAnimationEvent,
+        [in] BOOL fRegisterUpdateForNextAnimationEvent);
+}
+
+[
+    local,
+    object,
+    uuid(62ff9123-a85a-4e9b-a218-435a93e268fd),
+    pointer_default(unique)
+]
+interface IUIAnimationTransition2 : IUnknown
+{
+    HRESULT GetDimension(
+        [out] UINT *dimension);
+    HRESULT SetInitialValue(
+        [in] double value);
+    HRESULT SetInitialVectorValue(
+        [in] double *value,
+        [in] UINT cDimension);
+    HRESULT SetInitialVelocity(
+        [in] double velocity);
+    HRESULT SetInitialVectorVelocity(
+        [in] double *velocity,
+        [in] UINT cDimension);
+    HRESULT IsDurationKnown();
+    HRESULT GetDuration(
+        [out] double *duration);
+}
+
+[
+    local,
+    object,
+    uuid(2d3b15a4-4762-47ab-a030-b23221df3ae0),
+    pointer_default(unique)
+]
+interface IUIAnimationLoopIterationChangeHandler2 : IUnknown
+{
+    HRESULT OnLoopIterationChanged(
+        [in] IUIAnimationStoryboard2 *storyboard,
+        [in] UINT_PTR id,
+        [in] UINT newIterationCount,
+        [in] UINT oldIterationCount);
+}
+
+[
+    local,
+    object,
+    uuid(bac5f55a-ba7c-414c-b599-fbf850f553c6),
+    pointer_default(unique)
+]
+interface IUIAnimationStoryboardEventHandler2 : IUnknown
+{
+    HRESULT OnStoryboardStatusChanged(
+        [in] IUIAnimationStoryboard2 *storyboard,
+        [in] UI_ANIMATION_STORYBOARD_STATUS newStatus,
+        [in] UI_ANIMATION_STORYBOARD_STATUS previousStatus);
+    HRESULT OnStoryboardUpdated(
+        [in] IUIAnimationStoryboard2 *storyboard);
+}
+
+[
+    local,
+    object,
+    uuid(63acc8d2-6eae-4bb0-b879-586dd8cfbe42),
+    pointer_default(unique)
+]
+interface IUIAnimationVariableChangeHandler2 : IUnknown
+{
+    HRESULT OnValueChanged(
+        [in] IUIAnimationStoryboard2 *storyboard,
+        [in] IUIAnimationVariable2 *variable,
+        [in] double *newValue,
+        [in] double *previousValue,
+        [in] UINT cDimension);
+}
+
+[
+    local,
+    object,
+    uuid(829b6cf1-4f3a-4412-ae09-b243eb4c6b58),
+    pointer_default(unique)
+]
+interface IUIAnimationVariableIntegerChangeHandler2 : IUnknown
+{
+    HRESULT OnIntegerValueChanged(
+        [in] IUIAnimationStoryboard2 *storyboard,
+        [in] IUIAnimationVariable2 *variable,
+        [in] INT *newValue,
+        [in] INT *previousValue,
+        [in] UINT cDimension);
+}
+
+[
+    local,
+    object,
+    uuid(72895e91-0145-4c21-9192-5aab40eddf80),
+    pointer_default(unique)
+]
+interface IUIAnimationVariableCurveChangeHandler2 : IUnknown
+{
+    HRESULT OnCurveChanged(
+        [in] IUIAnimationVariable2 *variable);
+}
+
+[
+    local,
+    object,
+    uuid(f6e022ba-bff3-42ec-9033-e073f33e83c3),
+    pointer_default(unique)
+]
+interface IUIAnimationManagerEventHandler2 : IUnknown
+{
+    HRESULT OnManagerStatusChanged(
+        [in] UI_ANIMATION_MANAGER_STATUS newStatus,
+        [in] UI_ANIMATION_MANAGER_STATUS previousStatus);
+}
+
+[
+    local,
+    object,
+    uuid(5b6d7a37-4621-467c-8b05-70131de62ddb),
+    pointer_default(unique)
+]
+interface IUIAnimationPriorityComparison2 : IUnknown
+{
+    HRESULT HasPriority(
+        [in] IUIAnimationStoryboard2 *scheduledStoryboard,
+        [in] IUIAnimationStoryboard2 *newStoryboard,
+        [in] UI_ANIMATION_PRIORITY_EFFECT priorityEffect);
+}
+
+[
+    local,
+    object,
+    uuid(03cfae53-9580-4ee3-b363-2ece51b4af6a),
+    pointer_default(unique)
+]
+interface IUIAnimationTransitionLibrary2 : IUnknown
+{
+    HRESULT CreateInstantaneousTransition(
+        [in] double finalValue,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateInstantaneousVectorTransition(
+        [in] double *finalValue,
+        [in] UINT cDimension,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateConstantTransition(
+        [in] double duration,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateDiscreteTransition(
+        [in] double delay,
+        [in] double finalValue,
+        [in] double hold,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateDiscreteVectorTransition(
+        [in] double delay,
+        [in] double *finalValue,
+        [in] UINT cDimension,
+        [in] double hold,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateLinearTransition(
+        [in] double duration,
+        [in] double finalValue,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateLinearVectorTransition(
+        [in] double duration,
+        [in] double *finalValue,
+        [in] UINT cDimension,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateLinearTransitionFromSpeed(
+        [in] double speed,
+        [in] double finalValue,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateLinearVectorTransitionFromSpeed(
+        [in] double speed,
+        [in] double *finalValue,
+        [in] UINT cDimension,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateSinusoidalTransitionFromVelocity(
+        [in] double duration,
+        [in] double period,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateSinusoidalTransitionFromRange(
+        [in] double duration,
+        [in] double minimumValue,
+        [in] double maximumValue,
+        [in] double period,
+        [in] UI_ANIMATION_SLOPE slope,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateAccelerateDecelerateTransition(
+        [in] double duration,
+        [in] double finalValue,
+        [in] double accelerationRatio,
+        [in] double decelerationRatio,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateReversalTransition(
+        [in] double duration,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateCubicTransition(
+        [in] double duration,
+        [in] double finalValue,
+        [in] double finalVelocity,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateCubicVectorTransition(
+        [in] double duration,
+        [in] double *finalValue,
+        [in] double *finalVelocity,
+        [in] UINT cDimension,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateSmoothStopTransition(
+        [in] double maximumDuration,
+        [in] double finalValue,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateParabolicTransitionFromAcceleration(
+        [in] double finalValue,
+        [in] double finalVelocity,
+        [in] double acceleration,
+        [out] IUIAnimationTransition2 **transition);
+    HRESULT CreateCubicBezierLinearTransition(
+        [in] double duration,
+        [in] double finalValue,
+        [in] double x1,
+        [in] double y1,
+        [in] double x2,
+        [in] double y2,
+        [out] IUIAnimationTransition2 **ppTransition);
+    HRESULT CreateCubicBezierLinearVectorTransition(
+        [in] double duration,
+        [in] double *finalValue,
+        [in] UINT cDimension,
+        [in] double x1,
+        [in] double y1,
+        [in] double x2,
+        [in] double y2,
+        [out] IUIAnimationTransition2 **ppTransition);
+}
+
+[
+    threading(both),
+    uuid(d25d8842-8884-4a4a-b321-091314379bdd)
+]
+coclass UIAnimationManager2
+{
+    [default] interface IUIAnimationManager2;
+}
+
+[
+    threading(both),
+    uuid(812f944a-c5c8-4cd9-b0a6-b3da802f228d)
+]
+coclass UIAnimationTransitionLibrary2
+{
+    [default] interface IUIAnimationTransitionLibrary2;
+}
+
 [
     uuid(44ca24db-1a92-4149-bab5-fb14d64b401e),
     version(1.0)

@@ -87,18 +87,37 @@ static void read_package_names(void)
     ReleaseSRWLockExclusive(&package_lock);
 }
 
-static WCHAR *library_of_package_class(const WCHAR *classid)
+/* MyOS (0337): a framework means the classes it brings itself.  WinUI 3 lies beneath the old XAML here (wine/myosxaml), and a program may bring a Windows App Runtime of another version,
+ * whose classes come first: the queue of WinUI's thread was made by one of them and looked for in the other (Windows' clock ended at its start). */
+static UINT32 package_of_module(const void *address)
+{
+    WCHAR path[MAX_PATH], *p;
+    void *module;
+    UINT32 i;
+
+    if (package_count < 2 || !RtlPcToFileHeader((void *)address, &module) || !GetModuleFileNameW(module, path, ARRAY_SIZE(path))) return package_count;
+    for (i = 0; i < package_count; i++)
+    {
+        size_t len = package_names[i] ? wcslen(package_names[i]) : 0;
+        for (p = len ? wcschr(path, '\\') : NULL; p; p = wcschr(p + 1, '\\'))
+            if (!wcsnicmp(p + 1, package_names[i], len) && p[len + 1] == '\\') return i;
+    }
+    return package_count;
+}
+
+static WCHAR *library_of_package_class(const WCHAR *classid, const void *caller)
 {
     WCHAR key[700], path[1024], *ret = NULL;
     DWORD size;
-    UINT32 i;
+    UINT32 i, j, own;
 
     read_package_names();
     if (!package_count || wcslen(classid) > 400 || wcschr(classid, '\\')) return NULL;
     AcquireSRWLockShared(&package_lock);
-    for (i = 0; i < package_count && !ret; i++)
+    own = package_of_module(caller);
+    for (j = 0; j <= package_count && !ret; j++)
     {
-        if (!package_names[i]) continue;
+        if ((i = j ? j - 1 : own) >= package_count || !package_names[i]) continue;
         swprintf(key, ARRAY_SIZE(key), L"Software\\Classes\\ActivatableClasses\\Package\\%s\\ActivatableClassId\\%s", package_names[i], classid);
         size = sizeof(path);
         if (!RegGetValueW(HKEY_CURRENT_USER, key, L"DllPath", RRF_RT_REG_SZ, NULL, path, &size) && path[0]) ret = wcsdup(path);
@@ -109,7 +128,7 @@ static WCHAR *library_of_package_class(const WCHAR *classid)
     return ret;
 }
 
-static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)
+static HRESULT get_library_for_classid(const WCHAR *classid, const void *caller, WCHAR **out)
 {
     ACTCTX_SECTION_KEYED_DATA data;
     HKEY hkey_root, hkey_class;
@@ -130,7 +149,7 @@ static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)
         return S_OK;
     }
 
-    if ((*out = library_of_package_class(classid))) return S_OK;     /* MyOS */
+    if ((*out = library_of_package_class(classid, caller))) return S_OK;     /* MyOS */
 
     /* load class registry key */
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\WindowsRuntime\\ActivatableClassId",
@@ -296,7 +315,7 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID 
     if (SUCCEEDED(hr = factory_of_xaml(classid, iid, class_factory, __builtin_return_address(0))) || hr == E_NOINTERFACE) return hr;
     for (i = 0; i < ARRAY_SIZE(better); i++) if (!wcscmp(WindowsGetStringRawBuffer(classid, NULL), better[i]) && SUCCEEDED(factory_of_the_rest(classid, iid, class_factory))) return S_OK;
 
-    hr = get_library_for_classid(WindowsGetStringRawBuffer(classid, NULL), &library);
+    hr = get_library_for_classid(WindowsGetStringRawBuffer(classid, NULL), __builtin_return_address(0), &library);
     if (hr == REGDB_E_CLASSNOTREG && SUCCEEDED(factory_of_the_rest(classid, iid, class_factory))) return S_OK;
     if (FAILED(hr))
     {
@@ -319,7 +338,8 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID 
         return hr;
     }
 
-    if (!(module = LoadLibraryW(library)))
+    /* MyOS (0337): it finds its neighbours in its own folder first */
+    if (!(module = LoadLibraryExW(library, NULL, wcschr(library, '\\') ? LOAD_WITH_ALTERED_SEARCH_PATH : 0)))
     {
         ERR("Failed to load module %s\n", debugstr_w(library));
         hr = HRESULT_FROM_WIN32(GetLastError());
@@ -751,6 +771,7 @@ struct agile_reference
     IStream *marshal_stream;
     CRITICAL_SECTION cs;
     IUnknown *obj;
+    ULONG_PTR token;    /* MyOS (0337): of the apartment obj comes from */
     BOOLEAN is_agile;
     LONG ref;
 };
@@ -834,6 +855,7 @@ static HRESULT WINAPI agile_ref_Resolve(IAgileReference *iface, REFIID riid, voi
 {
     struct agile_reference *impl = impl_from_IAgileReference(iface);
     LARGE_INTEGER zero = {0};
+    ULONG_PTR token = 0;
     HRESULT hr;
 
     TRACE("(%p, %s, %p)\n", iface, debugstr_guid(riid), obj);
@@ -844,10 +866,12 @@ static HRESULT WINAPI agile_ref_Resolve(IAgileReference *iface, REFIID riid, voi
     EnterCriticalSection(&impl->cs);
     if (impl->option == AGILEREFERENCE_DELAYEDMARSHAL && impl->marshal_stream == NULL)
     {
+        /* MyOS (0337): there is no way for this interface: only its own apartment gets it (as Windows 11 answers) */
         if (FAILED(hr = marshal_object_in_agile_reference(impl, riid, impl->obj)))
         {
             LeaveCriticalSection(&impl->cs);
-            return hr;
+            CoGetContextToken(&token);
+            return token == impl->token ? IUnknown_QueryInterface(impl->obj, riid, obj) : E_UNEXPECTED;
         }
 
         IUnknown_Release(impl->obj);
@@ -914,18 +938,17 @@ HRESULT WINAPI RoGetAgileReference(enum AgileReferenceOptions option, REFIID rii
     impl->is_agile = object_has_interface(obj, &IID_IAgileObject);
     impl->ref = 1;
 
-    if (option == AGILEREFERENCE_DELAYEDMARSHAL || impl->is_agile)
+    /* MyOS (0337): also what may be done later is done now.  Whoever asks for the object may be in another apartment, where its go-between would belong to the wrong one. */
+    if (!impl->is_agile && FAILED(hr = marshal_object_in_agile_reference(impl, riid, obj)) && option == AGILEREFERENCE_DEFAULT)
+    {
+        free(impl);
+        return hr;
+    }
+    if (!impl->marshal_stream)
     {
         impl->obj = obj;
         IUnknown_AddRef(impl->obj);
-    }
-    else if (option == AGILEREFERENCE_DEFAULT)
-    {
-        if (FAILED(hr = marshal_object_in_agile_reference(impl, riid, obj)))
-        {
-            free(impl);
-            return hr;
-        }
+        CoGetContextToken(&impl->token);
     }
 
     InitializeCriticalSection(&impl->cs);

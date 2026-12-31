@@ -472,6 +472,7 @@ HRESULT WINAPI CoGetMarshalSizeMax(ULONG *size, REFIID riid, IUnknown *unk,
         return E_POINTER;
 
     hr = travels_as_a_value(riid, unk, dest_context, &marshal) ? S_OK : IUnknown_QueryInterface(unk, &IID_IMarshal, (void **)&marshal);
+    if (hr != S_OK) hr = between_get_marshaler(riid, unk, dest_context, &marshal);     /* MyOS (0337) */
     if (hr != S_OK)
     {
         std_marshal = TRUE;
@@ -519,6 +520,8 @@ HRESULT WINAPI CoMarshalInterface(IStream *stream, REFIID riid, IUnknown *unk,
         return E_INVALIDARG;
 
     hr = travels_as_a_value(riid, unk, dest_context, &marshal) ? S_OK : IUnknown_QueryInterface(unk, &IID_IMarshal, (void **)&marshal);
+    if (hr != S_OK)
+        hr = between_get_marshaler(riid, unk, dest_context, &marshal);     /* MyOS (0337) */
     if (hr != S_OK)
         hr = CoGetStandardMarshal(riid, unk, dest_context, pvDestContext, mshlFlags, &marshal);
     if (hr != S_OK)
@@ -633,7 +636,8 @@ static HRESULT get_unmarshaler_from_stream(IStream *stream, IMarshal **marshal, 
         }
         /* now create the marshaler specified in the stream */
         if (IsEqualCLSID(&objref.u_objref.u_custom.clsid, &CLSID_myos_hand_over)) hr = myos_hand_over(NULL, marshal);
-        else hr = CoCreateInstance(&objref.u_objref.u_custom.clsid, NULL,
+        else if ((hr = between_get_unmarshaler(&objref.u_objref.u_custom.clsid, marshal)) == S_FALSE)     /* MyOS (0337) */
+            hr = CoCreateInstance(&objref.u_objref.u_custom.clsid, NULL,
                               CLSCTX_INPROC_SERVER, &IID_IMarshal,
                               (LPVOID*)marshal);
     }

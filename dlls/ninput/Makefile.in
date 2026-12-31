@@ -1,6 +1,6 @@
 MODULE    = ninput.dll
 IMPORTLIB = ninput
-IMPORTS   = user32
+IMPORTS   = user32 advapi32
 
 EXTRADLLFLAGS = -Wb,--prefer-native
 

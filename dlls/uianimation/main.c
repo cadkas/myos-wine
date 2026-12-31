@@ -1153,6 +1153,12 @@ static HRESULT library_create( IUnknown *outer, REFIID iid, void **obj )
     return hr;
 }
 
+/* MyOS (0337): the second version (manager2.c) */
+HRESULT manager2_create( IUnknown *outer, REFIID iid, void **obj );
+HRESULT library2_create( IUnknown *outer, REFIID iid, void **obj );
+
+static struct class_factory manager2_cf = { { &class_factory_vtbl }, manager2_create };
+static struct class_factory library2_cf = { { &class_factory_vtbl }, library2_create };
 static struct class_factory manager_cf = { { &class_factory_vtbl }, manager_create };
 static struct class_factory timer_cf   = { { &class_factory_vtbl }, timer_create };
 static struct class_factory transition_cf = { { &class_factory_vtbl }, transition_create };
@@ -1175,6 +1181,10 @@ HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID iid, void **obj )
         cf = &transition_cf.IClassFactory_iface;
     else if (IsEqualCLSID( clsid, &CLSID_UIAnimationTransitionLibrary ))
         cf = &library_cf.IClassFactory_iface;
+    else if (IsEqualCLSID( clsid, &CLSID_UIAnimationManager2 ))
+        cf = &manager2_cf.IClassFactory_iface;
+    else if (IsEqualCLSID( clsid, &CLSID_UIAnimationTransitionLibrary2 ))
+        cf = &library2_cf.IClassFactory_iface;
 
     if (!cf)
         return CLASS_E_CLASSNOTAVAILABLE;

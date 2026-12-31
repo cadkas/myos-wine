@@ -28,6 +28,7 @@
 
 #include "initguid.h"
 #include "activation.h"
+#include "weakreference.h"
 
 #define WIDL_using_Windows_Foundation
 #define WIDL_using_Windows_Foundation_Collections
@@ -44,12 +45,32 @@ struct threadpool_factory
     LONG refcount;
 };
 
+/* MyOS (0337): the references of an action are counted here, so that a weak one can still ask when it is gone */
+struct weak_reference
+{
+    IWeakReference IWeakReference_iface;
+    IAsyncAction *object;                   /* there as long as strong is not 0 */
+    LONG strong;
+    LONG refcount;                          /* of this block; one of them is the action's */
+};
+
 struct async_action
 {
     IAsyncAction IAsyncAction_iface;
     IAsyncInfo IAsyncInfo_iface;
-    LONG refcount;
+    IWeakReferenceSource IWeakReferenceSource_iface;
+    struct weak_reference *weak;
+    IUnknown *marshal;
+    UINT32 id;
+
+    SRWLOCK lock;                           /* for the following */
+    AsyncStatus status;
+    HRESULT error;
+    BOOL begun, over, closed, assigned;     /* over: the work has returned, or will never be called */
+    IAsyncActionCompletedHandler *handler;  /* until it is told */
 };
+
+static const AsyncStatus AsyncStatus_Closed = 4;    /* what Windows gives together with the error */
 
 static inline struct threadpool_factory *impl_from_IActivationFactory(IActivationFactory *iface)
 {
@@ -71,6 +92,71 @@ static inline struct async_action *impl_from_IAsyncInfo(IAsyncInfo *iface)
     return CONTAINING_RECORD(iface, struct async_action, IAsyncInfo_iface);
 }
 
+static inline struct async_action *impl_from_IWeakReferenceSource(IWeakReferenceSource *iface)
+{
+    return CONTAINING_RECORD(iface, struct async_action, IWeakReferenceSource_iface);
+}
+
+static inline struct weak_reference *impl_from_IWeakReference(IWeakReference *iface)
+{
+    return CONTAINING_RECORD(iface, struct weak_reference, IWeakReference_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE weak_reference_QueryInterface(IWeakReference *iface, REFIID iid, void **out)
+{
+    if (IsEqualIID(iid, &IID_IWeakReference) || IsEqualIID(iid, &IID_IAgileObject) || IsEqualIID(iid, &IID_IUnknown))
+    {
+        IWeakReference_AddRef((*out = iface));
+        return S_OK;
+    }
+
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE weak_reference_AddRef(IWeakReference *iface)
+{
+    return InterlockedIncrement(&impl_from_IWeakReference(iface)->refcount);
+}
+
+static ULONG STDMETHODCALLTYPE weak_reference_Release(IWeakReference *iface)
+{
+    struct weak_reference *weak = impl_from_IWeakReference(iface);
+    ULONG refcount = InterlockedDecrement(&weak->refcount);
+
+    if (!refcount) free(weak);
+    return refcount;
+}
+
+static HRESULT STDMETHODCALLTYPE weak_reference_Resolve(IWeakReference *iface, REFIID iid, IInspectable **out)
+{
+    struct weak_reference *weak = impl_from_IWeakReference(iface);
+    LONG count = ReadNoFence(&weak->strong), seen;
+    HRESULT hr;
+
+    TRACE("iface %p, iid %s, out %p.\n", iface, debugstr_guid(iid), out);
+
+    *out = NULL;
+    for (;;)
+    {
+        if (!count) return S_OK;
+        if ((seen = InterlockedCompareExchange(&weak->strong, count + 1, count)) == count) break;
+        count = seen;
+    }
+
+    hr = IAsyncAction_QueryInterface(weak->object, iid, (void **)out);
+    IAsyncAction_Release(weak->object);
+    return hr;
+}
+
+static const IWeakReferenceVtbl weak_reference_vtbl =
+{
+    weak_reference_QueryInterface,
+    weak_reference_AddRef,
+    weak_reference_Release,
+    weak_reference_Resolve,
+};
+
 static HRESULT STDMETHODCALLTYPE async_action_QueryInterface(IAsyncAction *iface, REFIID iid, void **out)
 {
     struct async_action *action = impl_from_IAsyncAction(iface);
@@ -79,6 +165,7 @@ static HRESULT STDMETHODCALLTYPE async_action_QueryInterface(IAsyncAction *iface
 
     if (IsEqualIID(iid, &IID_IAsyncAction)
             || IsEqualIID(iid, &IID_IInspectable)
+            || IsEqualIID(iid, &IID_IAgileObject)
             || IsEqualIID(iid, &IID_IUnknown))
     {
         *out = iface;
@@ -86,6 +173,27 @@ static HRESULT STDMETHODCALLTYPE async_action_QueryInterface(IAsyncAction *iface
     else if (IsEqualIID(iid, &IID_IAsyncInfo))
     {
         *out = &action->IAsyncInfo_iface;
+    }
+    else if (IsEqualIID(iid, &IID_IWeakReferenceSource))
+    {
+        *out = &action->IWeakReferenceSource_iface;
+    }
+    else if (IsEqualIID(iid, &IID_IMarshal))
+    {
+        IUnknown *marshal = NULL;
+        HRESULT hr;
+
+        if (!action->marshal)
+        {
+            if (FAILED(hr = CoCreateFreeThreadedMarshaler((IUnknown *)iface, &marshal)))
+            {
+                *out = NULL;
+                return hr;
+            }
+            if (InterlockedCompareExchangePointer((void **)&action->marshal, marshal, NULL))
+                IUnknown_Release(marshal);
+        }
+        return IUnknown_QueryInterface(action->marshal, iid, out);
     }
     else
     {
@@ -101,7 +209,7 @@ static HRESULT STDMETHODCALLTYPE async_action_QueryInterface(IAsyncAction *iface
 static ULONG STDMETHODCALLTYPE async_action_AddRef(IAsyncAction *iface)
 {
     struct async_action *action = impl_from_IAsyncAction(iface);
-    ULONG refcount = InterlockedIncrement(&action->refcount);
+    ULONG refcount = InterlockedIncrement(&action->weak->strong);
 
     TRACE("iface %p, refcount %lu.\n", iface, refcount);
 
@@ -111,59 +219,150 @@ static ULONG STDMETHODCALLTYPE async_action_AddRef(IAsyncAction *iface)
 static ULONG STDMETHODCALLTYPE async_action_Release(IAsyncAction *iface)
 {
     struct async_action *action = impl_from_IAsyncAction(iface);
-    ULONG refcount = InterlockedDecrement(&action->refcount);
+    ULONG refcount = InterlockedDecrement(&action->weak->strong);
 
     TRACE("iface %p, refcount %lu.\n", iface, refcount);
 
     if (!refcount)
+    {
+        if (action->handler) IAsyncActionCompletedHandler_Release(action->handler);
+        if (action->marshal) IUnknown_Release(action->marshal);
+        IWeakReference_Release(&action->weak->IWeakReference_iface);
         free(action);
+    }
 
     return refcount;
+}
+
+/* The end is told once, by whoever finds the work over and somebody waiting for it. */
+static void async_action_tell(struct async_action *action)
+{
+    IAsyncActionCompletedHandler *handler = NULL;
+    AsyncStatus status;
+
+    AcquireSRWLockExclusive(&action->lock);
+    if (action->over)
+    {
+        handler = action->handler;
+        action->handler = NULL;
+    }
+    status = action->closed ? AsyncStatus_Closed : action->status;
+    ReleaseSRWLockExclusive(&action->lock);
+
+    if (!handler) return;
+    IAsyncActionCompletedHandler_Invoke(handler, &action->IAsyncAction_iface, status);
+    IAsyncActionCompletedHandler_Release(handler);
+}
+
+/* FALSE: broken off before it began, the work is not called any more */
+static BOOL async_action_begin(struct async_action *action)
+{
+    BOOL ret;
+
+    AcquireSRWLockExclusive(&action->lock);
+    if ((ret = !action->over)) action->begun = TRUE;
+    ReleaseSRWLockExclusive(&action->lock);
+    return ret;
+}
+
+static void async_action_end(struct async_action *action, HRESULT hr)
+{
+    AcquireSRWLockExclusive(&action->lock);
+    if (action->status == Started)
+    {
+        action->status = FAILED(hr) ? Error : Completed;
+        action->error = FAILED(hr) ? hr : S_OK;
+    }
+    action->over = TRUE;
+    ReleaseSRWLockExclusive(&action->lock);
+
+    async_action_tell(action);
 }
 
 static HRESULT STDMETHODCALLTYPE async_action_GetIids(
         IAsyncAction *iface, ULONG *iid_count, IID **iids)
 {
-    FIXME("iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids);
+    TRACE("iface %p, iid_count %p, iids %p.\n", iface, iid_count, iids);
 
-    return E_NOTIMPL;
+    *iid_count = 0;
+    if (!(*iids = CoTaskMemAlloc(3 * sizeof(**iids)))) return E_OUTOFMEMORY;
+    (*iids)[0] = IID_IAsyncAction;
+    (*iids)[1] = IID_IWeakReferenceSource;
+    (*iids)[2] = IID_IAsyncInfo;
+    *iid_count = 3;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE async_action_GetRuntimeClassName(
         IAsyncAction *iface, HSTRING *class_name)
 {
-    FIXME("iface %p, class_name %p stub!\n", iface, class_name);
+    static const WCHAR nameW[] = L"Windows.Foundation.IAsyncAction";
 
-    return E_NOTIMPL;
+    TRACE("iface %p, class_name %p.\n", iface, class_name);
+
+    return WindowsCreateString(nameW, ARRAY_SIZE(nameW) - 1, class_name);
 }
 
 static HRESULT STDMETHODCALLTYPE async_action_GetTrustLevel(
         IAsyncAction *iface, TrustLevel *trust_level)
 {
-    FIXME("iface %p, trust_level %p stub!\n", iface, trust_level);
+    TRACE("iface %p, trust_level %p.\n", iface, trust_level);
 
-    return E_NOTIMPL;
+    *trust_level = BaseTrust;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE async_action_put_Completed(IAsyncAction *iface, IAsyncActionCompletedHandler *handler)
 {
-    FIXME("iface %p, handler %p stub!\n", iface, handler);
+    struct async_action *action = impl_from_IAsyncAction(iface);
+    HRESULT hr = S_OK;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, handler %p.\n", iface, handler);
+
+    if (!handler) return E_POINTER;
+
+    AcquireSRWLockExclusive(&action->lock);
+    if (action->closed) hr = E_ILLEGAL_METHOD_CALL;
+    else if (action->assigned) hr = E_ILLEGAL_DELEGATE_ASSIGNMENT;
+    else
+    {
+        action->assigned = TRUE;
+        IAsyncActionCompletedHandler_AddRef((action->handler = handler));
+    }
+    ReleaseSRWLockExclusive(&action->lock);
+
+    if (SUCCEEDED(hr)) async_action_tell(action);
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE async_action_get_Completed(IAsyncAction *iface, IAsyncActionCompletedHandler **handler)
 {
-    FIXME("iface %p, handler %p stub!\n", iface, handler);
+    struct async_action *action = impl_from_IAsyncAction(iface);
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, handler %p.\n", iface, handler);
+
+    AcquireSRWLockShared(&action->lock);
+    hr = action->closed ? E_ILLEGAL_METHOD_CALL : S_OK;
+    if ((*handler = action->closed ? NULL : action->handler)) IAsyncActionCompletedHandler_AddRef(*handler);
+    ReleaseSRWLockShared(&action->lock);
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE async_action_GetResults(IAsyncAction *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    struct async_action *action = impl_from_IAsyncAction(iface);
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+
+    AcquireSRWLockShared(&action->lock);
+    if (action->closed) hr = E_ILLEGAL_METHOD_CALL;
+    else if (action->status == Completed) hr = S_OK;
+    else if (action->status == Error) hr = action->error;
+    else hr = E_ILLEGAL_METHOD_CALL;
+    ReleaseSRWLockShared(&action->lock);
+    return hr;
 }
 
 static const IAsyncActionVtbl async_action_vtbl =
@@ -215,39 +414,75 @@ static HRESULT STDMETHODCALLTYPE async_info_GetTrustLevel(IAsyncInfo *iface, Tru
     return IAsyncAction_GetTrustLevel(&action->IAsyncAction_iface, trust_level);
 }
 
+/* (a closed one gives its values and says that nobody may ask any more) */
 static HRESULT STDMETHODCALLTYPE async_info_get_Id(IAsyncInfo *iface, UINT32 *id)
 {
-    FIXME("iface %p, id %p stub!\n", iface, id);
+    struct async_action *action = impl_from_IAsyncInfo(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, id %p.\n", iface, id);
+
+    *id = action->id;
+    return ReadNoFence((LONG *)&action->closed) ? E_ILLEGAL_METHOD_CALL : S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE async_info_get_Status(IAsyncInfo *iface, AsyncStatus *status)
 {
-    FIXME("iface %p, status %p stub!\n", iface, status);
+    struct async_action *action = impl_from_IAsyncInfo(iface);
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, status %p.\n", iface, status);
+
+    AcquireSRWLockShared(&action->lock);
+    hr = action->closed ? E_ILLEGAL_METHOD_CALL : S_OK;
+    *status = action->closed ? AsyncStatus_Closed : action->status;
+    ReleaseSRWLockShared(&action->lock);
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE async_info_get_ErrorCode(IAsyncInfo *iface, HRESULT *error_code)
 {
-    FIXME("iface %p, error_code %p stub!\n", iface, error_code);
+    struct async_action *action = impl_from_IAsyncInfo(iface);
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, error_code %p.\n", iface, error_code);
+
+    AcquireSRWLockShared(&action->lock);
+    hr = action->closed ? E_ILLEGAL_METHOD_CALL : S_OK;
+    *error_code = action->closed ? E_ILLEGAL_METHOD_CALL : action->error;
+    ReleaseSRWLockShared(&action->lock);
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE async_info_Cancel(IAsyncInfo *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    struct async_action *action = impl_from_IAsyncInfo(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+
+    AcquireSRWLockExclusive(&action->lock);
+    if (action->status == Started)
+    {
+        action->status = Canceled;
+        if (!action->begun) action->over = TRUE;    /* it never will: the end is told at once */
+    }
+    ReleaseSRWLockExclusive(&action->lock);
+
+    async_action_tell(action);
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE async_info_Close(IAsyncInfo *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    struct async_action *action = impl_from_IAsyncInfo(iface);
+    HRESULT hr = S_OK;
 
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+
+    AcquireSRWLockExclusive(&action->lock);
+    if (action->status == Started) hr = E_ILLEGAL_STATE_CHANGE;
+    else action->closed = TRUE;
+    ReleaseSRWLockExclusive(&action->lock);
+    return hr;
 }
 
 static const IAsyncInfoVtbl async_info_vtbl =
@@ -265,18 +500,62 @@ static const IAsyncInfoVtbl async_info_vtbl =
     async_info_Close,
 };
 
+static HRESULT STDMETHODCALLTYPE weak_source_QueryInterface(IWeakReferenceSource *iface, REFIID iid, void **out)
+{
+    return IAsyncAction_QueryInterface(&impl_from_IWeakReferenceSource(iface)->IAsyncAction_iface, iid, out);
+}
+
+static ULONG STDMETHODCALLTYPE weak_source_AddRef(IWeakReferenceSource *iface)
+{
+    return IAsyncAction_AddRef(&impl_from_IWeakReferenceSource(iface)->IAsyncAction_iface);
+}
+
+static ULONG STDMETHODCALLTYPE weak_source_Release(IWeakReferenceSource *iface)
+{
+    return IAsyncAction_Release(&impl_from_IWeakReferenceSource(iface)->IAsyncAction_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE weak_source_GetWeakReference(IWeakReferenceSource *iface, IWeakReference **out)
+{
+    struct async_action *action = impl_from_IWeakReferenceSource(iface);
+
+    TRACE("iface %p, out %p.\n", iface, out);
+
+    IWeakReference_AddRef((*out = &action->weak->IWeakReference_iface));
+    return S_OK;
+}
+
+static const IWeakReferenceSourceVtbl weak_source_vtbl =
+{
+    weak_source_QueryInterface,
+    weak_source_AddRef,
+    weak_source_Release,
+    weak_source_GetWeakReference,
+};
+
 static HRESULT async_action_create(IAsyncAction **ret)
 {
+    static LONG last_id;
     struct async_action *object;
 
     *ret = NULL;
 
     if (!(object = calloc(1, sizeof(*object))))
         return E_OUTOFMEMORY;
+    if (!(object->weak = calloc(1, sizeof(*object->weak))))
+    {
+        free(object);
+        return E_OUTOFMEMORY;
+    }
 
     object->IAsyncAction_iface.lpVtbl = &async_action_vtbl;
     object->IAsyncInfo_iface.lpVtbl = &async_info_vtbl;
-    object->refcount = 1;
+    object->IWeakReferenceSource_iface.lpVtbl = &weak_source_vtbl;
+    object->weak->IWeakReference_iface.lpVtbl = &weak_reference_vtbl;
+    object->weak->object = &object->IAsyncAction_iface;
+    object->weak->strong = object->weak->refcount = 1;
+    object->status = Started;
+    while (!(object->id = InterlockedIncrement(&last_id))) ;
 
     *ret = &object->IAsyncAction_iface;
 
@@ -321,14 +600,30 @@ static HRESULT alloc_work_item(IWorkItemHandler *handler, struct work_item **ret
 
 static void work_item_invoke_release(struct work_item *item)
 {
-    IWorkItemHandler_Invoke(item->handler, item->action);
+    struct async_action *action = impl_from_IAsyncAction(item->action);
+
+    if (async_action_begin(action))
+        async_action_end(action, IWorkItemHandler_Invoke(item->handler, item->action));
     release_work_item(item);
+}
+
+/* The work runs in the multithreaded apartment.  A thread of the pool stays in it (ended with the thread), so that the apartment does not come and go with every work. */
+static void enter_mta(void)
+{
+    APTTYPEQUALIFIER qualifier;
+    APTTYPE type;
+
+    if (FAILED(CoGetApartmentType(&type, &qualifier)) || qualifier == APTTYPEQUALIFIER_IMPLICIT_MTA)
+        CoInitializeEx(NULL, COINIT_MULTITHREADED);
 }
 
 static DWORD WINAPI sliced_thread_proc(void *arg)
 {
     struct work_item *item = arg;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+
     work_item_invoke_release(item);
+    if (SUCCEEDED(hr)) CoUninitialize();
     return 0;
 }
 
@@ -349,7 +644,7 @@ static BOOL CALLBACK pool_init_once(INIT_ONCE *init_once, void *param, void **co
 
     if (!(pool->environment.Pool = CreateThreadpool(NULL))) return FALSE;
 
-    SetThreadpoolThreadMaximum(pool->environment.Pool, 10);
+    SetThreadpoolThreadMaximum(pool->environment.Pool, 512);     /* works may wait for one another */
 
     return TRUE;
 }
@@ -357,7 +652,10 @@ static BOOL CALLBACK pool_init_once(INIT_ONCE *init_once, void *param, void **co
 static void CALLBACK pool_work_callback(TP_CALLBACK_INSTANCE *instance, void *context, TP_WORK *work)
 {
     struct work_item *item = context;
+
+    enter_mta();
     work_item_invoke_release(item);
+    CloseThreadpoolWork(work);
 }
 
 static HRESULT submit_threadpool_work(struct work_item *item, WorkItemPriority priority, IAsyncAction **action)
@@ -387,14 +685,19 @@ static HRESULT submit_standalone_thread_work(struct work_item *item, WorkItemPri
 {
     HANDLE thread;
 
+    IAsyncAction_AddRef((*action = item->action));
+
     if (!(thread = CreateThread(NULL, 0, sliced_thread_proc, item, priority == WorkItemPriority_Normal ?
             0 : CREATE_SUSPENDED, NULL)))
     {
-        WARN("Failed to create a thread, error %ld.\n", GetLastError());
-        return HRESULT_FROM_WIN32(GetLastError());
+        HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
+
+        WARN("Failed to create a thread, hr %#lx.\n", hr);
+        IAsyncAction_Release(*action);
+        *action = NULL;
+        return hr;
     }
 
-    IAsyncAction_AddRef((*action = item->action));
     if (priority != WorkItemPriority_Normal)
     {
         SetThreadPriority(thread, priority == WorkItemPriority_High ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_LOWEST);
@@ -411,18 +714,18 @@ static HRESULT run_async(IWorkItemHandler *handler, WorkItemPriority priority, W
     struct work_item *item;
     HRESULT hr;
 
-    *action = NULL;
-
     if (!handler)
         return E_INVALIDARG;
 
     if (priority < WorkItemPriority_Low || priority > WorkItemPriority_High)
         return E_INVALIDARG;
 
+    *action = NULL;
+
     if (FAILED(hr = alloc_work_item(handler, &item)))
         return hr;
 
-    if (options == WorkItemOptions_TimeSliced)
+    if (options & WorkItemOptions_TimeSliced)
         hr = submit_standalone_thread_work(item, priority, action);
     else
         hr = submit_threadpool_work(item, priority, action);

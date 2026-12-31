@@ -32,6 +32,7 @@
 #include "windef.h"
 #include "winbase.h"
 #include "winuser.h"
+#include "winreg.h"
 #include "wine/debug.h"
 
 #include "interactioncontext.h"
@@ -48,6 +49,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(ninput);
 
 #define INPUT_E_REENTRANCY_ ((HRESULT)0x80400001)
 #define INPUT_E_HISTORY_ ((HRESULT)0x80400005)
+#define INPUT_E_OUT_OF_ORDER_ ((HRESULT)0x80400000)
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -60,9 +62,11 @@ WINE_DEFAULT_DEBUG_CHANNEL(ninput);
 #define TWICE_TIME 300.0
 #define HOLD_FINGER 500.0
 #define HOLD_MOUSE 1000.0
-#define AHEAD 4.0               /* a single finger is reported where it will be so many ms later */
+#define AHEAD 8.0               /* a single finger is reported where it will be so many ms later (less when its pull began early) */
 #define WHEEL_TIME 125.0        /* a turn of the wheel counts as a movement of this length */
+#define WHEEL_RUN 250.0         /* with inertia it runs out in this time */
 #define BRAKE 0.07              /* inertia: units per ms^2 */
+#define BRAKE_TURN 0.000015     /* radians per ms^2 */
 
 struct contact
 {
@@ -110,6 +114,8 @@ struct interaction_context
     /* the first contact */
     double x0, y0, t0;
     BOOL alone, still, held, tap_done;
+    unsigned int moves;                 /* so often has it moved */
+    double ahead;
     BOOL holding, dragging, sliding;
     /* the last tap */
     BOOL tapped;
@@ -126,8 +132,13 @@ struct interaction_context
     double scale, out_x, out_y;         /* out_x, out_y: where it was reported last */
     struct sample samples[MAX_SAMPLES];
     unsigned int sample_count;
-    double coast_t, coast_vx, coast_vy, coast_ve, coast_va, coast_end;
-    struct sample coast;                /* reported since the contacts have left */
+    BOOL wheeling, begin_again;         /* it goes on: after a turn of the wheel; the next step says when it begins */
+    double coast_t, coast_done;         /* the beginning; how long it has been going when it was reported last */
+    double end_way, end_turn, end_spread;       /* a throw: when every part rests */
+    struct sample coast_v, coast, speed;        /* the speed at the beginning; reported since; the speed reported last */
+    struct sample goal;                 /* the wheel: the whole way */
+    double notches;                     /* the wheel, scaling */
+    UINT64 last_time;                   /* ProcessInertiaWithTimeInteractionContext() */
 };
 
 static struct interaction_context *context_from_handle(HINTERACTIONCONTEXT handle)
@@ -354,6 +365,7 @@ static void begin_manipulation(struct interaction_context *context, double dx, d
     double d, limit = far_away(context->type);
 
     context->moving = TRUE;
+    context->ahead = context->moves > 1 ? AHEAD * (1.0 - 1.0 / context->moves) : 0.0;
     begin_sum(context);
     context->rails = MANIPULATION_RAILS_STATE_FREE;
     context->rail_x = context->rail_y = FALSE;
@@ -395,11 +407,11 @@ static void go_on(struct interaction_context *context, double scale)
     struct sample delta, speed, here = context->raw;
     double x = context->out_x, y = context->out_y;
 
-    if (context->alone && context->type == PT_TOUCH)
+    if (context->alone && context->type == PT_TOUCH && context->ahead)
     {
         speeds(context, &speed, NULL);
-        here.x = rint(here.x + speed.x * AHEAD + (speed.x > 0.0 ? 1.0 : speed.x < 0.0 ? -1.0 : 0.0));
-        here.y = rint(here.y + speed.y * AHEAD + (speed.y > 0.0 ? 1.0 : speed.y < 0.0 ? -1.0 : 0.0));
+        here.x = rint(here.x + speed.x * context->ahead + (speed.x > 0.0 ? 1.0 : speed.x < 0.0 ? -1.0 : 0.0));
+        here.y = rint(here.y + speed.y * context->ahead + (speed.y > 0.0 ? 1.0 : speed.y < 0.0 ? -1.0 : 0.0));
         if (context->pivot)
         {
             here.a = atan2(context->y0 + here.y - context->pivot_y, context->x0 + here.x - context->pivot_x)
@@ -435,8 +447,14 @@ static void end_manipulation(struct interaction_context *context, UINT32 flags)
 
     if (context->coasting)
     {
+        speed = context->speed;
         context->coasting = context->moving = FALSE;
-        send_manipulation(context, INTERACTION_FLAG_END | INTERACTION_FLAG_INERTIA | flags, &nothing, 1.0, &nothing,
+        if (context->wheeling)
+        {
+            send_manipulation(context, INTERACTION_FLAG_INERTIA | flags, &nothing, 1.0, &speed, context->out_x, context->out_y);
+            speed = nothing;
+        }
+        send_manipulation(context, INTERACTION_FLAG_END | INTERACTION_FLAG_INERTIA | flags, &nothing, 1.0, &speed,
                 context->out_x, context->out_y);
         return;
     }
@@ -448,12 +466,112 @@ static void end_manipulation(struct interaction_context *context, UINT32 flags)
     send_manipulation(context, INTERACTION_FLAG_END | flags, &nothing, 1.0, &speed, context->out_x, context->out_y);
 }
 
+/* MyOS (0337): what goes on by itself, measured on Windows 11 (build/apptest/apps/gestend.c).  After a throw the way, the turn and the spreading
+ * lose their speed evenly, each with its own brake.  A turn of the wheel runs along a Bezier curve over 250 ms: its points lie at a
+ * quarter of the time (with the speed at the beginning) and at the half (at the goal already); one more turn on the way
+ * adds to what is left and begins with the speed there is.  DirectManipulation asks GetInertiaEndInteractionContext() where it will rest
+ * and moves the content of WinUI's scroll viewers itself. */
+
+/* DirectManipulation animates with the second version of the animation manager as soon as it knows where a movement will rest.  An
+ * installation that does not have this class in its registry yet would stand still: there the wheel moves everything at once. */
+static BOOL animations_known(void)
+{
+    static int known;
+    HKEY key;
+
+    if (!known)
+    {
+        known = -1;
+        if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, L"CLSID\\{D25D8842-8884-4A4A-B321-091314379BDD}\\InprocServer32", 0, KEY_READ, &key))
+        {
+            RegCloseKey(key);
+            known = 1;
+        }
+    }
+    return known > 0;
+}
+
+static double coasting_time(const struct interaction_context *context)
+{
+    return context->wheeling ? WHEEL_RUN : max(max(context->end_way, context->end_turn), context->end_spread);
+}
+
+static double on_the_brake(double t, double speed, double end, double *now)
+{
+    if (t >= end)
+    {
+        *now = 0.0;
+        return speed * end / 2.0;
+    }
+    *now = speed * (1.0 - t / end);
+    return speed * (t - t * t / (2.0 * end));
+}
+
+static double on_the_curve(double t, double speed, double goal, double *now)
+{
+    double s, r, first;
+
+    if (t >= WHEEL_RUN)
+    {
+        *now = 0.0;
+        return goal;
+    }
+    /* the time of a point is (3 s + s^3) / 4 */
+    s = 2.0 * sinh(asinh(2.0 * t / WHEEL_RUN) / 3.0);
+    r = 1.0 - s;
+    first = speed * WHEEL_RUN / 4.0;
+    *now = 4.0 * (r * r * first + 2.0 * s * r * (goal - first)) / (WHEEL_RUN * (1.0 + s * s));
+    return 3.0 * s * r * r * first + (3.0 * s * s * r + s * s * s) * goal;
+}
+
+/* the way after this time; way->t: the part of the wheel's scaling that is done */
+static void coasted(const struct interaction_context *context, double t, struct sample *way, struct sample *speed)
+{
+    double dummy;
+
+    speed->t = way->t = 0.0;
+    if (context->wheeling)
+    {
+        way->x = on_the_curve(t, context->coast_v.x, context->goal.x, &speed->x);
+        way->y = on_the_curve(t, context->coast_v.y, context->goal.y, &speed->y);
+        way->e = on_the_curve(t, context->coast_v.e, context->goal.e, &speed->e);
+        way->a = on_the_curve(t, context->coast_v.a, context->goal.a, &speed->a);
+        way->t = context->goal.e ? way->e / context->goal.e : on_the_curve(t, 2.0 / WHEEL_RUN, 1.0, &dummy);
+        return;
+    }
+    way->x = on_the_brake(t, context->coast_v.x, context->end_way, &speed->x);
+    way->y = on_the_brake(t, context->coast_v.y, context->end_way, &speed->y);
+    way->e = on_the_brake(t, context->coast_v.e, context->end_spread, &speed->e);
+    way->a = on_the_brake(t, context->coast_v.a, context->end_turn, &speed->a);
+}
+
+static double coasted_scale(const struct interaction_context *context, const struct sample *way)
+{
+    double radius = max(context->radius, 1.0);
+
+    if (context->wheeling)
+        return context->notches ? 1.0 + (pow(context->wheel[MOUSE_WHEEL_PARAMETER_DELTA_SCALE], context->notches) - 1.0) * way->t : 1.0;
+    return way->e ? max((radius + way->e) / radius, 0.01) : 1.0;
+}
+
+static void set_brakes(struct interaction_context *context)
+{
+    const double *p = context->inertia;
+    double way = sqrt(context->coast_v.x * context->coast_v.x + context->coast_v.y * context->coast_v.y);
+    double turn = fabs(context->coast_v.a), spread = fabs(context->coast_v.e);
+
+#define TIME(v, brake, distance, usual) (!(v) ? 0.0 : p[distance] ? 2.0 * p[distance] / (v) : (v) / (p[brake] ? p[brake] : (usual)))
+    context->end_way = TIME(way, INERTIA_PARAMETER_TRANSLATION_DECELERATION, INERTIA_PARAMETER_TRANSLATION_DISPLACEMENT, BRAKE);
+    context->end_turn = TIME(turn, INERTIA_PARAMETER_ROTATION_DECELERATION, INERTIA_PARAMETER_ROTATION_ANGLE, BRAKE_TURN);
+    context->end_spread = TIME(spread, INERTIA_PARAMETER_EXPANSION_DECELERATION, INERTIA_PARAMETER_EXPANSION_EXPANSION, BRAKE);
+#undef TIME
+}
+
 /* the last contact has left: does it go on by itself? */
 static BOOL begin_coasting(struct interaction_context *context)
 {
     static const struct sample nothing;
     UINT32 config = context->config[INTERACTION_ID_MANIPULATION];
-    double brake, v;
     struct sample speed;
 
     speeds(context, &speed, NULL);
@@ -467,80 +585,135 @@ static BOOL begin_coasting(struct interaction_context *context)
     /* a contact that stood still before it left leaves nothing behind */
     if (!context->sample_count || context->now - context->samples[context->sample_count - 1].t > 100.0)
         return FALSE;
-
-    context->coast_end = 0.0;
-    v = sqrt(speed.x * speed.x + speed.y * speed.y);
-    if (v > 0.0)
-    {
-        brake = context->inertia[INERTIA_PARAMETER_TRANSLATION_DECELERATION];
-        if (context->inertia[INERTIA_PARAMETER_TRANSLATION_DISPLACEMENT])
-            brake = v * v / (2.0 * context->inertia[INERTIA_PARAMETER_TRANSLATION_DISPLACEMENT]);
-        context->coast_end = max(context->coast_end, v / (brake ? brake : BRAKE));
-    }
-    if (speed.e)
-    {
-        brake = context->inertia[INERTIA_PARAMETER_EXPANSION_DECELERATION];
-        if (context->inertia[INERTIA_PARAMETER_EXPANSION_EXPANSION])
-            brake = speed.e * speed.e / (2.0 * context->inertia[INERTIA_PARAMETER_EXPANSION_EXPANSION]);
-        context->coast_end = max(context->coast_end, fabs(speed.e) / (brake ? brake : BRAKE));
-    }
-    if (speed.a)
-    {
-        brake = context->inertia[INERTIA_PARAMETER_ROTATION_DECELERATION];
-        if (context->inertia[INERTIA_PARAMETER_ROTATION_ANGLE])
-            brake = speed.a * speed.a / (2.0 * context->inertia[INERTIA_PARAMETER_ROTATION_ANGLE]);
-        context->coast_end = max(context->coast_end, fabs(speed.a) / (brake ? brake : 0.00001));
-    }
-    if (context->coast_end < 1.0)
+    context->wheeling = context->begin_again = FALSE;
+    context->coast_v = context->speed = speed;
+    set_brakes(context);
+    if (coasting_time(context) < 1.0)
         return FALSE;
-
     context->coasting = TRUE;
-    context->coast_t = context->now;
-    context->coast_vx = speed.x;
-    context->coast_vy = speed.y;
-    context->coast_ve = speed.e;
-    context->coast_va = speed.a;
+    context->coast_t = now_ms();
+    context->coast_done = 0.0;
     memset(&context->coast, 0, sizeof(context->coast));
     send_manipulation(context, INTERACTION_FLAG_INERTIA, &nothing, 1.0, &speed, context->out_x, context->out_y);
     return TRUE;
 }
 
+/* another brake on the way: from here on it counts, and the time of the next step is the beginning */
+static void brake_again(struct interaction_context *context)
+{
+    context->radius += context->coast.e;
+    context->coast_v = context->speed;
+    context->coast_done = 0.0;
+    memset(&context->coast, 0, sizeof(context->coast));
+    set_brakes(context);
+    context->begin_again = TRUE;
+}
+
+/* the step up to this time */
+static void coast_to(struct interaction_context *context, double t, struct sample *delta, double *scale)
+{
+    struct sample way;
+
+    coasted(context, t, &way, &context->speed);
+    *scale = coasted_scale(context, &way) / coasted_scale(context, &context->coast);
+    delta->t = 0.0;
+    delta->x = way.x - context->coast.x;
+    delta->y = way.y - context->coast.y;
+    delta->e = way.e - context->coast.e;
+    delta->a = way.a - context->coast.a;
+    context->coast = way;
+    context->coast_done = t;
+    context->out_x += delta->x;
+    context->out_y += delta->y;
+}
+
 static void coast(struct interaction_context *context, double now)
 {
-    double t = now - context->coast_t, part, left, radius, x = context->out_x, y = context->out_y, scale = 1.0;
-    struct sample delta, speed;
+    static const struct sample nothing;
+    struct sample delta;
+    double t, scale;
 
-    if (!context->coasting || t <= 0.0)
+    if (!context->coasting)
         return;
-    t = min(t, context->coast_end);
-    /* it loses its speed evenly: everything ends at the same time */
-    left = 1.0 - t / context->coast_end;
-    part = t - t * t / (2.0 * context->coast_end);
-    delta.t = 0.0;
-    delta.x = context->coast_vx * part - context->coast.x;
-    delta.y = context->coast_vy * part - context->coast.y;
-    delta.e = context->coast_ve * part - context->coast.e;
-    delta.a = context->coast_va * part - context->coast.a;
-    if (delta.e)
+    if (context->begin_again)
     {
-        radius = max(context->radius + context->coast.e, 1.0);
-        scale = max((radius + delta.e) / radius, 0.01);
+        context->coast_t = now;
+        context->begin_again = FALSE;
     }
-    context->coast.x += delta.x;
-    context->coast.y += delta.y;
-    context->coast.e += delta.e;
-    context->coast.a += delta.a;
-    context->out_x += delta.x;
-    context->out_y += delta.y;
-    speed.t = 0.0;
-    speed.x = context->coast_vx * left;
-    speed.y = context->coast_vy * left;
-    speed.e = context->coast_ve * left;
-    speed.a = context->coast_va * left;
-    if (delta.x || delta.y || delta.e || delta.a)
-        send_manipulation(context, INTERACTION_FLAG_INERTIA, &delta, scale, &speed, x, y);
-    if (t >= context->coast_end)
+    t = now - context->coast_t;
+    if (t < 0.0)            /* a time before the beginning is far away in Windows' numbers */
+        t = t > -1.0 ? 0.0 : coasting_time(context);
+    coast_to(context, t, &delta, &scale);
+    if (t < coasting_time(context))
+    {
+        send_manipulation(context, INTERACTION_FLAG_INERTIA, &delta, scale, &context->speed, context->out_x, context->out_y);
+        return;
+    }
+    context->coasting = context->moving = FALSE;
+    if (context->wheeling)
+    {
+        send_manipulation(context, INTERACTION_FLAG_INERTIA, &delta, scale, &nothing, context->out_x, context->out_y);
+    }
+    else
+    {
+        /* the last step of a throw stands in the sums only */
+        context->sum.x += delta.x;
+        context->sum.y += delta.y;
+        context->sum.e += delta.e;
+        context->sum.a += delta.a;
+        context->scale *= scale;
+    }
+    send_manipulation(context, INTERACTION_FLAG_END | INTERACTION_FLAG_INERTIA, &nothing, 1.0, &nothing, context->out_x, context->out_y);
+}
+
+/* a turn of the wheel that runs out by itself */
+static void begin_wheeling(struct interaction_context *context, const struct sample *more, double notches, double x, double y)
+{
+    static const struct sample nothing;
+    struct sample goal = *more, speed = {0}, delta, old_speed;
+    double t, scale;
+    BOOL running;
+
+    if (context->coasting && !context->wheeling)
         end_manipulation(context, 0);
+    if (context->dead)
+        return;
+    if ((running = context->coasting))
+    {
+        t = max(context->now - context->coast_t, context->coast_done);
+        coast_to(context, t, &delta, &scale);
+        old_speed = context->speed;
+#define GO_ON(c) if (goal.c && context->goal.c) { goal.c += context->goal.c - context->coast.c; if (goal.c * old_speed.c > 0.0) speed.c = old_speed.c; }
+        GO_ON(x) GO_ON(y) GO_ON(e) GO_ON(a)
+#undef GO_ON
+        if (notches && context->notches)
+            notches += context->notches * (1.0 - context->coast.t);
+    }
+#define BEGIN(c) if (!speed.c) speed.c = 2.0 * goal.c / WHEEL_RUN;
+    BEGIN(x) BEGIN(y) BEGIN(e) BEGIN(a)
+#undef BEGIN
+    /* whoever is told about the end of the old movement and asks sees the new one */
+    context->coasting = context->wheeling = TRUE;
+    context->begin_again = FALSE;
+    context->goal = goal;
+    context->notches = notches;
+    context->coast_v = context->speed = speed;
+    context->coast_t = context->now;
+    context->coast_done = 0.0;
+    memset(&context->coast, 0, sizeof(context->coast));
+    if (running)
+    {
+        send_manipulation(context, INTERACTION_FLAG_INERTIA, &delta, scale, &old_speed, context->out_x, context->out_y);
+        if (!context->dead && context->coasting)
+            send_manipulation(context, INTERACTION_FLAG_END | INTERACTION_FLAG_INERTIA, &nothing, 1.0, &nothing, context->out_x, context->out_y);
+        if (context->dead || !context->coasting)
+            return;
+    }
+    begin_sum(context);
+    context->rails = MANIPULATION_RAILS_STATE_FREE;
+    context->out_x = x;
+    context->out_y = y;
+    send_manipulation(context, INTERACTION_FLAG_BEGIN | INTERACTION_FLAG_INERTIA, &nothing, 1.0, &speed, x, y);
 }
 
 static void turn_wheel(struct interaction_context *context, const POINTER_INFO *info)
@@ -587,6 +760,11 @@ static void turn_wheel(struct interaction_context *context, const POINTER_INFO *
             return;
         if (config & INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_INERTIA)
             flags = INTERACTION_FLAG_INERTIA;
+    }
+    if (flags && (context->coasting || !context->moving) && animations_known())
+    {
+        begin_wheeling(context, &delta, scale == 1.0 ? 0.0 : notches, x, y);
+        return;
     }
     if (context->coasting)
         end_manipulation(context, 0);
@@ -642,6 +820,7 @@ static void first_contact(struct interaction_context *context, const struct cont
     context->y0 = context->cy = c->y;
     context->t0 = context->now;
     context->alone = context->still = TRUE;
+    context->moves = 0;
     context->held = context->tap_done = context->holding = context->dragging = context->sliding = FALSE;
     context->sample_count = 0;
     context->rails = MANIPULATION_RAILS_STATE_UNDECIDED;
@@ -721,6 +900,7 @@ static void contacts_moved(struct interaction_context *context)
     double cx, cy, radius, angles[MAX_CONTACTS] = {0}, dx, dy, turned = 0.0, scale = 1.0;
     unsigned int i;
 
+    ++context->moves;
     measure(context, &cx, &cy, &radius, angles);
     if (context->count > 1 || context->pivot)
     {
@@ -955,6 +1135,18 @@ static HRESULT process_frames(struct interaction_context *context, UINT32 entrie
 
 /* ------------------------------------------------------------------------------------------------------------------------- */
 
+static void set_defaults(struct interaction_context *context)
+{
+    context->wheel[MOUSE_WHEEL_PARAMETER_CHAR_TRANSLATION_X] = context->wheel[MOUSE_WHEEL_PARAMETER_CHAR_TRANSLATION_Y] = pixels(16);
+    context->wheel[MOUSE_WHEEL_PARAMETER_PAGE_TRANSLATION_X] = context->wheel[MOUSE_WHEEL_PARAMETER_PAGE_TRANSLATION_Y] = pixels(16);
+    context->wheel[MOUSE_WHEEL_PARAMETER_DELTA_SCALE] = 1.1;
+    context->wheel[MOUSE_WHEEL_PARAMETER_DELTA_ROTATION] = M_PI / 12.0;
+    context->slide[CROSS_SLIDE_THRESHOLD_SELECT_START] = pixels(3);
+    context->slide[CROSS_SLIDE_THRESHOLD_SPEED_BUMP_START] = pixels(12) + 17.0;
+    context->slide[CROSS_SLIDE_THRESHOLD_SPEED_BUMP_END] = pixels(100);
+    context->slide[CROSS_SLIDE_THRESHOLD_REARRANGE_START] = pixels(120);
+}
+
 HRESULT WINAPI CreateInteractionContext(HINTERACTIONCONTEXT *handle)
 {
     struct interaction_context *context;
@@ -968,14 +1160,7 @@ HRESULT WINAPI CreateInteractionContext(HINTERACTIONCONTEXT *handle)
 
     context->filter_pointers = TRUE;
     context->ui_feedback = TRUE;
-    context->wheel[MOUSE_WHEEL_PARAMETER_CHAR_TRANSLATION_X] = context->wheel[MOUSE_WHEEL_PARAMETER_CHAR_TRANSLATION_Y] = pixels(16);
-    context->wheel[MOUSE_WHEEL_PARAMETER_PAGE_TRANSLATION_X] = context->wheel[MOUSE_WHEEL_PARAMETER_PAGE_TRANSLATION_Y] = pixels(16);
-    context->wheel[MOUSE_WHEEL_PARAMETER_DELTA_SCALE] = 1.1;
-    context->wheel[MOUSE_WHEEL_PARAMETER_DELTA_ROTATION] = M_PI / 12.0;
-    context->slide[CROSS_SLIDE_THRESHOLD_SELECT_START] = pixels(3);
-    context->slide[CROSS_SLIDE_THRESHOLD_SPEED_BUMP_START] = pixels(12) + 17.0;
-    context->slide[CROSS_SLIDE_THRESHOLD_SPEED_BUMP_END] = pixels(100);
-    context->slide[CROSS_SLIDE_THRESHOLD_REARRANGE_START] = pixels(120);
+    set_defaults(context);
     context->scale = 1.0;
 
     *handle = (HINTERACTIONCONTEXT)context;
@@ -1160,6 +1345,8 @@ HRESULT WINAPI SetInertiaParameterInteractionContext(HINTERACTIONCONTEXT handle,
     context->inertia[parameter] = angle ? value : value / unit(context);
     /* a brake and a distance exclude each other: the one set last counts */
     context->inertia[((parameter - 1) ^ 1) + 1] = 0.0;
+    if (context->coasting && !context->wheeling)
+        brake_again(context);
     return S_OK;
 }
 
@@ -1362,6 +1549,76 @@ HRESULT WINAPI ProcessInertiaInteractionContext(HINTERACTIONCONTEXT handle)
 }
 
 /***********************************************************************
+ *           GetInertiaEndInteractionContext    (NINPUT.2500)
+ *
+ * What is left of a movement that goes on by itself, and how many milliseconds the way, the turn and the spreading take yet.
+ */
+HRESULT WINAPI GetInertiaEndInteractionContext(HINTERACTIONCONTEXT handle, MANIPULATION_TRANSFORM *rest,
+        UINT32 *way_time, UINT32 *turn_time, UINT32 *spread_time)
+{
+    struct interaction_context *context = context_from_handle(handle);
+    double way_end, turn_end, spread_end;
+    struct sample all, speed;
+
+    TRACE("context %p, rest %p, times %p, %p, %p.\n", context, rest, way_time, turn_time, spread_time);
+
+    if (!context)
+        return E_HANDLE;
+    if (!context->coasting)
+        return E_ILLEGAL_METHOD_CALL;
+    if (!animations_known())
+        return E_NOTIMPL;
+
+    if (rest)
+    {
+        coasted(context, coasting_time(context), &all, &speed);
+        rest->translationX = (all.x - context->coast.x) * unit(context);
+        rest->translationY = (all.y - context->coast.y) * unit(context);
+        rest->scale = coasted_scale(context, &all) / coasted_scale(context, &context->coast);
+        rest->expansion = (all.e - context->coast.e) * unit(context);
+        rest->rotation = all.a - context->coast.a;
+    }
+    way_end = context->end_way;
+    turn_end = context->end_turn;
+    spread_end = context->end_spread;
+    if (context->wheeling)
+    {
+        way_end = context->goal.x || context->goal.y ? WHEEL_RUN : 0.0;
+        turn_end = context->goal.a ? WHEEL_RUN : 0.0;
+        spread_end = context->goal.e || context->notches ? WHEEL_RUN : 0.0;
+    }
+#define LEFT(end) ceil(max((end) - context->coast_done, 0.0) - 0.001)
+    if (way_time)
+        *way_time = LEFT(way_end);
+    if (turn_time)
+        *turn_time = LEFT(turn_end);
+    if (spread_time)
+        *spread_time = LEFT(spread_end);
+#undef LEFT
+    return S_OK;
+}
+
+/***********************************************************************
+ *           OutputPredictionInteractionContext    (NINPUT.2505)
+ *
+ * Where the contacts will be. Windows answers only when a prediction was ordered, nobody gets one here.
+ */
+HRESULT WINAPI OutputPredictionInteractionContext(HINTERACTIONCONTEXT handle, UINT64 frequency, UINT64 sample, UINT64 now,
+        UINT64 then, MANIPULATION_TRANSFORM *way)
+{
+    TRACE("context %p, frequency %s, times %s, %s, %s, way %p.\n", handle, wine_dbgstr_longlong(frequency), wine_dbgstr_longlong(sample),
+            wine_dbgstr_longlong(now), wine_dbgstr_longlong(then), way);
+
+    if (!handle)
+        return E_HANDLE;
+    if (!way)
+        return E_POINTER;
+    if (!frequency || then < sample || then < now)
+        return E_INVALIDARG;
+    return E_ILLEGAL_METHOD_CALL;
+}
+
+/***********************************************************************
  *           ProcessInertiaWithTimeInteractionContext    (NINPUT.2501)
  */
 HRESULT WINAPI ProcessInertiaWithTimeInteractionContext(HINTERACTIONCONTEXT handle, UINT64 time)
@@ -1374,8 +1631,11 @@ HRESULT WINAPI ProcessInertiaWithTimeInteractionContext(HINTERACTIONCONTEXT hand
         return E_HANDLE;
     if (context->busy)
         return INPUT_E_REENTRANCY_;
+    if (time < context->last_time)
+        return INPUT_E_OUT_OF_ORDER_;
+    context->last_time = time;
     context->busy = TRUE;
-    coast(context, counter_ms(time));
+    coast(context, time / 1000.0);
     return leave(context);
 }
 
@@ -1383,6 +1643,11 @@ static HRESULT stop(struct interaction_context *context)
 {
     unsigned int i;
 
+    if (context->coasting && context->wheeling)
+    {
+        struct sample way;
+        coasted(context, max(context->now - context->coast_t, context->coast_done), &way, &context->speed);
+    }
     end_manipulation(context, 0);
     stop_holding(context, INTERACTION_FLAG_CANCEL);
     if (context->dragging)
@@ -1402,7 +1667,11 @@ HRESULT WINAPI StopInteractionContext(HINTERACTIONCONTEXT handle)
 
     TRACE("context %p.\n", context);
 
-    return context ? stop(context) : E_HANDLE;
+    if (!context)
+        return E_HANDLE;
+    if (context->coasting)
+        context->now = now_ms();
+    return stop(context);
 }
 
 /***********************************************************************
@@ -1416,7 +1685,7 @@ HRESULT WINAPI StopWithTimeInteractionContext(HINTERACTIONCONTEXT handle, UINT64
 
     if (!context)
         return E_HANDLE;
-    context->now = counter_ms(time);
+    context->now = time / 1000.0;
     return stop(context);
 }
 
@@ -1431,8 +1700,12 @@ HRESULT WINAPI SetInertiaInitialTimeInteractionContext(HINTERACTIONCONTEXT handl
 
     if (!context)
         return E_HANDLE;
-    if (context->coasting)
-        context->coast_t = counter_ms(time);
+    if (context->coasting && context->wheeling)
+        return S_OK;
+    /* only the callback that hears of the inertia may say when it begins */
+    if (!context->coasting || !context->busy)
+        return E_ILLEGAL_METHOD_CALL;
+    context->coast_t = time / 1000.0;
     return S_OK;
 }
 
@@ -1447,6 +1720,11 @@ HRESULT WINAPI ResetInteractionContext(HINTERACTIONCONTEXT handle)
     for (context->ignored_count = 0; context->ignored_count < context->count; ++context->ignored_count)
         context->ignored[context->ignored_count] = context->contacts[context->ignored_count].id;
     forget_contacts(context);
+    /* everything that was set is gone, too: without a new configuration nothing is reported any more */
+    memset(context->config, 0, sizeof(context->config));
+    memset(context->inertia, 0, sizeof(context->inertia));
+    context->pivot = FALSE;
+    set_defaults(context);
     return S_OK;
 }
 

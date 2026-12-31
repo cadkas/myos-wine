@@ -2667,12 +2667,22 @@ struct context_call
     ComCallData *param;
     HRESULT hr;
     HANDLE done;
+    void (*later)(void *);      /* MyOS (0337): nobody waits, it lies on the heap */
+    void *arg;
 };
 
 void context_call_execute(struct context_call *call, BOOL ended)
 {
     HANDLE done = call->done;
+    struct context_call posted = *call;
 
+    if (posted.later)
+    {
+        free(call);
+        if (!ended)
+            posted.later(posted.arg);
+        return;
+    }
     call->hr = ended ? RPC_E_DISCONNECTED : call->callback(call->param);
     SetEvent(done);
 }
@@ -2750,6 +2760,28 @@ static HRESULT WINAPI thread_context_callback_ContextCallback(IContextCallback *
     if (wait[0])
         CloseHandle(wait[0]);
     return hr;
+}
+
+/* MyOS (0337): the same without waiting, for an apartment with a thread of its own.  When it has ended there is nobody left who could be disturbed. */
+void context_post(IContextCallback *home, void (*func)(void *), void *arg)
+{
+    struct thread_context *context = impl_from_IContextCallback(home);
+    struct apartment *apt = apartment_from_context(&context->apt);
+    struct context_call *call = NULL;
+    BOOL posted = FALSE;
+
+    if (apt && apt != com_get_current_apt() && apt->win && (call = calloc(1, sizeof(*call))))
+    {
+        call->later = func;
+        call->arg = arg;
+        posted = PostMessageW(apt->win, DM_CONTEXTCALL, 0, (LPARAM)call);
+    }
+    if (apt)
+        apartment_release(apt);
+    if (posted)
+        return;
+    free(call);
+    func(arg);
 }
 
 static const IContextCallbackVtbl thread_context_callback_vtbl =

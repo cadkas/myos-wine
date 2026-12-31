@@ -61,6 +61,12 @@ struct apartment
 HRESULT open_key_for_clsid(REFCLSID clsid, const WCHAR *keyname, REGSAM access, HKEY *subkey);
 HRESULT open_appidkey_from_clsid(REFCLSID clsid, REGSAM access, HKEY *subkey);
 
+/* MyOS (0337) */
+struct IContextCallback;
+void context_post(struct IContextCallback *home, void (*func)(void *), void *arg);
+HRESULT between_get_marshaler(REFIID iid, IUnknown *unk, DWORD dest_context, IMarshal **marshal);
+HRESULT between_get_unmarshaler(REFCLSID clsid, IMarshal **marshal);
+
 /* DCOM messages used by the apartment window (not compatible with native) */
 #define DM_EXECUTERPC   (WM_USER + 0) /* WPARAM = 0, LPARAM = (struct dispatch_params *) */
 #define DM_HOSTOBJECT   (WM_USER + 1) /* WPARAM = 0, LPARAM = (struct host_object_params *) */

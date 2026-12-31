@@ -1922,6 +1922,7 @@ struct joined                               /* PACKAGEDEPENDENCY_CONTEXT; in the
     struct dependency *dep;
     INT32 rank;
     BOOL first;                             /* goes before the program's own package when it has the same rank */
+    BOOL libraries_first;                   /* MyOS (0337): what lies beneath the program: its libraries mean each other, but the program's classes are the program's */
 };
 static struct list dependencies = LIST_INIT( dependencies );
 static struct list joined_list = LIST_INIT( joined_list );
@@ -2008,7 +2009,7 @@ static void joined_changed(void)
     LIST_FOR_EACH_ENTRY( j, &joined_list, struct joined, entry )
     {
         if (!(root = package_value( j->dep->full, NULL, L"PackageRootFolder" ))) continue;
-        i = !(j->rank < 0 || (!j->rank && j->first));
+        i = !(j->rank < 0 || (!j->rank && j->first) || j->libraries_first);
         if (!text[i]) text[i] = HeapAlloc( GetProcessHeap(), 0, (lstrlenW( root ) + 2) * sizeof(WCHAR) );
         else
         {
@@ -2196,6 +2197,7 @@ HRESULT WINAPI AddPackageDependency( const WCHAR *id, INT32 rank, UINT32 options
         new->dep = d;
         new->rank = rank;
         new->first = options & 1;   /* PrependIfRankCollision */
+        new->libraries_first = !!(options & 0x40000000);    /* MyOS (0337): our own */
         d->used++;
         LIST_FOR_EACH_ENTRY( j, &joined_list, struct joined, entry )
             if (new->first ? j->rank >= rank : j->rank > rank) break;
