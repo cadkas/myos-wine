@@ -350,6 +350,60 @@ static void translate_block( struct block *blk, struct block *new, int lang, int
     }
 }
 
+/* MyOS (0351): a file with this comment gives a language only what is translated, and whoever reads the texts takes the English one for the rest (FormatMessage does for those of
+ * the system).  The errors have more than a thousand texts that exist in ten languages; without this every one of the 49 languages would carry all of them in English. */
+static BOOL only_translated(void)
+{
+    static const char mark[] = "only what is translated";
+    static int ret = -1;
+    const struct node *node;
+    const WCHAR *p;
+    int i;
+
+    if (ret != -1) return ret;
+    ret = 0;
+    for (node = nodehead; node && !ret; node = node->next)
+    {
+        if (node->type != nd_comment) continue;
+        for (p = node->u.comment; *p && !ret; p++)
+        {
+            for (i = 0; mark[i] && p[i] == mark[i]; i++) ;
+            if (!mark[i]) ret = 1;
+        }
+    }
+    return ret;
+}
+
+/* the translated messages of a block, as blocks of numbers that follow each other */
+static void add_translated( struct lan_blk *new, const struct block *blk, int lang, int *found )
+{
+    struct block *last = NULL;
+    struct lanmsg *msg;
+    int i, before;
+
+    for (i = 0; i < blk->nmsg; i++)
+    {
+        before = *found;
+        msg = translate_string( blk->msgs[i], lang, found );
+        if (*found == before)
+        {
+            last = NULL;
+            continue;
+        }
+        if (!last)
+        {
+            new->blks = xrealloc( new->blks, (new->nblk + 1) * sizeof(*new->blks) );
+            last = &new->blks[new->nblk++];
+            memset( last, 0, sizeof(*last) );
+            last->idlo = blk->idlo + i;
+            last->msgs = xmalloc( (blk->nmsg - i) * sizeof(*last->msgs) );
+        }
+        last->idhi = blk->idlo + i;
+        last->msgs[last->nmsg++] = msg;
+        last->size += ((2 * msg->len + 3) & ~3) + 4;
+    }
+}
+
 static void translate_messages( int lang )
 {
     int i, found;
@@ -363,11 +417,20 @@ static void translate_messages( int lang )
         /* English "translations" take precedence over the original contents */
         new->version = is_english( lang ) ? 1 : -1;
         new->lan = lang;
-        new->blks = xmalloc( lbp->nblk * sizeof(*new->blks) );
-        new->nblk = lbp->nblk;
+        if (!is_english( lang ) && only_translated())
+        {
+            new->blks = NULL;
+            new->nblk = 0;
+            for (i = 0; i < lbp->nblk; i++) add_translated( new, &lbp->blks[i], lang, &found );
+        }
+        else
+        {
+            new->blks = xmalloc( lbp->nblk * sizeof(*new->blks) );
+            new->nblk = lbp->nblk;
 
-        for (i = 0; i < lbp->nblk; i++)
-            translate_block( &lbp->blks[i], &new->blks[i], lang, &found );
+            for (i = 0; i < lbp->nblk; i++)
+                translate_block( &lbp->blks[i], &new->blks[i], lang, &found );
+        }
         if (found)
         {
             if (new_tail) new_tail->next = new;

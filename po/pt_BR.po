@@ -7300,58 +7300,44 @@ msgid "This network connection does not exist.\n"
 msgstr "Esta conexão de rede não existe.\n"
 
 #: dlls/kernelbase/winerror.mc:3750
-#, fuzzy
-#| msgid "Invalid at interrupt time.\n"
 msgid "Call interrupted.\n"
-msgstr "Inválido no tempo de interrupção.\n"
+msgstr "Chamada interrompida.\n"
 
 #: dlls/kernelbase/winerror.mc:3755
-#, fuzzy
-#| msgid "Invalid handle.\n"
 msgid "Invalid file handle.\n"
-msgstr "Manipulador inválido.\n"
+msgstr "Identificador de arquivo inválido.\n"
 
 #: dlls/kernelbase/winerror.mc:3765
-#, fuzzy
-#| msgid "Invalid network address.\n"
 msgid "Invalid pointer address.\n"
-msgstr "Endereço de rede inválido.\n"
+msgstr "Endereço de ponteiro inválido.\n"
 
 #: dlls/kernelbase/winerror.mc:3770
-#, fuzzy
-#| msgid "Invalid name.\n"
 msgid "Invalid argument.\n"
-msgstr "Nome inválido.\n"
+msgstr "Argumento inválido.\n"
 
 #: dlls/kernelbase/winerror.mc:3780
 msgid "Cannot assign requested address.\n"
-msgstr ""
+msgstr "Não é possível atribuir o endereço solicitado.\n"
 
 #: dlls/kernelbase/winerror.mc:3785
 msgid "Connection reset by peer.\n"
 msgstr "Conexão redefinida pelo cliente.\n"
 
 #: dlls/kernelbase/winerror.mc:3795
-#, fuzzy
-#| msgid "Point not found.\n"
 msgid "Host not found.\n"
-msgstr "Ponto não encontrado.\n"
+msgstr "Computador não encontrado.\n"
 
 #: dlls/kernelbase/winerror.mc:3800
-#, fuzzy
-#| msgid "Attribute is not found.\n"
 msgid "Nonauthoritative host not found.\n"
-msgstr "Atributo não encontrado.\n"
+msgstr "Computador não encontrado. Tente novamente mais tarde.\n"
 
 #: dlls/kernelbase/winerror.mc:3805
-#, fuzzy
-#| msgid "Unrecoverable error occurred.\n"
 msgid "Nonrecoverable error.\n"
-msgstr "Ocorreu um erro irrecuperável.\n"
+msgstr "Erro irrecuperável.\n"
 
 #: dlls/kernelbase/winerror.mc:3810
 msgid "Name valid, no data record.\n"
-msgstr ""
+msgstr "O nome é válido, mas não há dados para ele.\n"
 
 #: dlls/kernelbase/winerror.mc:3831
 msgid "Not implemented.\n"
@@ -7362,10 +7348,8 @@ msgid "Call failed.\n"
 msgstr "Falha na chamada.\n"
 
 #: dlls/kernelbase/winerror.mc:3817
-#, fuzzy
-#| msgid "Unable to unload media.\n"
 msgid "Unable to find matching object.\n"
-msgstr "Não é possível descarregar a mídia.\n"
+msgstr "Não foi possível encontrar um objeto correspondente.\n"
 
 #: dlls/kernelbase/winerror.mc:3824
 msgid "No Signature found in file.\n"
@@ -7378,6 +7362,3795 @@ msgstr "Chamada inválida.\n"
 #: dlls/kernelbase/winerror.mc:3845
 msgid "Resource is not currently available.\n"
 msgstr "Recurso atualmente não disponível.\n"
+
+#: dlls/kernelbase/winerror.mc:3879
+msgid "The device is still being set up.\n"
+msgstr "O dispositivo ainda está sendo configurado.\n"
+
+#: dlls/kernelbase/winerror.mc:3886 dlls/kernelbase/winerror.mc:3893
+msgid "The program file %1 is signed and cannot be changed.\n"
+msgstr "O arquivo de programa %1 está assinado e não pode ser alterado.\n"
+
+#: dlls/kernelbase/winerror.mc:3900
+msgid "The file is being edited by another user.\n"
+msgstr "O arquivo está sendo editado por outro usuário.\n"
+
+#: dlls/kernelbase/winerror.mc:3907
+msgid "The file must be checked out before it can be saved.\n"
+msgstr "É preciso fazer check-out do arquivo antes de salvá-lo.\n"
+
+#: dlls/kernelbase/winerror.mc:3914
+msgid "Files of this type are not allowed here.\n"
+msgstr "Arquivos deste tipo não são permitidos aqui.\n"
+
+#: dlls/kernelbase/winerror.mc:3921
+msgid "The file is too large.\n"
+msgstr "O arquivo é grande demais.\n"
+
+#: dlls/kernelbase/winerror.mc:3928 dlls/kernelbase/winerror.mc:15947
+msgid "A sign-in is required for this.\n"
+msgstr "É necessário fazer logon para isso.\n"
+
+#: dlls/kernelbase/winerror.mc:3935
+msgid "The file contains a virus or unwanted software and was not opened.\n"
+msgstr "O arquivo contém um vírus ou software indesejado e não foi aberto.\n"
+
+#: dlls/kernelbase/winerror.mc:3942
+msgid "The file contained a virus or unwanted software and was removed.\n"
+msgstr "O arquivo continha um vírus ou software indesejado e foi removido.\n"
+
+#: dlls/kernelbase/winerror.mc:3949
+msgid "The other end of the pipe is on this computer.\n"
+msgstr "A outra ponta do pipe está neste computador.\n"
+
+#: dlls/kernelbase/winerror.mc:3956
+msgid "There was nothing to do.\n"
+msgstr "Não havia nada a fazer.\n"
+
+#: dlls/kernelbase/winerror.mc:3970
+msgid "The volume is too fragmented for this.\n"
+msgstr "O volume está fragmentado demais para isso.\n"
+
+#: dlls/kernelbase/winerror.mc:3977
+msgid "The file is being deleted and can no longer be opened.\n"
+msgstr "O arquivo está sendo excluído e não pode mais ser aberto.\n"
+
+#: dlls/kernelbase/winerror.mc:3984 dlls/kernelbase/winerror.mc:3991
+msgid "Short file names are switched off on this volume.\n"
+msgstr "Nomes de arquivo curtos estão desativados neste volume.\n"
+
+#: dlls/kernelbase/winerror.mc:3998
+msgid "This part of the file cannot be locked.\n"
+msgstr "Esta parte do arquivo não pode ser bloqueada.\n"
+
+#: dlls/kernelbase/winerror.mc:4005
+msgid "The part of the system this program needs is not installed.\n"
+msgstr "A parte do sistema de que este programa precisa não está instalada.\n"
+
+#: dlls/kernelbase/winerror.mc:4012 dlls/kernelbase/winerror.mc:4600
+msgid "This is not allowed for a file of the system.\n"
+msgstr "Isto não é permitido para um arquivo do sistema.\n"
+
+#: dlls/kernelbase/winerror.mc:4026
+msgid "The token is not valid.\n"
+msgstr "O token não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:4033
+msgid "The device does not support this.\n"
+msgstr "O dispositivo não permite isso.\n"
+
+#: dlls/kernelbase/winerror.mc:4040 dlls/kernelbase/winerror.mc:4985
+#: dlls/kernelbase/winerror.mc:6952
+msgid "The device cannot be reached.\n"
+msgstr "O dispositivo não pode ser alcançado.\n"
+
+#: dlls/kernelbase/winerror.mc:4061 dlls/kernelbase/winerror.mc:4628
+#: dlls/kernelbase/winerror.mc:4649 dlls/kernelbase/winerror.mc:4656
+#: dlls/kernelbase/winerror.mc:4663 dlls/kernelbase/winerror.mc:4684
+#: dlls/kernelbase/winerror.mc:4691 dlls/kernelbase/winerror.mc:5104
+msgid "This is not possible on this volume.\n"
+msgstr "Isto não é possível neste volume.\n"
+
+#: dlls/kernelbase/winerror.mc:4082 dlls/kernelbase/winerror.mc:8037
+#: dlls/kernelbase/winerror.mc:13567 dlls/mferror/mferror.mc:811
+msgid "The operation is already running.\n"
+msgstr "A operação já está em andamento.\n"
+
+#: dlls/kernelbase/winerror.mc:4096 dlls/kernelbase/winerror.mc:4446
+#: dlls/kernelbase/winerror.mc:4614 dlls/kernelbase/winerror.mc:4621
+#: dlls/mferror/mferror.mc:776 dlls/mferror/mferror.mc:895
+#: dlls/mferror/mferror.mc:923 dlls/mferror/mferror.mc:930
+msgid "This is not possible with this file.\n"
+msgstr "Isto não é possível com este arquivo.\n"
+
+#: dlls/kernelbase/winerror.mc:4103 dlls/kernelbase/winerror.mc:4642
+msgid "This is not possible with compressed files.\n"
+msgstr "Isto não é possível com arquivos compactados.\n"
+
+#: dlls/kernelbase/winerror.mc:4110
+msgid "This is not possible with folders.\n"
+msgstr "Isto não é possível com pastas.\n"
+
+#: dlls/kernelbase/winerror.mc:4117
+msgid "Compressing the file would save no space.\n"
+msgstr "Compactar o arquivo não economizaria espaço.\n"
+
+#: dlls/kernelbase/winerror.mc:4124
+msgid "The parental controls do not allow this.\n"
+msgstr "Bloqueado pelo controle dos pais.\n"
+
+#: dlls/kernelbase/winerror.mc:4138 dlls/kernelbase/winerror.mc:4824
+#: dlls/kernelbase/winerror.mc:6742 dlls/kernelbase/winerror.mc:6749
+msgid "The operation has failed. The computer must be restarted.\n"
+msgstr "A operação falhou. O computador precisa ser reiniciado.\n"
+
+#: dlls/kernelbase/winerror.mc:4145
+msgid "The computer could not be shut down.\n"
+msgstr "Não foi possível desligar o computador.\n"
+
+#: dlls/kernelbase/winerror.mc:4152
+msgid "The computer could not be restarted.\n"
+msgstr "Não foi possível reiniciar o computador.\n"
+
+#: dlls/kernelbase/winerror.mc:4159
+msgid "Too many sessions are open.\n"
+msgstr "Há sessões demais abertas.\n"
+
+#: dlls/kernelbase/winerror.mc:4166 dlls/kernelbase/winerror.mc:4173
+#: dlls/kernelbase/winerror.mc:4180 dlls/kernelbase/winerror.mc:4425
+#: dlls/kernelbase/winerror.mc:4509 dlls/kernelbase/winerror.mc:4516
+#: dlls/kernelbase/winerror.mc:4523 dlls/kernelbase/winerror.mc:7330
+msgid "The rules of your organization do not allow this.\n"
+msgstr "As regras da sua organização não permitem isso.\n"
+
+#: dlls/kernelbase/winerror.mc:4187 dlls/kernelbase/winerror.mc:4208
+#: dlls/kernelbase/winerror.mc:4229 dlls/kernelbase/winerror.mc:4376
+msgid "The data about this cloud file are damaged.\n"
+msgstr "Os dados sobre este arquivo da nuvem estão danificados.\n"
+
+#: dlls/kernelbase/winerror.mc:4194
+msgid "The device is being serviced and cannot be used at the moment.\n"
+msgstr "O dispositivo está em manutenção e não pode ser usado no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:4201 dlls/kernelbase/winerror.mc:4411
+msgid "The program that provides this cloud file is not running.\n"
+msgstr "O programa que fornece este arquivo da nuvem não está em execução.\n"
+
+#: dlls/kernelbase/winerror.mc:4215 dlls/kernelbase/winerror.mc:4222
+#: dlls/kernelbase/winerror.mc:4243 dlls/kernelbase/winerror.mc:4250
+#: dlls/kernelbase/winerror.mc:4271 dlls/kernelbase/winerror.mc:4285
+#: dlls/kernelbase/winerror.mc:4299 dlls/kernelbase/winerror.mc:4306
+#: dlls/kernelbase/winerror.mc:4341 dlls/kernelbase/winerror.mc:4397
+#: dlls/kernelbase/winerror.mc:4488 dlls/kernelbase/winerror.mc:17249
+msgid "The operation on the cloud file has failed.\n"
+msgstr "A operação com o arquivo da nuvem falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:4236
+msgid "This program is not allowed to start other programs.\n"
+msgstr "Este programa não tem permissão para iniciar outros programas.\n"
+
+#: dlls/kernelbase/winerror.mc:4257
+msgid "This is not a cloud file.\n"
+msgstr "Este não é um arquivo da nuvem.\n"
+
+#: dlls/kernelbase/winerror.mc:4264 dlls/kernelbase/winerror.mc:17242
+msgid "The cloud file is not up to date.\n"
+msgstr "O arquivo da nuvem não está atualizado.\n"
+
+#: dlls/kernelbase/winerror.mc:4278 dlls/kernelbase/winerror.mc:4292
+#: dlls/kernelbase/winerror.mc:4390 dlls/kernelbase/winerror.mc:17221
+#: dlls/kernelbase/winerror.mc:17228 dlls/kernelbase/winerror.mc:17235
+#: dlls/kernelbase/winerror.mc:17256
+msgid "Cloud files are not supported here.\n"
+msgstr "Arquivos da nuvem não são aceitos aqui.\n"
+
+#: dlls/kernelbase/winerror.mc:4313 dlls/kernelbase/winerror.mc:6784
+msgid ""
+"The server uses the old protocol SMB1, which is insecure and switched off.\n"
+msgstr ""
+"O servidor usa o protocolo antigo SMB1, que é inseguro e está desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:4320 dlls/kernelbase/winerror.mc:14687
+#: dlls/kernelbase/winerror.mc:15100
+msgid "The sign-in has failed.\n"
+msgstr "O logon falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:4334
+msgid "The cloud file cannot be loaded without a network.\n"
+msgstr "O arquivo da nuvem não pode ser carregado sem rede.\n"
+
+#: dlls/kernelbase/winerror.mc:4348 dlls/kernelbase/winerror.mc:4418
+msgid "The folder does not belong to a cloud storage.\n"
+msgstr "A pasta não pertence a um armazenamento em nuvem.\n"
+
+#: dlls/kernelbase/winerror.mc:4355
+msgid "The cloud file is in use.\n"
+msgstr "O arquivo da nuvem está em uso.\n"
+
+#: dlls/kernelbase/winerror.mc:4362
+msgid "This cloud file is always kept on this computer.\n"
+msgstr "Este arquivo da nuvem é sempre mantido neste computador.\n"
+
+#: dlls/kernelbase/winerror.mc:4432
+msgid "The subsystem for Linux is not installed.\n"
+msgstr "O subsistema para Linux não está instalado.\n"
+
+#: dlls/kernelbase/winerror.mc:4439 dlls/kernelbase/winerror.mc:4460
+#: dlls/kernelbase/winerror.mc:4467 dlls/kernelbase/winerror.mc:4474
+#: dlls/kernelbase/winerror.mc:7232 dlls/kernelbase/winerror.mc:7239
+#: dlls/kernelbase/winerror.mc:7246 dlls/kernelbase/winerror.mc:7274
+#: dlls/kernelbase/winerror.mc:7281 dlls/kernelbase/winerror.mc:7288
+#: dlls/kernelbase/winerror.mc:7295 dlls/kernelbase/winerror.mc:7302
+#: dlls/kernelbase/winerror.mc:7309 dlls/kernelbase/winerror.mc:7316
+#: dlls/kernelbase/winerror.mc:7323 dlls/kernelbase/winerror.mc:7337
+msgid "Files cannot be encrypted here.\n"
+msgstr "Não é possível criptografar arquivos aqui.\n"
+
+#: dlls/kernelbase/winerror.mc:4495 dlls/kernelbase/winerror.mc:7169
+msgid "Something that is needed for this is missing.\n"
+msgstr "Falta algo que é necessário para isso.\n"
+
+#: dlls/kernelbase/winerror.mc:4502
+msgid "The subsystem for Linux needs an update.\n"
+msgstr "O subsistema para Linux precisa de uma atualização.\n"
+
+#: dlls/kernelbase/winerror.mc:4530 dlls/kernelbase/winerror.mc:5405
+#: dlls/kernelbase/winerror.mc:7029
+msgid "The path leads over a link that must not be followed.\n"
+msgstr "O caminho passa por um link que não pode ser seguido.\n"
+
+#: dlls/kernelbase/winerror.mc:4537 dlls/kernelbase/winerror.mc:4845
+#: dlls/kernelbase/winerror.mc:7085 dlls/kernelbase/winerror.mc:7092
+#: dlls/kernelbase/winerror.mc:7099
+msgid "The compressed data are damaged.\n"
+msgstr "Os dados compactados estão danificados.\n"
+
+#: dlls/kernelbase/winerror.mc:4551
+msgid "The program has no address space left.\n"
+msgstr "O programa não tem mais espaço de endereços.\n"
+
+#: dlls/kernelbase/winerror.mc:4558 dlls/kernelbase/winerror.mc:10487
+#: dlls/kernelbase/winerror.mc:11831
+msgid "The index lies outside the valid range.\n"
+msgstr "O índice está fora do intervalo válido.\n"
+
+#: dlls/kernelbase/winerror.mc:4572 dlls/kernelbase/winerror.mc:4579
+#: dlls/kernelbase/winerror.mc:4586
+msgid "The device could not be removed in time.\n"
+msgstr "O dispositivo não pôde ser removido a tempo.\n"
+
+#: dlls/kernelbase/winerror.mc:4593
+msgid "The device has reported a hardware fault.\n"
+msgstr "O dispositivo informou uma falha de hardware.\n"
+
+#: dlls/kernelbase/winerror.mc:4607 dlls/kernelbase/winerror.mc:4635
+msgid "This is not possible with encrypted files.\n"
+msgstr "Isto não é possível com arquivos criptografados.\n"
+
+#: dlls/kernelbase/winerror.mc:4670
+msgid "Loading the user profile has failed.\n"
+msgstr "Não foi possível carregar o perfil do usuário.\n"
+
+#: dlls/kernelbase/winerror.mc:4698
+msgid "The device must be restarted.\n"
+msgstr "O dispositivo precisa ser reiniciado.\n"
+
+#: dlls/kernelbase/winerror.mc:4712 dlls/kernelbase/winerror.mc:5167
+#: dlls/kernelbase/winerror.mc:5174 dlls/kernelbase/winerror.mc:7477
+msgid "The volume has errors and must be checked.\n"
+msgstr "O volume tem erros e precisa ser verificado.\n"
+
+#: dlls/kernelbase/winerror.mc:4719
+msgid "The program has too many threads.\n"
+msgstr "O programa tem threads demais.\n"
+
+#: dlls/kernelbase/winerror.mc:4747
+msgid "The program was ended with Ctrl+C.\n"
+msgstr "O programa foi encerrado com Ctrl+C.\n"
+
+#: dlls/kernelbase/winerror.mc:4754
+msgid "A required file of the system is missing.\n"
+msgstr "Falta um arquivo necessário do sistema.\n"
+
+#: dlls/kernelbase/winerror.mc:4761 dlls/kernelbase/winerror.mc:5076
+#: dlls/kernelbase/winerror.mc:5517
+msgid "The program has crashed.\n"
+msgstr "O programa parou de funcionar.\n"
+
+#: dlls/kernelbase/winerror.mc:4768 dlls/kernelbase/winerror.mc:6322
+#: dlls/kernelbase/winerror.mc:6427
+msgid "The program could not be started.\n"
+msgstr "Não foi possível iniciar o programa.\n"
+
+#: dlls/kernelbase/winerror.mc:4775 dlls/kernelbase/winerror.mc:4789
+msgid "There is no usable page file.\n"
+msgstr "Não há arquivo de paginação utilizável.\n"
+
+#: dlls/kernelbase/winerror.mc:4782 dlls/kernelbase/winerror.mc:4943
+msgid "The digital signature of this file could not be verified.\n"
+msgstr "Não foi possível verificar a assinatura digital deste arquivo.\n"
+
+#: dlls/kernelbase/winerror.mc:4796 dlls/kernelbase/winerror.mc:4803
+#: dlls/kernelbase/winerror.mc:15401 dlls/kernelbase/winerror.mc:15408
+#: dlls/kernelbase/winerror.mc:15415 dlls/kernelbase/winerror.mc:15422
+#: dlls/kernelbase/winerror.mc:15429
+msgid "The text contains characters that are not allowed here.\n"
+msgstr "O texto contém caracteres que não são permitidos aqui.\n"
+
+#: dlls/kernelbase/winerror.mc:4810 dlls/kernelbase/winerror.mc:11719
+#: dlls/kernelbase/winerror.mc:12482
+msgid "The registry could not be read.\n"
+msgstr "Não foi possível ler o registro.\n"
+
+#: dlls/kernelbase/winerror.mc:4817
+msgid "The debugger could not be attached to the program.\n"
+msgstr "Não foi possível anexar o depurador ao programa.\n"
+
+#: dlls/kernelbase/winerror.mc:4831 dlls/kernelbase/winerror.mc:5146
+#: dlls/kernelbase/winerror.mc:5153 dlls/kernelbase/winerror.mc:5160
+msgid "Data could not be written to the file and are lost.\n"
+msgstr "Alguns dados não puderam ser gravados no arquivo e foram perdidos.\n"
+
+#: dlls/kernelbase/winerror.mc:4838 dlls/kernelbase/winerror.mc:11586
+#: dlls/kernelbase/winerror.mc:11824 dlls/kernelbase/winerror.mc:18565
+msgid "A value has the wrong type.\n"
+msgstr "Um valor é do tipo errado.\n"
+
+#: dlls/kernelbase/winerror.mc:4852 dlls/kernelbase/winerror.mc:10361
+#: dlls/kernelbase/winerror.mc:14750
+msgid "The sign-in data are incomplete.\n"
+msgstr "As credenciais estão incompletas.\n"
+
+#: dlls/kernelbase/winerror.mc:4866 dlls/kernelbase/winerror.mc:4873
+#: dlls/kernelbase/winerror.mc:6805
+msgid "Another computer already uses this IP address.\n"
+msgstr "Outro computador já usa este endereço IP.\n"
+
+#: dlls/kernelbase/winerror.mc:4880 dlls/kernelbase/winerror.mc:6203
+msgid "The password has too few characters.\n"
+msgstr "A senha é curta demais.\n"
+
+#: dlls/kernelbase/winerror.mc:4887 dlls/kernelbase/winerror.mc:6210
+msgid ""
+"The password was changed only recently and cannot be changed again yet.\n"
+msgstr "A senha foi alterada há pouco e ainda não pode ser alterada de novo.\n"
+
+#: dlls/kernelbase/winerror.mc:4894 dlls/kernelbase/winerror.mc:6196
+msgid "This password was used before. Please choose a new one.\n"
+msgstr "Esta senha já foi usada antes. Escolha uma nova.\n"
+
+#: dlls/kernelbase/winerror.mc:4901
+msgid "This kind of compression is not supported.\n"
+msgstr "Este tipo de compactação não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:4908 dlls/kernelbase/winerror.mc:17214
+msgid "The trial period has ended.\n"
+msgstr "O período de avaliação terminou.\n"
+
+#: dlls/kernelbase/winerror.mc:4915
+msgid "The library could not be started, because the user is signing out.\n"
+msgstr "Não foi possível iniciar a biblioteca, porque o usuário está saindo.\n"
+
+#: dlls/kernelbase/winerror.mc:4929 dlls/kernelbase/winerror.mc:10438
+#: dlls/kernelbase/winerror.mc:10648 dlls/kernelbase/winerror.mc:11565
+#: dlls/kernelbase/winerror.mc:12804
+msgid "The object does not offer this interface.\n"
+msgstr "O objeto não oferece esta interface.\n"
+
+#: dlls/kernelbase/winerror.mc:4936
+msgid "The system file %1 is damaged.\n"
+msgstr "O arquivo de sistema %1 está danificado.\n"
+
+#: dlls/kernelbase/winerror.mc:4950 dlls/kernelbase/winerror.mc:6700
+#: dlls/kernelbase/winerror.mc:6707
+msgid "The changes take effect after a restart.\n"
+msgstr "As alterações entram em vigor após a reinicialização.\n"
+
+#: dlls/kernelbase/winerror.mc:4957
+msgid "There is not enough power for this.\n"
+msgstr "Não há energia suficiente para isso.\n"
+
+#: dlls/kernelbase/winerror.mc:4978 dlls/kernelbase/winerror.mc:4999
+msgid "The driver could not be started.\n"
+msgstr "Não foi possível iniciar o driver.\n"
+
+#: dlls/kernelbase/winerror.mc:5006
+msgid ""
+"The driver cannot be loaded, because its earlier version is still in "
+"memory.\n"
+msgstr ""
+"O driver não pode ser carregado, porque a versão anterior ainda está na "
+"memória.\n"
+
+#: dlls/kernelbase/winerror.mc:5013
+msgid "The computer could not hibernate.\n"
+msgstr "O computador não conseguiu hibernar.\n"
+
+#: dlls/kernelbase/winerror.mc:5020 dlls/kernelbase/winerror.mc:6609
+msgid "The password has too many characters.\n"
+msgstr "A senha é longa demais.\n"
+
+#: dlls/kernelbase/winerror.mc:5027
+msgid "A limit of the file system has been reached.\n"
+msgstr "Um limite do sistema de arquivos foi atingido.\n"
+
+#: dlls/kernelbase/winerror.mc:5034
+msgid "The program has found a fault in itself.\n"
+msgstr "O programa detectou uma falha própria.\n"
+
+#: dlls/kernelbase/winerror.mc:5041 dlls/kernelbase/winerror.mc:16423
+#: dlls/kernelbase/winerror.mc:16430
+msgid "The device cannot be removed or switched off.\n"
+msgstr "O dispositivo não pode ser removido nem desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:5048 dlls/kernelbase/winerror.mc:6119
+#: dlls/kernelbase/winerror.mc:7190 dlls/kernelbase/winerror.mc:14309
+#: dlls/kernelbase/winerror.mc:15296 dlls/kernelbase/winerror.mc:17571
+#: dlls/kernelbase/winerror.mc:17634
+msgid "There is already such an object.\n"
+msgstr "O objeto já existe.\n"
+
+#: dlls/kernelbase/winerror.mc:5055
+msgid "The current folder is not valid.\n"
+msgstr "A pasta atual não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:5069
+msgid "The volume is being checked.\n"
+msgstr "O volume está sendo verificado.\n"
+
+#: dlls/kernelbase/winerror.mc:5090 dlls/kernelbase/winerror.mc:10011
+msgid "This requires administrator rights.\n"
+msgstr "Isto requer direitos de administrador.\n"
+
+#: dlls/kernelbase/winerror.mc:5097 dlls/kernelbase/winerror.mc:15912
+#: dlls/mferror/mferror.mc:986 dlls/mferror/mferror.mc:1091
+#: dlls/mferror/mferror.mc:1098 dlls/mferror/mferror.mc:1119
+msgid "The connection to the server could not be made.\n"
+msgstr "Não foi possível estabelecer a conexão com o servidor.\n"
+
+#: dlls/kernelbase/winerror.mc:5111 dlls/kernelbase/winerror.mc:9472
+#: dlls/kernelbase/winerror.mc:9479 dlls/kernelbase/winerror.mc:18362
+#: dlls/kernelbase/winerror.mc:18852
+msgid "This version cannot be used here.\n"
+msgstr "Esta versão não pode ser usada aqui.\n"
+
+#: dlls/kernelbase/winerror.mc:5118
+msgid "The memory of the computer has a hardware fault.\n"
+msgstr "A memória do computador tem uma falha de hardware.\n"
+
+#: dlls/kernelbase/winerror.mc:5125
+msgid "The automatic repair of this volume is switched off.\n"
+msgstr "O reparo automático deste volume está desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:5132
+msgid "The access to %1 is monitored by a rule of the administrator.\n"
+msgstr "O acesso a %1 é monitorado por uma regra do administrador.\n"
+
+#: dlls/kernelbase/winerror.mc:5139
+msgid "The access to %1 is blocked by a rule of the administrator.\n"
+msgstr "O acesso a %1 está bloqueado por uma regra do administrador.\n"
+
+#: dlls/kernelbase/winerror.mc:5181 dlls/kernelbase/winerror.mc:5188
+msgid "The access to the file was withdrawn.\n"
+msgstr "O acesso ao arquivo foi retirado.\n"
+
+#: dlls/kernelbase/winerror.mc:5195 dlls/kernelbase/winerror.mc:5510
+msgid "This is not possible in safe mode.\n"
+msgstr "Isto não é possível no modo de segurança.\n"
+
+#: dlls/kernelbase/winerror.mc:5202
+msgid "A shutdown is already planned.\n"
+msgstr "Um desligamento já está programado.\n"
+
+#: dlls/kernelbase/winerror.mc:5209
+msgid ""
+"The computer is not shut down, because other users are still signed in.\n"
+msgstr ""
+"O computador não será desligado, porque outros usuários ainda estão "
+"conectados.\n"
+
+#: dlls/kernelbase/winerror.mc:5216
+msgid "The server is shutting down.\n"
+msgstr "O servidor está sendo desligado.\n"
+
+#: dlls/kernelbase/winerror.mc:5223 dlls/kernelbase/winerror.mc:8205
+msgid "The other computer is switched off or not connected.\n"
+msgstr "O outro computador está desligado ou não está conectado.\n"
+
+#: dlls/kernelbase/winerror.mc:5244 dlls/kernelbase/winerror.mc:5524
+msgid "This program does not run on this version of the system.\n"
+msgstr "Este programa não funciona nesta versão do sistema.\n"
+
+#: dlls/kernelbase/winerror.mc:5251 dlls/kernelbase/winerror.mc:5307
+#: dlls/kernelbase/winerror.mc:5384 dlls/kernelbase/winerror.mc:5545
+#: dlls/kernelbase/winerror.mc:9801 dlls/kernelbase/winerror.mc:9815
+#: dlls/kernelbase/winerror.mc:9969 dlls/kernelbase/winerror.mc:9990
+#: dlls/kernelbase/winerror.mc:9997 dlls/kernelbase/winerror.mc:10004
+#: dlls/kernelbase/winerror.mc:16584 dlls/kernelbase/winerror.mc:16591
+msgid "This is blocked by a rule of the administrator.\n"
+msgstr "Isto está bloqueado por uma regra do administrador.\n"
+
+#: dlls/kernelbase/winerror.mc:5258
+msgid "The share is offline.\n"
+msgstr "O compartilhamento está off-line.\n"
+
+#: dlls/kernelbase/winerror.mc:5265 dlls/kernelbase/winerror.mc:14841
+#: dlls/kernelbase/winerror.mc:14869 dlls/kernelbase/winerror.mc:14876
+#: dlls/kernelbase/winerror.mc:14897 dlls/kernelbase/winerror.mc:14904
+#: dlls/kernelbase/winerror.mc:14925 dlls/kernelbase/winerror.mc:14932
+#: dlls/kernelbase/winerror.mc:14939 dlls/kernelbase/winerror.mc:14946
+#: dlls/kernelbase/winerror.mc:14974 dlls/kernelbase/winerror.mc:15030
+#: dlls/kernelbase/winerror.mc:15037
+msgid "The sign-in with Kerberos has failed.\n"
+msgstr "O logon com Kerberos falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:5272
+msgid "The smart card could not be used for signing in.\n"
+msgstr "Não foi possível usar o cartão inteligente para fazer logon.\n"
+
+#: dlls/kernelbase/winerror.mc:5279 dlls/kernelbase/winerror.mc:14988
+msgid ""
+"The sign-in could not be checked securely, because the server for it cannot "
+"be reached. Please try again later.\n"
+msgstr ""
+"Não foi possível verificar o logon com segurança, porque o servidor "
+"responsável não está acessível. Tente novamente mais tarde.\n"
+
+#: dlls/kernelbase/winerror.mc:5286
+msgid "The computer is locked.\n"
+msgstr "O computador está bloqueado.\n"
+
+#: dlls/kernelbase/winerror.mc:5293
+msgid "Signing in to this share as a guest is not allowed.\n"
+msgstr "Não é permitido entrar neste compartilhamento como convidado.\n"
+
+#: dlls/kernelbase/winerror.mc:5321
+msgid "The program was ended, because its memory was damaged.\n"
+msgstr "O programa foi encerrado, porque a memória dele estava danificada.\n"
+
+#: dlls/kernelbase/winerror.mc:5328
+msgid "A library the program needs could not be loaded.\n"
+msgstr "Não foi possível carregar uma biblioteca de que o programa precisa.\n"
+
+#: dlls/kernelbase/winerror.mc:5335
+msgid "%1 is a 16-bit program and is not allowed to run.\n"
+msgstr "%1 é um programa de 16 bits e não pode ser executado.\n"
+
+#: dlls/kernelbase/winerror.mc:5342 dlls/kernelbase/winerror.mc:10977
+#: dlls/kernelbase/winerror.mc:11558 dlls/kernelbase/winerror.mc:12027
+#: dlls/kernelbase/winerror.mc:18635
+msgid "An error occurred that nobody expected.\n"
+msgstr "Ocorreu um erro inesperado.\n"
+
+#: dlls/kernelbase/winerror.mc:5356
+msgid "The driver of this device has stopped working.\n"
+msgstr "O driver deste dispositivo parou de funcionar.\n"
+
+#: dlls/kernelbase/winerror.mc:5363 dlls/kernelbase/winerror.mc:5804
+#: dlls/kernelbase/winerror.mc:5958 dlls/kernelbase/winerror.mc:6252
+#: dlls/kernelbase/winerror.mc:6532 dlls/kernelbase/winerror.mc:6539
+#: dlls/kernelbase/winerror.mc:6546 dlls/kernelbase/winerror.mc:6553
+#: dlls/kernelbase/winerror.mc:8177 dlls/kernelbase/winerror.mc:8226
+#: dlls/kernelbase/winerror.mc:8233 dlls/kernelbase/winerror.mc:8240
+msgid "A limit of the system has been reached.\n"
+msgstr "Um limite do sistema foi atingido.\n"
+
+#: dlls/kernelbase/winerror.mc:5370
+msgid "The process is protected.\n"
+msgstr "O processo está protegido.\n"
+
+#: dlls/kernelbase/winerror.mc:5377
+msgid "Your share of the disk space is used up.\n"
+msgstr "Sua cota de espaço em disco acabou.\n"
+
+#: dlls/kernelbase/winerror.mc:5391
+msgid "The program does not respond.\n"
+msgstr "O programa não responde.\n"
+
+#: dlls/kernelbase/winerror.mc:5412
+msgid "The file system does not support symbolic links.\n"
+msgstr "O sistema de arquivos não aceita links simbólicos.\n"
+
+#: dlls/kernelbase/winerror.mc:5419 dlls/kernelbase/winerror.mc:5426
+#: dlls/kernelbase/winerror.mc:8772 dlls/kernelbase/winerror.mc:8779
+#: dlls/kernelbase/winerror.mc:8786 dlls/kernelbase/winerror.mc:8793
+#: dlls/kernelbase/winerror.mc:8800 dlls/kernelbase/winerror.mc:8807
+#: dlls/kernelbase/winerror.mc:8814 dlls/kernelbase/winerror.mc:8821
+#: dlls/kernelbase/winerror.mc:8828 dlls/kernelbase/winerror.mc:8835
+#: dlls/kernelbase/winerror.mc:8842 dlls/kernelbase/winerror.mc:8849
+#: dlls/kernelbase/winerror.mc:8856 dlls/kernelbase/winerror.mc:8863
+#: dlls/kernelbase/winerror.mc:8870 dlls/kernelbase/winerror.mc:8877
+#: dlls/kernelbase/winerror.mc:8884 dlls/kernelbase/winerror.mc:8891
+#: dlls/kernelbase/winerror.mc:8898 dlls/kernelbase/winerror.mc:8905
+#: dlls/kernelbase/winerror.mc:8912 dlls/kernelbase/winerror.mc:8919
+#: dlls/kernelbase/winerror.mc:8926 dlls/kernelbase/winerror.mc:8933
+#: dlls/kernelbase/winerror.mc:8940 dlls/kernelbase/winerror.mc:8947
+#: dlls/kernelbase/winerror.mc:8954 dlls/kernelbase/winerror.mc:8961
+#: dlls/kernelbase/winerror.mc:8968 dlls/kernelbase/winerror.mc:8975
+#: dlls/kernelbase/winerror.mc:8982 dlls/kernelbase/winerror.mc:8989
+#: dlls/kernelbase/winerror.mc:8996 dlls/kernelbase/winerror.mc:9003
+#: dlls/kernelbase/winerror.mc:9010 dlls/kernelbase/winerror.mc:9017
+#: dlls/kernelbase/winerror.mc:9024 dlls/kernelbase/winerror.mc:9031
+#: dlls/kernelbase/winerror.mc:9038 dlls/kernelbase/winerror.mc:9045
+#: dlls/kernelbase/winerror.mc:9052 dlls/kernelbase/winerror.mc:9059
+#: dlls/kernelbase/winerror.mc:9066 dlls/kernelbase/winerror.mc:9073
+msgid "The XML data are not written correctly.\n"
+msgstr "Os dados XML contêm um erro.\n"
+
+#: dlls/kernelbase/winerror.mc:5433
+msgid "The program must be restarted.\n"
+msgstr "O programa precisa ser reiniciado.\n"
+
+#: dlls/kernelbase/winerror.mc:5440 dlls/kernelbase/winerror.mc:5503
+msgid ""
+"The program this update belongs to is not installed, or it has another "
+"version.\n"
+msgstr "O programa desta atualização não está instalado ou tem outra versão.\n"
+
+#: dlls/kernelbase/winerror.mc:5468 dlls/kernelbase/winerror.mc:5489
+msgid "This update cannot be uninstalled.\n"
+msgstr "Esta atualização não pode ser desinstalada.\n"
+
+#: dlls/kernelbase/winerror.mc:5475
+msgid "This update is not installed for the program.\n"
+msgstr "Esta atualização não está instalada para o programa.\n"
+
+#: dlls/kernelbase/winerror.mc:5531 dlls/kernelbase/winerror.mc:17599
+msgid "This program is not allowed to create code while it runs.\n"
+msgstr ""
+"Este programa não tem permissão para gerar código durante a execução.\n"
+
+#: dlls/kernelbase/winerror.mc:5552
+msgid "The sign-in has expired. Please sign in again.\n"
+msgstr "A sessão expirou. Entre novamente.\n"
+
+#: dlls/kernelbase/winerror.mc:5559
+msgid "Connections to printers of other computers are not allowed.\n"
+msgstr "Conexões com impressoras de outros computadores não são permitidas.\n"
+
+#: dlls/kernelbase/winerror.mc:5566
+msgid "Signing in with NTLM is switched off.\n"
+msgstr "O logon com NTLM está desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:5594
+msgid "The style of the window does not allow this.\n"
+msgstr "O estilo da janela não permite isso.\n"
+
+#: dlls/kernelbase/winerror.mc:5601 dlls/kernelbase/winerror.mc:5608
+#: dlls/kernelbase/winerror.mc:5615
+msgid "This way of drawing is not supported.\n"
+msgstr "Esta forma de desenhar não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:5622 dlls/kernelbase/winerror.mc:5629
+#: dlls/kernelbase/winerror.mc:5636 dlls/kernelbase/winerror.mc:5643
+#: dlls/kernelbase/winerror.mc:5650 dlls/kernelbase/winerror.mc:5671
+#: dlls/kernelbase/winerror.mc:5685 dlls/kernelbase/winerror.mc:5692
+#: dlls/kernelbase/winerror.mc:5699 dlls/kernelbase/winerror.mc:5706
+#: dlls/kernelbase/winerror.mc:5713
+msgid "The color profile is not valid.\n"
+msgstr "O perfil de cores não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:5657 dlls/kernelbase/winerror.mc:5664
+msgid "There is no such color profile for the device.\n"
+msgstr "Não há esse perfil de cores para o dispositivo.\n"
+
+#: dlls/kernelbase/winerror.mc:5678
+msgid "Color management is switched off.\n"
+msgstr "O gerenciamento de cores está desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:5720 dlls/kernelbase/winerror.mc:5832
+#: dlls/kernelbase/winerror.mc:5839 dlls/kernelbase/winerror.mc:5846
+#: dlls/kernelbase/winerror.mc:6490
+msgid "The network service is not running.\n"
+msgstr "O serviço de rede não está em execução.\n"
+
+#: dlls/kernelbase/winerror.mc:5727 dlls/kernelbase/winerror.mc:6511
+msgid "There is no computer with this name.\n"
+msgstr "Não há computador com este nome.\n"
+
+#: dlls/kernelbase/winerror.mc:5748
+msgid "The device is not connected to the network.\n"
+msgstr "O dispositivo não está conectado à rede.\n"
+
+#: dlls/kernelbase/winerror.mc:5755 dlls/kernelbase/winerror.mc:5762
+msgid "There is already a connection that uses another password.\n"
+msgstr "Já existe uma conexão que usa outra senha.\n"
+
+#: dlls/kernelbase/winerror.mc:5769
+msgid "The service that shares files is not running.\n"
+msgstr "O serviço de compartilhamento de arquivos não está em execução.\n"
+
+#: dlls/kernelbase/winerror.mc:5776
+msgid "There is nothing in the queue.\n"
+msgstr "Não há nada na fila.\n"
+
+#: dlls/kernelbase/winerror.mc:5783
+msgid "The device or folder does not exist.\n"
+msgstr "O dispositivo ou a pasta não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:5790
+msgid "There is already a share with this name.\n"
+msgstr "Já existe um compartilhamento com este nome.\n"
+
+#: dlls/kernelbase/winerror.mc:5818
+msgid "An error occurred on the other computer.\n"
+msgstr "Ocorreu um erro no outro computador.\n"
+
+#: dlls/kernelbase/winerror.mc:5860
+msgid "The server does not support this request.\n"
+msgstr "O servidor não aceita esta solicitação.\n"
+
+#: dlls/kernelbase/winerror.mc:5881 dlls/kernelbase/winerror.mc:5895
+#: dlls/kernelbase/winerror.mc:6357
+msgid "There is no such print queue.\n"
+msgstr "A fila de impressão não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:5888
+msgid "There is no such print job.\n"
+msgstr "O trabalho de impressão não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:5902 dlls/kernelbase/winerror.mc:5909
+#: dlls/kernelbase/winerror.mc:5923 dlls/kernelbase/winerror.mc:5930
+#: dlls/kernelbase/winerror.mc:5937 dlls/kernelbase/winerror.mc:5944
+#: dlls/kernelbase/winerror.mc:6630 dlls/kernelbase/winerror.mc:6644
+#: dlls/kernelbase/winerror.mc:6651 dlls/kernelbase/winerror.mc:6658
+#: dlls/kernelbase/winerror.mc:6665 dlls/kernelbase/winerror.mc:6672
+#: dlls/kernelbase/winerror.mc:6679 dlls/kernelbase/winerror.mc:6735
+#: dlls/kernelbase/winerror.mc:6770
+msgid "An error occurred in the print service.\n"
+msgstr "Ocorreu um erro no serviço de impressão.\n"
+
+#: dlls/kernelbase/winerror.mc:5916
+msgid "The print service is not running.\n"
+msgstr "O serviço de impressão não está em execução.\n"
+
+#: dlls/kernelbase/winerror.mc:5972 dlls/kernelbase/winerror.mc:5993
+#: dlls/kernelbase/winerror.mc:6042
+msgid "The service does not respond.\n"
+msgstr "O serviço não responde.\n"
+
+#: dlls/kernelbase/winerror.mc:6000 dlls/kernelbase/winerror.mc:6014
+#: dlls/kernelbase/winerror.mc:6028
+msgid "The service does not accept this request at the moment.\n"
+msgstr "O serviço não aceita esta solicitação no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:6021
+msgid "The service ended unexpectedly.\n"
+msgstr "O serviço terminou inesperadamente.\n"
+
+#: dlls/kernelbase/winerror.mc:6056
+msgid "The name of the user or group is not valid.\n"
+msgstr "O nome do usuário ou do grupo não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:6098 dlls/kernelbase/winerror.mc:6812
+#: dlls/kernelbase/winerror.mc:6819 dlls/kernelbase/winerror.mc:6826
+#: dlls/kernelbase/winerror.mc:6903 dlls/kernelbase/winerror.mc:6931
+#: dlls/kernelbase/winerror.mc:7036 dlls/kernelbase/winerror.mc:7183
+#: dlls/kernelbase/winerror.mc:7736 dlls/kernelbase/winerror.mc:7771
+#: dlls/kernelbase/winerror.mc:14323 dlls/kernelbase/winerror.mc:15289
+#: dlls/kernelbase/winerror.mc:15492 dlls/kernelbase/winerror.mc:15926
+#: dlls/kernelbase/winerror.mc:17067 dlls/kernelbase/winerror.mc:17074
+#: dlls/kernelbase/winerror.mc:17431 dlls/mferror/mferror.mc:1084
+#: dlls/mferror/mferror.mc:1133
+msgid "There is no such object.\n"
+msgstr "O objeto não foi encontrado.\n"
+
+#: dlls/kernelbase/winerror.mc:6126
+msgid "This is possible only on the main server of the domain.\n"
+msgstr "Isto só é possível no servidor principal do domínio.\n"
+
+#: dlls/kernelbase/winerror.mc:6133
+msgid "This is not possible for special groups of the system.\n"
+msgstr "Isto não é possível para grupos especiais do sistema.\n"
+
+#: dlls/kernelbase/winerror.mc:6189
+msgid "This user's password may not be changed.\n"
+msgstr "A senha deste usuário não pode ser alterada.\n"
+
+#: dlls/kernelbase/winerror.mc:6224 dlls/kernelbase/winerror.mc:6336
+#: dlls/kernelbase/winerror.mc:6378 dlls/kernelbase/winerror.mc:6385
+#: dlls/kernelbase/winerror.mc:6462
+msgid "The device is being used by a program.\n"
+msgstr "O dispositivo está sendo usado por um programa.\n"
+
+#: dlls/kernelbase/winerror.mc:6238 dlls/kernelbase/winerror.mc:6266
+#: dlls/kernelbase/winerror.mc:7841 dlls/kernelbase/winerror.mc:8002
+msgid "This network name does not exist.\n"
+msgstr "Este nome de rede não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:6294 dlls/kernelbase/winerror.mc:6434
+msgid "There is no share with this name.\n"
+msgstr "Não há compartilhamento com este nome.\n"
+
+#: dlls/kernelbase/winerror.mc:6301 dlls/kernelbase/winerror.mc:6343
+msgid "This device has no share.\n"
+msgstr "O dispositivo não está compartilhado.\n"
+
+#: dlls/kernelbase/winerror.mc:6308 dlls/kernelbase/winerror.mc:6518
+#: dlls/kernelbase/winerror.mc:6525
+msgid "There is no connection to this computer.\n"
+msgstr "Não há conexão com este computador.\n"
+
+#: dlls/kernelbase/winerror.mc:6315
+msgid "There is no open file with this number.\n"
+msgstr "Não há arquivo aberto com este número.\n"
+
+#: dlls/kernelbase/winerror.mc:6329 dlls/kernelbase/winerror.mc:11845
+msgid "A temporary file could not be created.\n"
+msgstr "Não foi possível criar um arquivo temporário.\n"
+
+#: dlls/kernelbase/winerror.mc:6399 dlls/kernelbase/winerror.mc:8198
+msgid "The name has too many characters.\n"
+msgstr "O nome é longo demais.\n"
+
+#: dlls/kernelbase/winerror.mc:6441
+msgid "Files are still open over this connection.\n"
+msgstr "Ainda há arquivos abertos nesta conexão.\n"
+
+#: dlls/kernelbase/winerror.mc:6448
+msgid "There are still active connections.\n"
+msgstr "Ainda há conexões ativas.\n"
+
+#: dlls/kernelbase/winerror.mc:6469
+msgid "The session was ended, because the permitted sign-in hours are over.\n"
+msgstr ""
+"A sessão foi encerrada, porque o horário de logon permitido terminou.\n"
+
+#: dlls/kernelbase/winerror.mc:6497 dlls/kernelbase/winerror.mc:14771
+msgid "The clocks of the two computers differ too much.\n"
+msgstr "Os relógios dos dois computadores diferem demais.\n"
+
+#: dlls/kernelbase/winerror.mc:6504
+msgid "The two passwords are not the same.\n"
+msgstr "As duas senhas não são iguais.\n"
+
+#: dlls/kernelbase/winerror.mc:6560
+msgid "The computer already belongs to a domain.\n"
+msgstr "O computador já pertence a um domínio.\n"
+
+#: dlls/kernelbase/winerror.mc:6567
+msgid "The computer does not belong to a domain.\n"
+msgstr "O computador não pertence a nenhum domínio.\n"
+
+#: dlls/kernelbase/winerror.mc:6574
+msgid "The name of the workgroup is not valid.\n"
+msgstr "O nome do grupo de trabalho não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:6581
+msgid "The domain has no account for this computer.\n"
+msgstr "O domínio não tem uma conta para este computador.\n"
+
+#: dlls/kernelbase/winerror.mc:6588
+msgid "This edition of the system cannot join a domain.\n"
+msgstr "Esta edição do sistema não pode ingressar em um domínio.\n"
+
+#: dlls/kernelbase/winerror.mc:6616 dlls/kernelbase/winerror.mc:6623
+msgid "The password is too simple.\n"
+msgstr "A senha é simples demais.\n"
+
+#: dlls/kernelbase/winerror.mc:6637 dlls/kernelbase/winerror.mc:6686
+#: dlls/kernelbase/winerror.mc:6728
+msgid "The printer driver is in use.\n"
+msgstr "O driver da impressora está em uso.\n"
+
+#: dlls/kernelbase/winerror.mc:6693
+msgid "There are still print jobs waiting for the printer.\n"
+msgstr "Ainda há trabalhos de impressão esperando pela impressora.\n"
+
+#: dlls/kernelbase/winerror.mc:6714
+msgid "No printer is available.\n"
+msgstr "Nenhuma impressora foi encontrada.\n"
+
+#: dlls/kernelbase/winerror.mc:6721
+msgid "This printer driver is blocked, because it can harm the system.\n"
+msgstr ""
+"Este driver de impressora está bloqueado, porque pode prejudicar o sistema.\n"
+
+#: dlls/kernelbase/winerror.mc:6756
+msgid "The printer driver still has to be downloaded.\n"
+msgstr "O driver da impressora ainda precisa ser baixado.\n"
+
+#: dlls/kernelbase/winerror.mc:6763
+msgid ""
+"The document was not printed, because the print service was updated. Please "
+"print it again.\n"
+msgstr ""
+"O documento não foi impresso, porque o serviço de impressão foi atualizado. "
+"Imprima-o novamente.\n"
+
+#: dlls/kernelbase/winerror.mc:6777
+msgid "This printer cannot be shared.\n"
+msgstr "Esta impressora não pode ser compartilhada.\n"
+
+#: dlls/kernelbase/winerror.mc:6798
+msgid "The request was paused.\n"
+msgstr "A solicitação foi pausada.\n"
+
+#: dlls/kernelbase/winerror.mc:6840 dlls/kernelbase/winerror.mc:6847
+msgid "This works only for programs in a protected environment.\n"
+msgstr "Isto só funciona para programas em um ambiente protegido.\n"
+
+#: dlls/kernelbase/winerror.mc:6854
+msgid "This is not possible for programs in a protected environment.\n"
+msgstr "Isto não é possível para programas em um ambiente protegido.\n"
+
+#: dlls/kernelbase/winerror.mc:6861 dlls/kernelbase/winerror.mc:6868
+#: dlls/kernelbase/winerror.mc:6889 dlls/kernelbase/winerror.mc:6924
+#: dlls/kernelbase/winerror.mc:6945 dlls/kernelbase/winerror.mc:6966
+#: dlls/kernelbase/winerror.mc:6973
+msgid "The medium is not available or cannot be used.\n"
+msgstr "A mídia não está disponível ou não pode ser usada.\n"
+
+#: dlls/kernelbase/winerror.mc:6875
+msgid "There is nothing inside.\n"
+msgstr "Não há nada dentro.\n"
+
+#: dlls/kernelbase/winerror.mc:6882
+msgid "There is still something inside.\n"
+msgstr "Ainda há algo dentro.\n"
+
+#: dlls/kernelbase/winerror.mc:6896
+msgid "This is switched off.\n"
+msgstr "Isto está desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:6910 dlls/kernelbase/winerror.mc:13882
+msgid "An error occurred in the database.\n"
+msgstr "Ocorreu um erro no banco de dados.\n"
+
+#: dlls/kernelbase/winerror.mc:6917
+msgid "There is no room left in the database.\n"
+msgstr "O banco de dados está cheio.\n"
+
+#: dlls/kernelbase/winerror.mc:6938
+msgid "This operation is not allowed.\n"
+msgstr "Esta operação não é permitida.\n"
+
+#: dlls/kernelbase/winerror.mc:6959
+msgid ""
+"The request was turned down by an administrator or by a rule of the system.\n"
+msgstr ""
+"A solicitação foi rejeitada por um administrador ou por uma regra do "
+"sistema.\n"
+
+#: dlls/kernelbase/winerror.mc:6980 dlls/kernelbase/winerror.mc:8058
+msgid "The message is too long.\n"
+msgstr "A mensagem é longa demais.\n"
+
+#: dlls/kernelbase/winerror.mc:6987
+msgid "The file is not stored on this computer at the moment.\n"
+msgstr "O arquivo não está armazenado neste computador no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:6994
+msgid "The file or folder is not a link.\n"
+msgstr "O arquivo ou a pasta não é um link.\n"
+
+#: dlls/kernelbase/winerror.mc:7001 dlls/kernelbase/winerror.mc:7008
+#: dlls/kernelbase/winerror.mc:7015 dlls/kernelbase/winerror.mc:7022
+msgid "The data of the link are not valid.\n"
+msgstr "Os dados do link não são válidos.\n"
+
+#: dlls/kernelbase/winerror.mc:7043 dlls/kernelbase/winerror.mc:7050
+#: dlls/kernelbase/winerror.mc:7057 dlls/kernelbase/winerror.mc:7071
+#: dlls/kernelbase/winerror.mc:7078
+msgid "Secure Boot does not allow this.\n"
+msgstr "A Inicialização Segura não permite isso.\n"
+
+#: dlls/kernelbase/winerror.mc:7064
+msgid "Secure Boot is not switched on.\n"
+msgstr "A Inicialização Segura não está ativada.\n"
+
+#: dlls/kernelbase/winerror.mc:7106
+msgid "The object cannot be changed.\n"
+msgstr "O objeto não pode ser alterado.\n"
+
+#: dlls/kernelbase/winerror.mc:7113 dlls/kernelbase/winerror.mc:7120
+#: dlls/kernelbase/winerror.mc:7127 dlls/kernelbase/winerror.mc:7134
+#: dlls/kernelbase/winerror.mc:7148 dlls/kernelbase/winerror.mc:7162
+msgid "The program was blocked by the protection against unwanted programs.\n"
+msgstr "O programa foi bloqueado pela proteção contra programas indesejados.\n"
+
+#: dlls/kernelbase/winerror.mc:7141 dlls/kernelbase/winerror.mc:7155
+#: dlls/kernelbase/winerror.mc:9948 dlls/kernelbase/winerror.mc:9955
+msgid "It could not be checked whether the program is trusted.\n"
+msgstr "Não foi possível verificar se o programa é confiável.\n"
+
+#: dlls/kernelbase/winerror.mc:7197 dlls/kernelbase/winerror.mc:17802
+#: dlls/kernelbase/winerror.mc:17809 dlls/kernelbase/winerror.mc:18320
+#: dlls/kernelbase/winerror.mc:18327 dlls/kernelbase/winerror.mc:18334
+#: dlls/kernelbase/winerror.mc:18341 dlls/kernelbase/winerror.mc:18369
+#: dlls/kernelbase/winerror.mc:18376 dlls/kernelbase/winerror.mc:18747
+#: dlls/kernelbase/winerror.mc:18754 dlls/mferror/mferror.mc:741
+#: dlls/mferror/mferror.mc:769
+msgid "The object is not in the right state for this.\n"
+msgstr "O objeto não está no estado certo para isso.\n"
+
+#: dlls/kernelbase/winerror.mc:7211 dlls/kernelbase/winerror.mc:14568
+#: dlls/kernelbase/winerror.mc:14806
+msgid "Encrypting the data has failed.\n"
+msgstr "Não foi possível criptografar os dados.\n"
+
+#: dlls/kernelbase/winerror.mc:7218 dlls/kernelbase/winerror.mc:14512
+#: dlls/kernelbase/winerror.mc:14813
+msgid "Decrypting the data has failed.\n"
+msgstr "Não foi possível descriptografar os dados.\n"
+
+#: dlls/kernelbase/winerror.mc:7225
+msgid "The file is encrypted.\n"
+msgstr "O arquivo está criptografado.\n"
+
+#: dlls/kernelbase/winerror.mc:7253
+msgid "The user has no key for encrypted files.\n"
+msgstr "O usuário não tem chave para arquivos criptografados.\n"
+
+#: dlls/kernelbase/winerror.mc:7260
+msgid "This file is stored without encryption.\n"
+msgstr "O arquivo não está criptografado.\n"
+
+#: dlls/kernelbase/winerror.mc:7267
+msgid "The file may only be read.\n"
+msgstr "O arquivo é somente leitura.\n"
+
+#: dlls/kernelbase/winerror.mc:7344
+msgid "The list of the computers in the network is not available.\n"
+msgstr "A lista de computadores da rede não está disponível.\n"
+
+#: dlls/kernelbase/winerror.mc:7351 dlls/kernelbase/winerror.mc:13581
+msgid "The log of the transactions is full.\n"
+msgstr "O log de transações está cheio.\n"
+
+#: dlls/kernelbase/winerror.mc:7358 dlls/kernelbase/winerror.mc:7400
+#: dlls/kernelbase/winerror.mc:7407 dlls/kernelbase/winerror.mc:13497
+#: dlls/kernelbase/winerror.mc:13854 dlls/kernelbase/winerror.mc:16773
+msgid "There is no transaction.\n"
+msgstr "Não há nenhuma transação.\n"
+
+#: dlls/kernelbase/winerror.mc:7365 dlls/kernelbase/winerror.mc:7379
+#: dlls/kernelbase/winerror.mc:13574 dlls/kernelbase/winerror.mc:13686
+#: dlls/kernelbase/winerror.mc:13756
+msgid "The transaction was aborted.\n"
+msgstr "A transação foi anulada.\n"
+
+#: dlls/kernelbase/winerror.mc:7372 dlls/kernelbase/winerror.mc:7386
+#: dlls/kernelbase/winerror.mc:13511 dlls/kernelbase/winerror.mc:13518
+#: dlls/kernelbase/winerror.mc:13525 dlls/kernelbase/winerror.mc:13546
+#: dlls/kernelbase/winerror.mc:13714 dlls/kernelbase/winerror.mc:13721
+#: dlls/kernelbase/winerror.mc:13728 dlls/kernelbase/winerror.mc:13735
+#: dlls/kernelbase/winerror.mc:13742 dlls/kernelbase/winerror.mc:13749
+#: dlls/kernelbase/winerror.mc:13917 dlls/kernelbase/winerror.mc:13924
+msgid "The transaction does not allow this at the moment.\n"
+msgstr "A transação não permite isso no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:7393 dlls/kernelbase/winerror.mc:7414
+#: dlls/kernelbase/winerror.mc:7428 dlls/kernelbase/winerror.mc:13588
+#: dlls/kernelbase/winerror.mc:13637 dlls/kernelbase/winerror.mc:13672
+#: dlls/kernelbase/winerror.mc:13679 dlls/kernelbase/winerror.mc:13805
+msgid "The transaction service is not available.\n"
+msgstr "O serviço de transações não está disponível.\n"
+
+#: dlls/kernelbase/winerror.mc:7421
+msgid "The file is being used by a transaction.\n"
+msgstr "O arquivo está sendo usado por uma transação.\n"
+
+#: dlls/kernelbase/winerror.mc:7435 dlls/kernelbase/winerror.mc:7442
+#: dlls/kernelbase/winerror.mc:7449 dlls/kernelbase/winerror.mc:7456
+#: dlls/kernelbase/winerror.mc:7484
+msgid "This is not possible inside a transaction.\n"
+msgstr "Isto não é possível dentro de uma transação.\n"
+
+#: dlls/kernelbase/winerror.mc:7463
+msgid ""
+"The file was damaged and has been repaired. Some of its data may be lost.\n"
+msgstr ""
+"O arquivo estava danificado e foi reparado. Alguns dados podem ter sido "
+"perdidos.\n"
+
+#: dlls/kernelbase/winerror.mc:7470
+msgid "The disk has damaged places.\n"
+msgstr "O disco tem áreas danificadas.\n"
+
+#: dlls/kernelbase/winerror.mc:7491 dlls/kernelbase/winerror.mc:7505
+msgid "There is no session with this name or number.\n"
+msgstr "Não há sessão com este nome ou número.\n"
+
+#: dlls/kernelbase/winerror.mc:7498
+msgid "The session is being closed.\n"
+msgstr "A sessão está sendo fechada.\n"
+
+#: dlls/kernelbase/winerror.mc:7512 dlls/kernelbase/winerror.mc:7519
+#: dlls/kernelbase/winerror.mc:7659 dlls/kernelbase/winerror.mc:7666
+msgid "The session is in use.\n"
+msgstr "A sessão está em uso.\n"
+
+#: dlls/kernelbase/winerror.mc:7526 dlls/kernelbase/winerror.mc:7554
+#: dlls/kernelbase/winerror.mc:7561 dlls/kernelbase/winerror.mc:17102
+#: dlls/kernelbase/winerror.mc:17858
+msgid "This is not possible in the remote session.\n"
+msgstr "Isto não é possível na sessão remota.\n"
+
+#: dlls/kernelbase/winerror.mc:7533 dlls/kernelbase/winerror.mc:7673
+msgid "This account is not allowed to use remote sessions.\n"
+msgstr "Esta conta não tem permissão para usar sessões remotas.\n"
+
+#: dlls/kernelbase/winerror.mc:7540 dlls/kernelbase/winerror.mc:14596
+msgid "This works only for the user who sits at the computer.\n"
+msgstr "Isto só funciona para o usuário que está no computador.\n"
+
+#: dlls/kernelbase/winerror.mc:7547 dlls/kernelbase/winerror.mc:7694
+#: dlls/kernelbase/winerror.mc:17508 dlls/kernelbase/winerror.mc:17543
+msgid "The remote session was disconnected.\n"
+msgstr "A sessão remota foi desconectada.\n"
+
+#: dlls/kernelbase/winerror.mc:7568 dlls/kernelbase/winerror.mc:7582
+#: dlls/kernelbase/winerror.mc:7589 dlls/kernelbase/winerror.mc:7631
+#: dlls/kernelbase/winerror.mc:7638
+msgid "The session cannot be controlled from another place.\n"
+msgstr "A sessão não pode ser controlada de outro lugar.\n"
+
+#: dlls/kernelbase/winerror.mc:7596 dlls/kernelbase/winerror.mc:7603
+#: dlls/kernelbase/winerror.mc:7610 dlls/kernelbase/winerror.mc:7617
+#: dlls/kernelbase/winerror.mc:7624
+msgid "There is no valid license for the remote session.\n"
+msgstr "Não há licença válida para a sessão remota.\n"
+
+#: dlls/kernelbase/winerror.mc:7645
+msgid "Signing in is switched off at the moment.\n"
+msgstr "O logon está desativado no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:7652
+msgid "The remote session requires stronger encryption.\n"
+msgstr "A sessão remota exige uma criptografia mais forte.\n"
+
+#: dlls/kernelbase/winerror.mc:7680
+msgid "The drives of the other computer are connected.\n"
+msgstr "As unidades do outro computador estão conectadas.\n"
+
+#: dlls/kernelbase/winerror.mc:7687
+msgid "The drives of the other computer were disconnected.\n"
+msgstr "As unidades do outro computador foram desconectadas.\n"
+
+#: dlls/kernelbase/winerror.mc:7701 dlls/kernelbase/winerror.mc:7708
+#: dlls/kernelbase/winerror.mc:7757
+msgid "The directory service cannot be reached.\n"
+msgstr "O serviço de diretório não pode ser alcançado.\n"
+
+#: dlls/kernelbase/winerror.mc:7715 dlls/kernelbase/winerror.mc:7722
+#: dlls/kernelbase/winerror.mc:7729 dlls/kernelbase/winerror.mc:7750
+#: dlls/kernelbase/winerror.mc:7764 dlls/kernelbase/winerror.mc:7785
+#: dlls/kernelbase/winerror.mc:7799 dlls/kernelbase/winerror.mc:7806
+msgid "The directory service has reported an error.\n"
+msgstr "O serviço de diretório informou um erro.\n"
+
+#: dlls/kernelbase/winerror.mc:7743 dlls/kernelbase/winerror.mc:7778
+#: dlls/kernelbase/winerror.mc:12783
+msgid "The name of the object is not written correctly.\n"
+msgstr "O nome do objeto não está escrito corretamente.\n"
+
+#: dlls/kernelbase/winerror.mc:7813 dlls/kernelbase/winerror.mc:15919
+msgid "The server was not found.\n"
+msgstr "O servidor não foi encontrado.\n"
+
+#: dlls/kernelbase/winerror.mc:7820
+msgid "You may not add any more computers to the domain.\n"
+msgstr "Você não pode adicionar mais computadores ao domínio.\n"
+
+#: dlls/kernelbase/winerror.mc:7827 dlls/kernelbase/winerror.mc:7834
+#: dlls/kernelbase/winerror.mc:7939
+msgid "The name server has reported an error.\n"
+msgstr "O servidor de nomes informou um erro.\n"
+
+#: dlls/kernelbase/winerror.mc:7848 dlls/kernelbase/winerror.mc:7855
+msgid "The name server has refused the query.\n"
+msgstr "O servidor de nomes recusou a consulta.\n"
+
+#: dlls/kernelbase/winerror.mc:7862 dlls/kernelbase/winerror.mc:7869
+#: dlls/kernelbase/winerror.mc:7876 dlls/kernelbase/winerror.mc:7883
+#: dlls/kernelbase/winerror.mc:7890 dlls/kernelbase/winerror.mc:7897
+#: dlls/kernelbase/winerror.mc:7904 dlls/kernelbase/winerror.mc:7911
+msgid "The name server has refused the change.\n"
+msgstr "O servidor de nomes recusou a alteração.\n"
+
+#: dlls/kernelbase/winerror.mc:7918 dlls/kernelbase/winerror.mc:7995
+msgid "The name server has no such entry for this name.\n"
+msgstr "O servidor de nomes não tem essa entrada para este nome.\n"
+
+#: dlls/kernelbase/winerror.mc:7925 dlls/kernelbase/winerror.mc:7946
+msgid "The answer of the name server is not valid.\n"
+msgstr "A resposta do servidor de nomes não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:7932
+msgid "The name server has not answered.\n"
+msgstr "O servidor de nomes não respondeu.\n"
+
+#: dlls/kernelbase/winerror.mc:7953 dlls/kernelbase/winerror.mc:10410
+#: dlls/kernelbase/winerror.mc:11257
+msgid "The call has not finished yet.\n"
+msgstr "A chamada ainda não terminou.\n"
+
+#: dlls/kernelbase/winerror.mc:7960
+msgid "This is not a valid IP address.\n"
+msgstr "O endereço IP não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:7974 dlls/kernelbase/winerror.mc:7981
+#: dlls/kernelbase/winerror.mc:7988
+msgid "The network name contains characters that are not allowed.\n"
+msgstr "O nome de rede contém caracteres não permitidos.\n"
+
+#: dlls/kernelbase/winerror.mc:8009
+msgid "TCP/IP is not installed.\n"
+msgstr "O TCP/IP não está instalado.\n"
+
+#: dlls/kernelbase/winerror.mc:8016
+msgid "No name servers are set on this computer.\n"
+msgstr "Não há servidores de nomes configurados neste computador.\n"
+
+#: dlls/kernelbase/winerror.mc:8023 dlls/mferror/mferror.mc:748
+msgid "The operation cannot be finished at once.\n"
+msgstr "A operação não pode ser concluída imediatamente.\n"
+
+#: dlls/kernelbase/winerror.mc:8030
+msgid "Another call is still waiting for the network.\n"
+msgstr "Outra chamada ainda está esperando pela rede.\n"
+
+#: dlls/kernelbase/winerror.mc:8044
+msgid "This is not a socket.\n"
+msgstr "Isto não é um soquete.\n"
+
+#: dlls/kernelbase/winerror.mc:8051
+msgid "The address of the destination is missing.\n"
+msgstr "Falta o endereço de destino.\n"
+
+#: dlls/kernelbase/winerror.mc:8065
+msgid "The protocol does not fit this kind of socket.\n"
+msgstr "O protocolo não é adequado para este tipo de soquete.\n"
+
+#: dlls/kernelbase/winerror.mc:8072
+msgid "This option is not known.\n"
+msgstr "Esta opção não é conhecida.\n"
+
+#: dlls/kernelbase/winerror.mc:8079 dlls/kernelbase/winerror.mc:8086
+#: dlls/kernelbase/winerror.mc:8100
+msgid "This protocol is not supported.\n"
+msgstr "Este protocolo não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:8107
+msgid "The address does not fit the protocol.\n"
+msgstr "O endereço não corresponde ao protocolo.\n"
+
+#: dlls/kernelbase/winerror.mc:8114
+msgid "This address or port is already in use.\n"
+msgstr "Este endereço ou porta já está em uso.\n"
+
+#: dlls/kernelbase/winerror.mc:8121
+msgid "The network is not working.\n"
+msgstr "A rede não está funcionando.\n"
+
+#: dlls/kernelbase/winerror.mc:8135
+msgid "The connection was lost, because the other side no longer answers.\n"
+msgstr "A conexão foi perdida, porque o outro lado não responde mais.\n"
+
+#: dlls/kernelbase/winerror.mc:8142
+msgid "The connection was closed by this computer.\n"
+msgstr "A conexão foi fechada por este computador.\n"
+
+#: dlls/kernelbase/winerror.mc:8149
+msgid "There is no memory left for network data.\n"
+msgstr "Não há mais memória para dados de rede.\n"
+
+#: dlls/kernelbase/winerror.mc:8156
+msgid "The socket is already connected.\n"
+msgstr "O soquete já está conectado.\n"
+
+#: dlls/kernelbase/winerror.mc:8163
+msgid "The socket is not connected.\n"
+msgstr "O soquete não está conectado.\n"
+
+#: dlls/kernelbase/winerror.mc:8170
+msgid "The connection was already closed in this direction.\n"
+msgstr "A conexão já foi fechada neste sentido.\n"
+
+#: dlls/kernelbase/winerror.mc:8184 dlls/kernelbase/winerror.mc:16311
+#: dlls/kernelbase/winerror.mc:16318 dlls/kernelbase/winerror.mc:16325
+msgid "The other computer did not answer in time.\n"
+msgstr "O outro computador não respondeu a tempo.\n"
+
+#: dlls/kernelbase/winerror.mc:8191
+msgid "The name refers to itself in a circle.\n"
+msgstr "O nome refere-se a si mesmo em círculo.\n"
+
+#: dlls/kernelbase/winerror.mc:8247 dlls/kernelbase/winerror.mc:8254
+msgid "The file on the other computer can no longer be reached.\n"
+msgstr "O arquivo no outro computador não está mais acessível.\n"
+
+#: dlls/kernelbase/winerror.mc:8261
+msgid "The network is not ready yet.\n"
+msgstr "A rede ainda não está pronta.\n"
+
+#: dlls/kernelbase/winerror.mc:8268
+msgid "This version of Windows Sockets is not supported.\n"
+msgstr "Esta versão do Windows Sockets não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:8275
+msgid "The program has not started Windows Sockets.\n"
+msgstr "O programa não iniciou o Windows Sockets.\n"
+
+#: dlls/kernelbase/winerror.mc:8282 dlls/mferror/mferror.mc:1042
+msgid "The other side has closed the connection.\n"
+msgstr "O outro lado fechou a conexão.\n"
+
+#: dlls/kernelbase/winerror.mc:8296 dlls/kernelbase/winerror.mc:8352
+#: dlls/kernelbase/winerror.mc:17347 dlls/kernelbase/winerror.mc:18726
+msgid "The call was canceled.\n"
+msgstr "A chamada foi cancelada.\n"
+
+#: dlls/kernelbase/winerror.mc:8303 dlls/kernelbase/winerror.mc:8310
+#: dlls/kernelbase/winerror.mc:8317
+msgid "A part of the network software could not be started.\n"
+msgstr "Não foi possível iniciar uma parte do software de rede.\n"
+
+#: dlls/kernelbase/winerror.mc:8324 dlls/kernelbase/winerror.mc:11110
+#: dlls/kernelbase/winerror.mc:17725 dlls/kernelbase/winerror.mc:18607
+#: dlls/kernelbase/winerror.mc:18915
+msgid "A call to the system has failed.\n"
+msgstr "Uma chamada ao sistema falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:8359
+msgid "The query was refused.\n"
+msgstr "A consulta foi recusada.\n"
+
+#: dlls/kernelbase/winerror.mc:8366 dlls/kernelbase/winerror.mc:8373
+#: dlls/kernelbase/winerror.mc:8380 dlls/kernelbase/winerror.mc:8387
+#: dlls/kernelbase/winerror.mc:8394
+msgid "The reservation of network bandwidth has changed.\n"
+msgstr "A reserva de largura de banda da rede mudou.\n"
+
+#: dlls/kernelbase/winerror.mc:8401 dlls/kernelbase/winerror.mc:8408
+#: dlls/kernelbase/winerror.mc:8415 dlls/kernelbase/winerror.mc:8422
+#: dlls/kernelbase/winerror.mc:8429 dlls/kernelbase/winerror.mc:8436
+#: dlls/kernelbase/winerror.mc:8443 dlls/kernelbase/winerror.mc:8450
+#: dlls/kernelbase/winerror.mc:8457 dlls/kernelbase/winerror.mc:8464
+#: dlls/kernelbase/winerror.mc:8471 dlls/kernelbase/winerror.mc:8478
+#: dlls/kernelbase/winerror.mc:8485 dlls/kernelbase/winerror.mc:8492
+#: dlls/kernelbase/winerror.mc:8499 dlls/kernelbase/winerror.mc:8506
+#: dlls/kernelbase/winerror.mc:8513 dlls/kernelbase/winerror.mc:8520
+#: dlls/kernelbase/winerror.mc:8527 dlls/kernelbase/winerror.mc:8534
+#: dlls/kernelbase/winerror.mc:8541 dlls/kernelbase/winerror.mc:8548
+msgid "Network bandwidth could not be reserved.\n"
+msgstr "Não foi possível reservar largura de banda da rede.\n"
+
+#: dlls/kernelbase/winerror.mc:8555
+msgid "No secure name was found for the computer.\n"
+msgstr "Nenhum nome seguro foi encontrado para o computador.\n"
+
+#: dlls/kernelbase/winerror.mc:8562
+msgid "The security rule for this name could not be added.\n"
+msgstr "Não foi possível adicionar a regra de segurança para este nome.\n"
+
+#: dlls/kernelbase/winerror.mc:8569 dlls/kernelbase/winerror.mc:8618
+#: dlls/kernelbase/winerror.mc:8632
+msgid "The manifest does not contain this information.\n"
+msgstr "O manifesto não contém esta informação.\n"
+
+#: dlls/kernelbase/winerror.mc:8576 dlls/kernelbase/winerror.mc:8583
+#: dlls/kernelbase/winerror.mc:8625
+msgid ""
+"The program cannot start, because the list of the libraries it needs is "
+"wrong.\n"
+msgstr ""
+"O programa não pode ser iniciado, porque a lista das bibliotecas necessárias "
+"está errada.\n"
+
+#: dlls/kernelbase/winerror.mc:8590 dlls/kernelbase/winerror.mc:8674
+#: dlls/kernelbase/winerror.mc:8681 dlls/kernelbase/winerror.mc:9122
+msgid "A library the program needs is not installed.\n"
+msgstr "Uma biblioteca de que o programa precisa não está instalada.\n"
+
+#: dlls/kernelbase/winerror.mc:8597 dlls/kernelbase/winerror.mc:8604
+#: dlls/kernelbase/winerror.mc:8653 dlls/kernelbase/winerror.mc:8660
+#: dlls/kernelbase/winerror.mc:8667 dlls/kernelbase/winerror.mc:8688
+#: dlls/kernelbase/winerror.mc:8695 dlls/kernelbase/winerror.mc:8702
+#: dlls/kernelbase/winerror.mc:8765 dlls/kernelbase/winerror.mc:9108
+#: dlls/kernelbase/winerror.mc:9115 dlls/kernelbase/winerror.mc:9185
+#: dlls/kernelbase/winerror.mc:9192 dlls/kernelbase/winerror.mc:9199
+#: dlls/kernelbase/winerror.mc:9206 dlls/kernelbase/winerror.mc:9213
+#: dlls/kernelbase/winerror.mc:9234 dlls/kernelbase/winerror.mc:9241
+#: dlls/kernelbase/winerror.mc:9248 dlls/kernelbase/winerror.mc:9255
+#: dlls/kernelbase/winerror.mc:9269
+msgid "The manifest contains an error.\n"
+msgstr "O manifesto contém um erro.\n"
+
+#: dlls/kernelbase/winerror.mc:8611 dlls/kernelbase/winerror.mc:8639
+#: dlls/kernelbase/winerror.mc:8646 dlls/kernelbase/winerror.mc:9129
+#: dlls/kernelbase/winerror.mc:9143 dlls/kernelbase/winerror.mc:9150
+#: dlls/kernelbase/winerror.mc:9157 dlls/kernelbase/winerror.mc:9164
+#: dlls/kernelbase/winerror.mc:9171 dlls/kernelbase/winerror.mc:9178
+msgid "The activation context is used in a wrong way.\n"
+msgstr "O contexto de ativação é usado de forma errada.\n"
+
+#: dlls/kernelbase/winerror.mc:8709 dlls/kernelbase/winerror.mc:8716
+#: dlls/kernelbase/winerror.mc:8723 dlls/kernelbase/winerror.mc:8730
+#: dlls/kernelbase/winerror.mc:8737 dlls/kernelbase/winerror.mc:8744
+#: dlls/kernelbase/winerror.mc:8751 dlls/kernelbase/winerror.mc:9297
+msgid "The manifest contains the same entry twice.\n"
+msgstr "O manifesto contém a mesma entrada duas vezes.\n"
+
+#: dlls/kernelbase/winerror.mc:8758 dlls/kernelbase/winerror.mc:9080
+#: dlls/kernelbase/winerror.mc:9087 dlls/kernelbase/winerror.mc:9094
+#: dlls/kernelbase/winerror.mc:9101 dlls/kernelbase/winerror.mc:9136
+#: dlls/kernelbase/winerror.mc:9220 dlls/kernelbase/winerror.mc:9227
+#: dlls/kernelbase/winerror.mc:9262 dlls/kernelbase/winerror.mc:9276
+#: dlls/kernelbase/winerror.mc:9283 dlls/kernelbase/winerror.mc:9290
+msgid "Files of the shared libraries are damaged or missing.\n"
+msgstr ""
+"Arquivos das bibliotecas compartilhadas estão danificados ou ausentes.\n"
+
+#: dlls/kernelbase/winerror.mc:9304 dlls/kernelbase/winerror.mc:9346
+#: dlls/kernelbase/winerror.mc:9486
+msgid "This event log does not exist.\n"
+msgstr "Este log de eventos não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:9311 dlls/kernelbase/winerror.mc:9360
+#: dlls/kernelbase/winerror.mc:9367 dlls/kernelbase/winerror.mc:9374
+#: dlls/kernelbase/winerror.mc:9381 dlls/kernelbase/winerror.mc:9388
+#: dlls/kernelbase/winerror.mc:9395 dlls/kernelbase/winerror.mc:9402
+#: dlls/kernelbase/winerror.mc:9409 dlls/kernelbase/winerror.mc:9416
+#: dlls/kernelbase/winerror.mc:9500 dlls/kernelbase/winerror.mc:12986
+#: dlls/kernelbase/winerror.mc:12993
+msgid "The query is not written correctly.\n"
+msgstr "A consulta contém um erro.\n"
+
+#: dlls/kernelbase/winerror.mc:9318 dlls/kernelbase/winerror.mc:9325
+#: dlls/kernelbase/winerror.mc:9423 dlls/kernelbase/winerror.mc:9430
+#: dlls/kernelbase/winerror.mc:9437 dlls/kernelbase/winerror.mc:9444
+#: dlls/kernelbase/winerror.mc:9451 dlls/kernelbase/winerror.mc:9458
+#: dlls/kernelbase/winerror.mc:9465
+msgid "There is no description of this event.\n"
+msgstr "Não há descrição para este evento.\n"
+
+#: dlls/kernelbase/winerror.mc:9332 dlls/kernelbase/winerror.mc:9493
+msgid "The source of the event is not known or is switched off.\n"
+msgstr "A origem do evento não é conhecida ou está desativada.\n"
+
+#: dlls/kernelbase/winerror.mc:9339 dlls/kernelbase/winerror.mc:9353
+msgid "The data of the event are not valid.\n"
+msgstr "Os dados do evento não são válidos.\n"
+
+#: dlls/kernelbase/winerror.mc:9507 dlls/kernelbase/winerror.mc:9542
+msgid "The file with the texts of this language was not found.\n"
+msgstr "O arquivo com os textos deste idioma não foi encontrado.\n"
+
+#: dlls/kernelbase/winerror.mc:9514 dlls/kernelbase/winerror.mc:9521
+msgid "The file with the texts of a language is not valid.\n"
+msgstr "O arquivo com os textos de um idioma não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:9528 dlls/kernelbase/winerror.mc:9535
+#: dlls/kernelbase/winerror.mc:9563
+msgid "This is not a valid name of a language.\n"
+msgstr "Este não é um nome de idioma válido.\n"
+
+#: dlls/kernelbase/winerror.mc:9549 dlls/kernelbase/winerror.mc:10459
+#: dlls/kernelbase/winerror.mc:10662 dlls/kernelbase/winerror.mc:17767
+msgid "The operation was ended early.\n"
+msgstr "A operação foi encerrada antes do fim.\n"
+
+#: dlls/kernelbase/winerror.mc:9556
+msgid "This language is not installed.\n"
+msgstr "Este idioma não está instalado.\n"
+
+#: dlls/kernelbase/winerror.mc:9570 dlls/kernelbase/winerror.mc:9591
+#: dlls/kernelbase/winerror.mc:9598 dlls/kernelbase/winerror.mc:9626
+#: dlls/kernelbase/winerror.mc:9633
+msgid "The program does not contain this text or picture.\n"
+msgstr "O programa não contém este texto ou imagem.\n"
+
+#: dlls/kernelbase/winerror.mc:9577 dlls/kernelbase/winerror.mc:9584
+#: dlls/kernelbase/winerror.mc:9619
+msgid "The file with the texts and pictures of the program is not valid.\n"
+msgstr "O arquivo com os textos e imagens do programa não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:9640 dlls/kernelbase/winerror.mc:9647
+#: dlls/kernelbase/winerror.mc:9654 dlls/kernelbase/winerror.mc:9675
+#: dlls/kernelbase/winerror.mc:9682 dlls/kernelbase/winerror.mc:19076
+#: dlls/kernelbase/winerror.mc:19083 dlls/kernelbase/winerror.mc:19090
+#: dlls/kernelbase/winerror.mc:19104 dlls/kernelbase/winerror.mc:19111
+#: dlls/kernelbase/winerror.mc:19118 dlls/kernelbase/winerror.mc:19125
+#: dlls/kernelbase/winerror.mc:19132 dlls/kernelbase/winerror.mc:19139
+#: dlls/kernelbase/winerror.mc:19146 dlls/kernelbase/winerror.mc:19167
+#: dlls/kernelbase/winerror.mc:19174 dlls/kernelbase/winerror.mc:19181
+#: dlls/kernelbase/winerror.mc:19202
+msgid "The communication with the monitor has failed.\n"
+msgstr "A comunicação com o monitor falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:9661 dlls/kernelbase/winerror.mc:9668
+#: dlls/kernelbase/winerror.mc:9689 dlls/kernelbase/winerror.mc:19069
+#: dlls/kernelbase/winerror.mc:19097 dlls/kernelbase/winerror.mc:19188
+#: dlls/kernelbase/winerror.mc:19195 dlls/kernelbase/winerror.mc:19209
+msgid "The monitor does not support this setting.\n"
+msgstr "O monitor não permite esta configuração.\n"
+
+#: dlls/kernelbase/winerror.mc:9703
+msgid "There is no such package.\n"
+msgstr "O pacote não foi encontrado.\n"
+
+#: dlls/kernelbase/winerror.mc:9717 dlls/kernelbase/winerror.mc:10039
+msgid "Another package that is needed for this one is missing.\n"
+msgstr "Falta outro pacote necessário para este.\n"
+
+#: dlls/kernelbase/winerror.mc:9731
+msgid "The package could not be downloaded.\n"
+msgstr "Não foi possível baixar o pacote.\n"
+
+#: dlls/kernelbase/winerror.mc:9738 dlls/kernelbase/winerror.mc:9899
+msgid "The app could not be registered.\n"
+msgstr "Não foi possível registrar o aplicativo.\n"
+
+#: dlls/kernelbase/winerror.mc:9745 dlls/kernelbase/winerror.mc:9766
+msgid "The app could not be removed.\n"
+msgstr "Não foi possível remover o aplicativo.\n"
+
+#: dlls/kernelbase/winerror.mc:9773
+msgid "The app is already installed.\n"
+msgstr "O aplicativo já está instalado.\n"
+
+#: dlls/kernelbase/winerror.mc:9780 dlls/kernelbase/winerror.mc:9794
+#: dlls/kernelbase/winerror.mc:9829 dlls/kernelbase/winerror.mc:9850
+#: dlls/kernelbase/winerror.mc:9857 dlls/kernelbase/winerror.mc:10060
+#: dlls/kernelbase/winerror.mc:10067
+msgid "The data about the installed apps are damaged.\n"
+msgstr "Os dados sobre os aplicativos instalados estão danificados.\n"
+
+#: dlls/kernelbase/winerror.mc:9787
+msgid "The computer does not meet the requirements of the app.\n"
+msgstr "O computador não atende aos requisitos do aplicativo.\n"
+
+#: dlls/kernelbase/winerror.mc:9808
+msgid "The app is being updated and cannot be opened at the moment.\n"
+msgstr "O aplicativo está sendo atualizado e não pode ser aberto no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:9822
+msgid "The app is running. It must be closed first.\n"
+msgstr "O aplicativo está em execução. É preciso fechá-lo primeiro.\n"
+
+#: dlls/kernelbase/winerror.mc:9836 dlls/kernelbase/winerror.mc:10018
+#: dlls/kernelbase/winerror.mc:10025 dlls/kernelbase/winerror.mc:10032
+#: dlls/kernelbase/winerror.mc:14246 dlls/kernelbase/winerror.mc:15632
+#: dlls/kernelbase/winerror.mc:15639 dlls/kernelbase/winerror.mc:15660
+msgid "The signature is not valid.\n"
+msgstr "A assinatura não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:9843
+msgid "A newer version of the app is already installed.\n"
+msgstr "Uma versão mais nova do aplicativo já está instalada.\n"
+
+#: dlls/kernelbase/winerror.mc:9864
+msgid "The service of the firewall is not running.\n"
+msgstr "O serviço do firewall não está em execução.\n"
+
+#: dlls/kernelbase/winerror.mc:9871 dlls/kernelbase/winerror.mc:9927
+msgid "The app could not be moved.\n"
+msgstr "Não foi possível mover o aplicativo.\n"
+
+#: dlls/kernelbase/winerror.mc:9878 dlls/kernelbase/winerror.mc:9885
+#: dlls/kernelbase/winerror.mc:9892 dlls/kernelbase/winerror.mc:9920
+#: dlls/kernelbase/winerror.mc:9976
+msgid "Apps cannot be installed on this drive.\n"
+msgstr "Não é possível instalar aplicativos nesta unidade.\n"
+
+#: dlls/kernelbase/winerror.mc:9906
+msgid "The app is made for a different processor.\n"
+msgstr "O aplicativo é feito para outro processador.\n"
+
+#: dlls/kernelbase/winerror.mc:9913 dlls/kernelbase/winerror.mc:9934
+#: dlls/kernelbase/winerror.mc:9941
+msgid "The app this addition belongs to must be installed first.\n"
+msgstr ""
+"É preciso instalar primeiro o aplicativo a que este complemento pertence.\n"
+
+#: dlls/kernelbase/winerror.mc:10046 dlls/kernelbase/winerror.mc:17165
+msgid "This app is not installed for the user.\n"
+msgstr "Este aplicativo não está instalado para o usuário.\n"
+
+#: dlls/kernelbase/winerror.mc:10053 dlls/kernelbase/winerror.mc:10074
+msgid "The program does not belong to an app package.\n"
+msgstr "O programa não pertence a um pacote de aplicativo.\n"
+
+#: dlls/kernelbase/winerror.mc:10081 dlls/kernelbase/winerror.mc:17186
+#: dlls/kernelbase/winerror.mc:17200
+msgid "The app could not be started.\n"
+msgstr "Não foi possível iniciar o aplicativo.\n"
+
+#: dlls/kernelbase/winerror.mc:10088 dlls/kernelbase/winerror.mc:10095
+#: dlls/kernelbase/winerror.mc:10102 dlls/kernelbase/winerror.mc:10109
+#: dlls/kernelbase/winerror.mc:10116 dlls/kernelbase/winerror.mc:10123
+#: dlls/kernelbase/winerror.mc:10130 dlls/kernelbase/winerror.mc:10137
+#: dlls/kernelbase/winerror.mc:10144 dlls/kernelbase/winerror.mc:10151
+#: dlls/kernelbase/winerror.mc:10158 dlls/kernelbase/winerror.mc:10165
+#: dlls/kernelbase/winerror.mc:10172 dlls/kernelbase/winerror.mc:10179
+#: dlls/kernelbase/winerror.mc:10186
+msgid "The settings of the app could not be read or saved.\n"
+msgstr "Não foi possível ler ou salvar as configurações do aplicativo.\n"
+
+#: dlls/kernelbase/winerror.mc:10193 dlls/kernelbase/winerror.mc:10200
+#: dlls/kernelbase/winerror.mc:10207 dlls/kernelbase/winerror.mc:10214
+msgid "A name or value in the settings of the app is too long.\n"
+msgstr "Um nome ou valor nas configurações do aplicativo é longo demais.\n"
+
+#: dlls/kernelbase/winerror.mc:10221
+msgid "This function is not available on this system.\n"
+msgstr "Esta função não está disponível neste sistema.\n"
+
+#: dlls/kernelbase/winerror.mc:10228 dlls/kernelbase/winerror.mc:10235
+#: dlls/kernelbase/winerror.mc:10242
+msgid "There is no license for this app.\n"
+msgstr "Não há licença para este aplicativo.\n"
+
+#: dlls/kernelbase/winerror.mc:10249 dlls/kernelbase/winerror.mc:10319
+msgid "The task is waiting to be started.\n"
+msgstr "A tarefa está esperando para ser iniciada.\n"
+
+#: dlls/kernelbase/winerror.mc:10256 dlls/kernelbase/winerror.mc:13322
+msgid "The task was started and is not finished yet.\n"
+msgstr "A tarefa está em execução.\n"
+
+#: dlls/kernelbase/winerror.mc:10263 dlls/kernelbase/winerror.mc:13364
+msgid "The task is switched off.\n"
+msgstr "A tarefa está desativada.\n"
+
+#: dlls/kernelbase/winerror.mc:10270
+msgid "So far the task was never started.\n"
+msgstr "A tarefa ainda não foi executada.\n"
+
+#: dlls/kernelbase/winerror.mc:10277
+msgid "The task will not run again.\n"
+msgstr "A tarefa não será executada novamente.\n"
+
+#: dlls/kernelbase/winerror.mc:10284 dlls/kernelbase/winerror.mc:10298
+#: dlls/kernelbase/winerror.mc:13182
+msgid "No time is set for the task.\n"
+msgstr "Nenhum horário está definido para a tarefa.\n"
+
+#: dlls/kernelbase/winerror.mc:10291
+msgid "The task was stopped by the user.\n"
+msgstr "A tarefa foi interrompida pelo usuário.\n"
+
+#: dlls/kernelbase/winerror.mc:10305
+msgid "The task is started by an event, not at a fixed time.\n"
+msgstr "A tarefa é iniciada por um evento, e não em um horário fixo.\n"
+
+#: dlls/kernelbase/winerror.mc:10312
+msgid "The task was set up, but its account may not be allowed to run it.\n"
+msgstr ""
+"A tarefa foi configurada, mas a conta dela talvez não tenha permissão para "
+"executá-la.\n"
+
+#: dlls/kernelbase/winerror.mc:10326 dlls/kernelbase/winerror.mc:10333
+#: dlls/kernelbase/winerror.mc:10340 dlls/kernelbase/winerror.mc:10382
+#: dlls/kernelbase/winerror.mc:10403
+msgid "The secure connection is still being established.\n"
+msgstr "A conexão segura ainda está sendo estabelecida.\n"
+
+#: dlls/kernelbase/winerror.mc:10347
+msgid ""
+"No server could be reached. The sign-in used the data stored on this "
+"computer.\n"
+msgstr ""
+"Nenhum servidor estava acessível. O logon usou os dados armazenados neste "
+"computador.\n"
+
+#: dlls/kernelbase/winerror.mc:10354 dlls/kernelbase/winerror.mc:14736
+msgid "The secure connection has ended.\n"
+msgstr "A conexão segura terminou.\n"
+
+#: dlls/kernelbase/winerror.mc:10368
+msgid "The other side wants to negotiate the encryption again.\n"
+msgstr "O outro lado quer negociar a criptografia de novo.\n"
+
+#: dlls/kernelbase/winerror.mc:10375 dlls/kernelbase/winerror.mc:15093
+msgid "There is no secure connection yet.\n"
+msgstr "Ainda não há conexão segura.\n"
+
+#: dlls/kernelbase/winerror.mc:10389
+msgid "The other side refuses to negotiate the encryption again.\n"
+msgstr "O outro lado se recusa a negociar a criptografia de novo.\n"
+
+#: dlls/kernelbase/winerror.mc:10396
+msgid "This is only one part of the message, more parts follow.\n"
+msgstr "Esta é apenas uma parte da mensagem, seguem-se outras partes.\n"
+
+#: dlls/kernelbase/winerror.mc:10480 dlls/kernelbase/winerror.mc:15254
+#: dlls/kernelbase/winerror.mc:15261
+msgid "The data needed for this operation are not there yet.\n"
+msgstr "Os dados necessários para esta operação ainda não estão disponíveis.\n"
+
+#: dlls/kernelbase/winerror.mc:10494
+msgid ""
+"The object was changed in the meantime, so the result is no longer valid.\n"
+msgstr ""
+"O objeto foi alterado nesse meio-tempo e o resultado não é mais válido.\n"
+
+#: dlls/kernelbase/winerror.mc:10501
+msgid "The object cannot change to this state.\n"
+msgstr "O objeto não pode passar para este estado.\n"
+
+#: dlls/kernelbase/winerror.mc:10508
+msgid "This function was called at a time when it is not allowed.\n"
+msgstr "Esta função foi chamada em um momento em que não é permitida.\n"
+
+#: dlls/kernelbase/winerror.mc:10515
+msgid "No type or namespace with this name was found in the metadata.\n"
+msgstr ""
+"Nenhum tipo ou espaço de nomes com este nome foi encontrado nos metadados.\n"
+
+#: dlls/kernelbase/winerror.mc:10522
+msgid "This name belongs to a namespace, not to a type.\n"
+msgstr "Este nome pertence a um espaço de nomes, não a um tipo.\n"
+
+#: dlls/kernelbase/winerror.mc:10529
+msgid "The name of the type is not written correctly.\n"
+msgstr "O nome do tipo não está escrito corretamente.\n"
+
+#: dlls/kernelbase/winerror.mc:10536
+msgid "The metadata file is damaged.\n"
+msgstr "O arquivo de metadados está danificado.\n"
+
+#: dlls/kernelbase/winerror.mc:10543
+msgid "The object is already closed.\n"
+msgstr "O objeto já está fechado.\n"
+
+#: dlls/kernelbase/winerror.mc:10550
+msgid "The object is being written to and cannot be used at the moment.\n"
+msgstr "O objeto está sendo gravado e não pode ser usado no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:10557
+msgid "No changes are possible while a change is being reported.\n"
+msgstr ""
+"Não é possível fazer alterações enquanto uma alteração está sendo "
+"comunicada.\n"
+
+#: dlls/kernelbase/winerror.mc:10564
+msgid "No text was found for this error.\n"
+msgstr "Nenhum texto foi encontrado para este erro.\n"
+
+#: dlls/kernelbase/winerror.mc:10571
+msgid "The text does not end with a null character.\n"
+msgstr "O texto não termina com um caractere nulo.\n"
+
+#: dlls/kernelbase/winerror.mc:10578
+msgid "No function can be assigned here at this time.\n"
+msgstr "No momento, nenhuma função pode ser atribuída aqui.\n"
+
+#: dlls/kernelbase/winerror.mc:10585
+msgid "The operation was not started correctly.\n"
+msgstr "A operação não foi iniciada corretamente.\n"
+
+#: dlls/kernelbase/winerror.mc:10592 dlls/kernelbase/winerror.mc:13980
+msgid "The program is closing and no longer accepts this request.\n"
+msgstr "O programa está sendo fechado e não aceita mais esta solicitação.\n"
+
+#: dlls/kernelbase/winerror.mc:10599
+msgid "The program's window is closing and no longer accepts this request.\n"
+msgstr ""
+"A janela do programa está sendo fechada e não aceita mais esta solicitação.\n"
+
+#: dlls/kernelbase/winerror.mc:10606
+msgid "The object must be usable from every thread.\n"
+msgstr "O objeto precisa poder ser usado por qualquer thread.\n"
+
+#: dlls/kernelbase/winerror.mc:10613
+msgid "This object can only be created in the thread of a window.\n"
+msgstr "Este objeto só pode ser criado na thread de uma janela.\n"
+
+#: dlls/kernelbase/winerror.mc:10620
+msgid "The object is final and can no longer be changed.\n"
+msgstr "O objeto é definitivo e não pode mais ser alterado.\n"
+
+#: dlls/kernelbase/winerror.mc:10627
+msgid ""
+"A call to another thread was blocked, because both would have waited for "
+"each other forever.\n"
+msgstr ""
+"Uma chamada a outra thread foi bloqueada, porque ambas esperariam uma pela "
+"outra para sempre.\n"
+
+#: dlls/kernelbase/winerror.mc:10634
+msgid ""
+"A Store app is not allowed to start a server that runs with full rights.\n"
+msgstr ""
+"Um aplicativo da Loja não tem permissão para iniciar um servidor executado "
+"com direitos totais.\n"
+
+#: dlls/kernelbase/winerror.mc:10641
+msgid "This program is not allowed to start the server of a Store app.\n"
+msgstr ""
+"Este programa não tem permissão para iniciar o servidor de um aplicativo da "
+"Loja.\n"
+
+#: dlls/kernelbase/winerror.mc:10669 dlls/kernelbase/winerror.mc:10676
+#: dlls/kernelbase/winerror.mc:10683 dlls/kernelbase/winerror.mc:10690
+#: dlls/kernelbase/winerror.mc:10697 dlls/kernelbase/winerror.mc:10704
+#: dlls/kernelbase/winerror.mc:10711
+msgid "COM could not be started.\n"
+msgstr "Não foi possível iniciar o COM.\n"
+
+#: dlls/kernelbase/winerror.mc:10718
+msgid "COM does not accept the program's own memory management.\n"
+msgstr "O COM não aceita o gerenciamento de memória próprio do programa.\n"
+
+#: dlls/kernelbase/winerror.mc:10725 dlls/kernelbase/winerror.mc:10732
+#: dlls/kernelbase/winerror.mc:10739 dlls/kernelbase/winerror.mc:10746
+msgid "The service behind COM could not be started.\n"
+msgstr "Não foi possível iniciar o serviço do COM.\n"
+
+#: dlls/kernelbase/winerror.mc:10753
+msgid "COM can only be used with a single thread here.\n"
+msgstr "Aqui o COM só pode ser usado com uma única thread.\n"
+
+#: dlls/kernelbase/winerror.mc:10760
+msgid ""
+"The object would have to be created on another computer, but that is not "
+"allowed.\n"
+msgstr ""
+"O objeto teria de ser criado em outro computador, mas isso não é permitido.\n"
+
+#: dlls/kernelbase/winerror.mc:10767
+msgid "The name of the server is not valid.\n"
+msgstr "O nome do servidor não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:10774
+msgid ""
+"The class is set up to run under a different account than the caller's.\n"
+msgstr "A classe está configurada para uma conta diferente da do chamador.\n"
+
+#: dlls/kernelbase/winerror.mc:10781
+msgid "Old OLE servers that work over DDE are switched off.\n"
+msgstr "Os servidores OLE antigos que funcionam por DDE estão desativados.\n"
+
+#: dlls/kernelbase/winerror.mc:10788
+msgid ""
+"The account that runs the server must be given as a user name, with the "
+"domain if needed.\n"
+msgstr ""
+"A conta que executa o servidor deve ser indicada como nome de usuário, se "
+"necessário com o domínio.\n"
+
+#: dlls/kernelbase/winerror.mc:10795
+msgid "The server process could not be started. The path to it may be wrong.\n"
+msgstr ""
+"Não foi possível iniciar o processo do servidor. O caminho pode estar "
+"errado.\n"
+
+#: dlls/kernelbase/winerror.mc:10802
+msgid ""
+"The server process could not be started under its account. The path to it "
+"may be wrong.\n"
+msgstr ""
+"Não foi possível iniciar o processo do servidor na conta dele. O caminho "
+"pode estar errado.\n"
+
+#: dlls/kernelbase/winerror.mc:10809
+msgid ""
+"The server could not be started, because its account could not sign in. The "
+"name or the password may be wrong.\n"
+msgstr ""
+"Não foi possível iniciar o servidor, porque a conta dele não conseguiu fazer "
+"logon. O nome ou a senha podem estar errados.\n"
+
+#: dlls/kernelbase/winerror.mc:10816
+msgid "You are not allowed to start this server.\n"
+msgstr "Você não tem permissão para iniciar este servidor.\n"
+
+#: dlls/kernelbase/winerror.mc:10823
+msgid "The service that provides this object could not be started.\n"
+msgstr "Não foi possível iniciar o serviço que fornece este objeto.\n"
+
+#: dlls/kernelbase/winerror.mc:10830
+msgid "The computer on which the server runs does not answer.\n"
+msgstr "O computador em que o servidor é executado não responde.\n"
+
+#: dlls/kernelbase/winerror.mc:10837 dlls/kernelbase/winerror.mc:10921
+msgid "The server was started, but did not answer in time.\n"
+msgstr "O servidor foi iniciado, mas não respondeu a tempo.\n"
+
+#: dlls/kernelbase/winerror.mc:10844
+msgid "The registration of this class is incomplete or damaged.\n"
+msgstr "O registro desta classe está incompleto ou danificado.\n"
+
+#: dlls/kernelbase/winerror.mc:10851
+msgid "The registration of this interface is incomplete or damaged.\n"
+msgstr "O registro desta interface está incompleto ou danificado.\n"
+
+#: dlls/kernelbase/winerror.mc:10865
+msgid "A library must be loaded once more.\n"
+msgstr "Uma biblioteca precisa ser carregada novamente.\n"
+
+#: dlls/kernelbase/winerror.mc:10872
+msgid "The installer has reported an error.\n"
+msgstr "O instalador informou um erro.\n"
+
+#: dlls/kernelbase/winerror.mc:10879
+msgid "The object could not be created in the caller's environment.\n"
+msgstr "Não foi possível criar o objeto no ambiente do chamador.\n"
+
+#: dlls/kernelbase/winerror.mc:10886
+msgid "The server is paused.\n"
+msgstr "O servidor está em pausa.\n"
+
+#: dlls/kernelbase/winerror.mc:10893
+msgid "The server is not paused.\n"
+msgstr "O servidor não está em pausa.\n"
+
+#: dlls/kernelbase/winerror.mc:10900
+msgid "This component is switched off.\n"
+msgstr "Este componente está desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:10907
+msgid ".NET is not available.\n"
+msgstr "O .NET não está disponível.\n"
+
+#: dlls/kernelbase/winerror.mc:10914
+msgid "The server has refused the work in the background.\n"
+msgstr "O servidor recusou o trabalho em segundo plano.\n"
+
+#: dlls/kernelbase/winerror.mc:10928
+msgid ""
+"The security data of the caller are not available while the object is being "
+"activated.\n"
+msgstr ""
+"Os dados de segurança do chamador não estão disponíveis enquanto o objeto é "
+"ativado.\n"
+
+#: dlls/kernelbase/winerror.mc:10935 dlls/kernelbase/winerror.mc:10942
+#: dlls/kernelbase/winerror.mc:10949 dlls/kernelbase/winerror.mc:13847
+#: dlls/kernelbase/winerror.mc:13861 dlls/kernelbase/winerror.mc:13889
+#: dlls/kernelbase/winerror.mc:13896 dlls/kernelbase/winerror.mc:13903
+#: dlls/kernelbase/winerror.mc:13910 dlls/kernelbase/winerror.mc:16654
+msgid "A setting of the component is not valid.\n"
+msgstr "Uma configuração do componente não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:10956
+msgid "The service name for signing in to the server is malformed.\n"
+msgstr "O nome de serviço para o logon no servidor está malformado.\n"
+
+#: dlls/kernelbase/winerror.mc:10963
+msgid "COM was closed while a class was still registered.\n"
+msgstr "O COM foi encerrado enquanto uma classe ainda estava registrada.\n"
+
+#: dlls/kernelbase/winerror.mc:10970
+msgid "An object was released too early.\n"
+msgstr "Um objeto foi liberado cedo demais.\n"
+
+#: dlls/kernelbase/winerror.mc:10984
+msgid "The other program has refused the call.\n"
+msgstr "O outro programa recusou a chamada.\n"
+
+#: dlls/kernelbase/winerror.mc:10991
+msgid "The call to the other program was canceled.\n"
+msgstr "A chamada ao outro programa foi cancelada.\n"
+
+#: dlls/kernelbase/winerror.mc:10998 dlls/kernelbase/winerror.mc:11005
+#: dlls/kernelbase/winerror.mc:11012 dlls/kernelbase/winerror.mc:11096
+#: dlls/kernelbase/winerror.mc:11201
+msgid ""
+"Another program cannot be called while this message is being processed.\n"
+msgstr ""
+"Não é possível chamar outro programa enquanto esta mensagem é processada.\n"
+
+#: dlls/kernelbase/winerror.mc:11019
+msgid ""
+"The connection to the other program was lost. It is not known whether the "
+"call was carried out.\n"
+msgstr ""
+"A conexão com o outro programa foi perdida. Não se sabe se a chamada foi "
+"executada.\n"
+
+#: dlls/kernelbase/winerror.mc:11026
+msgid ""
+"The other program ended during the call. It is not known whether the call "
+"was carried out.\n"
+msgstr ""
+"O outro programa terminou durante a chamada. Não se sabe se a chamada foi "
+"executada.\n"
+
+#: dlls/kernelbase/winerror.mc:11033
+msgid "The calling program ended while it was waiting for the answer.\n"
+msgstr "O programa que fez a chamada terminou enquanto esperava a resposta.\n"
+
+#: dlls/kernelbase/winerror.mc:11040 dlls/kernelbase/winerror.mc:11082
+msgid "The received data are not valid.\n"
+msgstr "Os dados recebidos não são válidos.\n"
+
+#: dlls/kernelbase/winerror.mc:11047
+msgid "The call could not be transmitted.\n"
+msgstr "Não foi possível transmitir a chamada.\n"
+
+#: dlls/kernelbase/winerror.mc:11054 dlls/kernelbase/winerror.mc:11068
+msgid "The data of the call could not be packed for transmission.\n"
+msgstr "Não foi possível empacotar os dados da chamada para transmissão.\n"
+
+#: dlls/kernelbase/winerror.mc:11061 dlls/kernelbase/winerror.mc:11075
+msgid "The transmitted data of the call could not be unpacked.\n"
+msgstr "Não foi possível desempacotar os dados transmitidos da chamada.\n"
+
+#: dlls/kernelbase/winerror.mc:11103
+msgid "The other program has ended. The call was not carried out.\n"
+msgstr "O outro programa terminou. A chamada não foi executada.\n"
+
+#: dlls/kernelbase/winerror.mc:11124
+msgid "Calls from several threads are not allowed in this mode.\n"
+msgstr "Neste modo, não são permitidas chamadas de várias threads.\n"
+
+#: dlls/kernelbase/winerror.mc:11131
+msgid "The interface is not registered on the server's side.\n"
+msgstr "A interface não está registrada no lado do servidor.\n"
+
+#: dlls/kernelbase/winerror.mc:11138
+msgid "The other program could not be called or gave no result.\n"
+msgstr "Não foi possível chamar o outro programa ou ele não deu resultado.\n"
+
+#: dlls/kernelbase/winerror.mc:11145
+msgid "An error occurred in the other program during the call.\n"
+msgstr "Ocorreu um erro no outro programa durante a chamada.\n"
+
+#: dlls/kernelbase/winerror.mc:11152
+msgid "COM was already started in another mode in this thread.\n"
+msgstr "O COM já foi iniciado em outro modo nesta thread.\n"
+
+#: dlls/kernelbase/winerror.mc:11159
+msgid "The interface has no function with this number.\n"
+msgstr "A interface não tem uma função com este número.\n"
+
+#: dlls/kernelbase/winerror.mc:11166
+msgid "The object is no longer connected to this program.\n"
+msgstr "O objeto não está mais conectado a este programa.\n"
+
+#: dlls/kernelbase/winerror.mc:11173 dlls/kernelbase/winerror.mc:11180
+msgid "The other program is busy. Please try again later.\n"
+msgstr "O outro programa está ocupado. Tente novamente mais tarde.\n"
+
+#: dlls/kernelbase/winerror.mc:11187
+msgid "The other program does not accept calls at the moment.\n"
+msgstr "O outro programa não aceita chamadas no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:11194
+msgid "The details of the call are not valid.\n"
+msgstr "Os detalhes da chamada não são válidos.\n"
+
+#: dlls/kernelbase/winerror.mc:11208
+msgid "The object belongs to another thread and cannot be used here.\n"
+msgstr "O objeto pertence a outra thread e não pode ser usado aqui.\n"
+
+#: dlls/kernelbase/winerror.mc:11215 dlls/kernelbase/winerror.mc:12867
+msgid "COM has not been started in this thread yet.\n"
+msgstr "O COM ainda não foi iniciado nesta thread.\n"
+
+#: dlls/kernelbase/winerror.mc:11222
+msgid "The two computers use different versions of COM.\n"
+msgstr "Os dois computadores usam versões diferentes do COM.\n"
+
+#: dlls/kernelbase/winerror.mc:11229 dlls/kernelbase/winerror.mc:11236
+msgid "The received call is damaged.\n"
+msgstr "A chamada recebida está danificada.\n"
+
+#: dlls/kernelbase/winerror.mc:11243
+msgid "The called interface does not exist.\n"
+msgstr "A interface chamada não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:11250
+msgid "The called object does not exist.\n"
+msgstr "O objeto chamado não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:11264
+msgid "The call waits for a timer.\n"
+msgstr "A chamada espera por um temporizador.\n"
+
+#: dlls/kernelbase/winerror.mc:11271
+msgid "The call has already finished.\n"
+msgstr "A chamada já terminou.\n"
+
+#: dlls/kernelbase/winerror.mc:11278
+msgid "The call is not protected well enough.\n"
+msgstr "A chamada não está protegida o suficiente.\n"
+
+#: dlls/kernelbase/winerror.mc:11285
+msgid ""
+"The security of COM can be set only once and only before the first call.\n"
+msgstr ""
+"A segurança do COM só pode ser definida uma vez e antes da primeira "
+"chamada.\n"
+
+#: dlls/kernelbase/winerror.mc:11292
+msgid "No suitable security package is installed on this computer.\n"
+msgstr "Não há um pacote de segurança adequado instalado neste computador.\n"
+
+#: dlls/kernelbase/winerror.mc:11306
+msgid "This program is not allowed to call objects on other computers.\n"
+msgstr ""
+"Este programa não tem permissão para chamar objetos em outros computadores.\n"
+
+#: dlls/kernelbase/winerror.mc:11313
+msgid "The data that describe the object are damaged.\n"
+msgstr "Os dados que descrevem o objeto estão danificados.\n"
+
+#: dlls/kernelbase/winerror.mc:11320 dlls/kernelbase/winerror.mc:13770
+msgid "No environment is known for this call.\n"
+msgstr "Nenhum ambiente é conhecido para esta chamada.\n"
+
+#: dlls/kernelbase/winerror.mc:11327 dlls/kernelbase/winerror.mc:13784
+msgid "The call did not finish in the time allowed.\n"
+msgstr "A chamada não terminou no tempo permitido.\n"
+
+#: dlls/kernelbase/winerror.mc:11334
+msgid "There is nothing to wait for.\n"
+msgstr "Não há nada para esperar.\n"
+
+#: dlls/kernelbase/winerror.mc:11341
+msgid "The server must name the owner and all issuers of its certificate.\n"
+msgstr ""
+"O servidor deve informar o titular e todos os emissores do seu certificado.\n"
+
+#: dlls/kernelbase/winerror.mc:11348
+msgid "The name in the certificate is not valid.\n"
+msgstr "O nome no certificado não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:11355 dlls/kernelbase/winerror.mc:14680
+msgid "The server could not act in the caller's name.\n"
+msgstr "O servidor não conseguiu agir em nome do chamador.\n"
+
+#: dlls/kernelbase/winerror.mc:11362 dlls/kernelbase/winerror.mc:11390
+msgid "The security data of the caller could not be read.\n"
+msgstr "Não foi possível ler os dados de segurança do chamador.\n"
+
+#: dlls/kernelbase/winerror.mc:11369 dlls/kernelbase/winerror.mc:11376
+#: dlls/kernelbase/winerror.mc:11530
+msgid "The access rights could not be determined.\n"
+msgstr "Não foi possível determinar os direitos de acesso.\n"
+
+#: dlls/kernelbase/winerror.mc:11383
+msgid "The given account is not the one of the caller.\n"
+msgstr "A conta indicada não é a do chamador.\n"
+
+#: dlls/kernelbase/winerror.mc:11397
+msgid "The access list could not be set.\n"
+msgstr "Não foi possível definir a lista de acesso.\n"
+
+#: dlls/kernelbase/winerror.mc:11404 dlls/kernelbase/winerror.mc:11411
+msgid "The access rights could not be checked.\n"
+msgstr "Não foi possível verificar os direitos de acesso.\n"
+
+#: dlls/kernelbase/winerror.mc:11418
+msgid "The account must be given with domain and name.\n"
+msgstr "A conta deve ser indicada com domínio e nome.\n"
+
+#: dlls/kernelbase/winerror.mc:11432
+msgid "The text could not be converted to another character set.\n"
+msgstr ""
+"Não foi possível converter o texto para outro conjunto de caracteres.\n"
+
+#: dlls/kernelbase/winerror.mc:11439 dlls/kernelbase/winerror.mc:11460
+msgid "No security ID was found for this account.\n"
+msgstr "Nenhum identificador de segurança foi encontrado para esta conta.\n"
+
+#: dlls/kernelbase/winerror.mc:11446 dlls/kernelbase/winerror.mc:11453
+msgid "No account was found for this security ID.\n"
+msgstr "Nenhuma conta foi encontrada para este identificador de segurança.\n"
+
+#: dlls/kernelbase/winerror.mc:11467
+msgid "The data could not be prepared for saving.\n"
+msgstr "Não foi possível preparar os dados para salvar.\n"
+
+#: dlls/kernelbase/winerror.mc:11474
+msgid "The Windows folder could not be found.\n"
+msgstr "A pasta do Windows não foi encontrada.\n"
+
+#: dlls/kernelbase/winerror.mc:11481
+msgid "The path is too long.\n"
+msgstr "O caminho é longo demais.\n"
+
+#: dlls/kernelbase/winerror.mc:11488
+msgid "No new ID could be generated.\n"
+msgstr "Não foi possível gerar um novo identificador.\n"
+
+#: dlls/kernelbase/winerror.mc:11495
+msgid "The file could not be created.\n"
+msgstr "Não foi possível criar o arquivo.\n"
+
+#: dlls/kernelbase/winerror.mc:11502
+msgid "A handle could not be closed.\n"
+msgstr "Não foi possível fechar um identificador.\n"
+
+#: dlls/kernelbase/winerror.mc:11509
+msgid "The access list has too many entries.\n"
+msgstr "A lista de acesso tem entradas demais.\n"
+
+#: dlls/kernelbase/winerror.mc:11516
+msgid "The entries of the access list are in the wrong order.\n"
+msgstr "As entradas da lista de acesso estão na ordem errada.\n"
+
+#: dlls/kernelbase/winerror.mc:11523
+msgid "The version of the saved data is not supported.\n"
+msgstr "A versão dos dados salvos não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:11537 dlls/kernelbase/winerror.mc:15275
+#: dlls/kernelbase/winerror.mc:15499 dlls/kernelbase/winerror.mc:15513
+#: dlls/kernelbase/winerror.mc:15520 dlls/kernelbase/winerror.mc:15527
+#: dlls/kernelbase/winerror.mc:15534 dlls/kernelbase/winerror.mc:15548
+#: dlls/kernelbase/winerror.mc:15555 dlls/kernelbase/winerror.mc:15562
+#: dlls/kernelbase/winerror.mc:15569 dlls/kernelbase/winerror.mc:15576
+#: dlls/kernelbase/winerror.mc:15583 dlls/kernelbase/winerror.mc:15590
+#: dlls/kernelbase/winerror.mc:15597 dlls/kernelbase/winerror.mc:15604
+#: dlls/kernelbase/winerror.mc:15611 dlls/kernelbase/winerror.mc:15709
+#: dlls/kernelbase/winerror.mc:15716 dlls/kernelbase/winerror.mc:15723
+msgid "The data could not be decoded.\n"
+msgstr "Não foi possível decodificar os dados.\n"
+
+#: dlls/kernelbase/winerror.mc:11544
+msgid "The access control is not ready yet.\n"
+msgstr "O controle de acesso ainda não está pronto.\n"
+
+#: dlls/kernelbase/winerror.mc:11551
+msgid "Calls cannot be canceled in this thread.\n"
+msgstr "Nesta thread não é possível cancelar chamadas.\n"
+
+#: dlls/kernelbase/winerror.mc:11572 dlls/kernelbase/winerror.mc:13098
+#: dlls/kernelbase/winerror.mc:13175
+msgid "The object has no such property or function.\n"
+msgstr "O objeto não tem essa propriedade ou função.\n"
+
+#: dlls/kernelbase/winerror.mc:11579
+msgid "The function has no such parameter.\n"
+msgstr "A função não tem esse parâmetro.\n"
+
+#: dlls/kernelbase/winerror.mc:11593
+msgid "The object does not know this name.\n"
+msgstr "O objeto não conhece este nome.\n"
+
+#: dlls/kernelbase/winerror.mc:11600
+msgid "The object does not take parameters by name.\n"
+msgstr "O objeto não aceita parâmetros por nome.\n"
+
+#: dlls/kernelbase/winerror.mc:11607
+msgid "This type of value is not known.\n"
+msgstr "Este tipo de valor não é conhecido.\n"
+
+#: dlls/kernelbase/winerror.mc:11614
+msgid "The called object has reported an error.\n"
+msgstr "O objeto chamado informou um erro.\n"
+
+#: dlls/kernelbase/winerror.mc:11621
+msgid "A value is too large or too small for its type.\n"
+msgstr "Um valor é grande ou pequeno demais para o seu tipo.\n"
+
+#: dlls/kernelbase/winerror.mc:11635 dlls/kernelbase/winerror.mc:11782
+msgid "The object does not know this language.\n"
+msgstr "O objeto não conhece este idioma.\n"
+
+#: dlls/kernelbase/winerror.mc:11642
+msgid "The array is locked.\n"
+msgstr "A matriz está bloqueada.\n"
+
+#: dlls/kernelbase/winerror.mc:11649
+msgid "The number of parameters is wrong.\n"
+msgstr "O número de parâmetros está errado.\n"
+
+#: dlls/kernelbase/winerror.mc:11656
+msgid "A required parameter is missing.\n"
+msgstr "Falta um parâmetro obrigatório.\n"
+
+#: dlls/kernelbase/winerror.mc:11663
+msgid "The called object is not valid.\n"
+msgstr "O objeto chamado não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:11670
+msgid "The object is not a collection.\n"
+msgstr "O objeto não é uma coleção.\n"
+
+#: dlls/kernelbase/winerror.mc:11677
+msgid "A number was divided by zero.\n"
+msgstr "Divisão por zero.\n"
+
+#: dlls/kernelbase/winerror.mc:11705 dlls/kernelbase/winerror.mc:11712
+msgid "The type library is damaged or has an old format.\n"
+msgstr "A biblioteca de tipos está danificada ou tem um formato antigo.\n"
+
+#: dlls/kernelbase/winerror.mc:11726
+msgid "The type library is not registered.\n"
+msgstr "A biblioteca de tipos não está registrada.\n"
+
+#: dlls/kernelbase/winerror.mc:11733
+msgid "This type is not defined.\n"
+msgstr "Este tipo não está definido.\n"
+
+#: dlls/kernelbase/winerror.mc:11740
+msgid "A name with a prefix is not allowed here.\n"
+msgstr "Um nome com prefixo não é permitido aqui.\n"
+
+#: dlls/kernelbase/winerror.mc:11747
+msgid "The type refers to another type that is not finished yet.\n"
+msgstr "O tipo faz referência a outro tipo que ainda não está pronto.\n"
+
+#: dlls/kernelbase/winerror.mc:11754 dlls/kernelbase/winerror.mc:11796
+msgid "The type is of the wrong kind for this.\n"
+msgstr "O tipo não é da espécie certa para isso.\n"
+
+#: dlls/kernelbase/winerror.mc:11768
+msgid "This name is not unique.\n"
+msgstr "Este nome não é único.\n"
+
+#: dlls/kernelbase/winerror.mc:11775
+msgid "The type library already has this name.\n"
+msgstr "A biblioteca de tipos já contém este nome.\n"
+
+#: dlls/kernelbase/winerror.mc:11789
+msgid "The library does not contain this function.\n"
+msgstr "A biblioteca não contém esta função.\n"
+
+#: dlls/kernelbase/winerror.mc:11803 dlls/kernelbase/winerror.mc:14001
+#: dlls/kernelbase/winerror.mc:17081 dlls/kernelbase/winerror.mc:17354
+msgid "The size is too large.\n"
+msgstr "O tamanho é grande demais.\n"
+
+#: dlls/kernelbase/winerror.mc:11810
+msgid "This ID is used twice.\n"
+msgstr "Este identificador é usado duas vezes.\n"
+
+#: dlls/kernelbase/winerror.mc:11817 dlls/kernelbase/winerror.mc:15163
+msgid "The ID is not valid.\n"
+msgstr "O identificador não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:11838 dlls/kernelbase/winerror.mc:15282
+#: dlls/kernelbase/winerror.mc:15436 dlls/mferror/mferror.mc:993
+#: dlls/mferror/mferror.mc:1000
+msgid "Reading or writing has failed.\n"
+msgstr "Ocorreu um erro ao ler ou gravar.\n"
+
+#: dlls/kernelbase/winerror.mc:11852
+msgid "The type library or DLL could not be loaded.\n"
+msgstr "Não foi possível carregar a biblioteca de tipos ou a DLL.\n"
+
+#: dlls/kernelbase/winerror.mc:11859
+msgid "The functions of a property do not fit together.\n"
+msgstr "As funções de uma propriedade não combinam.\n"
+
+#: dlls/kernelbase/winerror.mc:11866
+msgid "Types refer to each other in a circle.\n"
+msgstr "Os tipos referem-se uns aos outros em círculo.\n"
+
+#: dlls/kernelbase/winerror.mc:11999
+msgid "This value cannot be stored in a simple property set.\n"
+msgstr ""
+"Este valor não pode ser guardado em um conjunto simples de propriedades.\n"
+
+#: dlls/kernelbase/winerror.mc:12006
+msgid "A function ended unexpectedly.\n"
+msgstr "Uma função terminou inesperadamente.\n"
+
+#: dlls/kernelbase/winerror.mc:12013
+msgid "This is not a compound file.\n"
+msgstr "O arquivo não é um arquivo composto.\n"
+
+#: dlls/kernelbase/winerror.mc:12048 dlls/kernelbase/winerror.mc:17711
+#: dlls/kernelbase/winerror.mc:18873
+msgid "The object is in use at the moment.\n"
+msgstr "O objeto está em uso no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:12055
+msgid "The data were changed by someone else since they were last saved.\n"
+msgstr ""
+"Os dados foram alterados por outra pessoa desde que foram salvos pela última "
+"vez.\n"
+
+#: dlls/kernelbase/winerror.mc:12062
+msgid "The object no longer exists, because its changes were discarded.\n"
+msgstr "O objeto não existe mais, porque suas alterações foram descartadas.\n"
+
+#: dlls/kernelbase/winerror.mc:12069
+msgid "The data could not be saved.\n"
+msgstr "Não foi possível salvar os dados.\n"
+
+#: dlls/kernelbase/winerror.mc:12076
+msgid "The file was written by an older version and cannot be read any more.\n"
+msgstr ""
+"O arquivo foi gravado por uma versão mais antiga e não pode mais ser lido.\n"
+
+#: dlls/kernelbase/winerror.mc:12083
+msgid "The file was written by a newer version and cannot be read here.\n"
+msgstr ""
+"O arquivo foi gravado por uma versão mais nova e não pode ser lido aqui.\n"
+
+#: dlls/kernelbase/winerror.mc:12090 dlls/kernelbase/winerror.mc:12097
+msgid "This storage does not support the operation.\n"
+msgstr "Este armazenamento não permite a operação.\n"
+
+#: dlls/kernelbase/winerror.mc:12104
+msgid "The object is still being used by other processes.\n"
+msgstr "O objeto ainda está sendo usado por outros processos.\n"
+
+#: dlls/kernelbase/winerror.mc:12111
+msgid "The compound file is damaged.\n"
+msgstr "O arquivo composto está danificado.\n"
+
+#: dlls/kernelbase/winerror.mc:12118
+msgid "A library was loaded at the wrong address.\n"
+msgstr "Uma biblioteca foi carregada no endereço errado.\n"
+
+#: dlls/kernelbase/winerror.mc:12125
+msgid "The compound file is too large.\n"
+msgstr "O arquivo composto é grande demais.\n"
+
+#: dlls/kernelbase/winerror.mc:12132
+msgid "The compound file was not created in simple mode.\n"
+msgstr "O arquivo composto não foi criado em modo simples.\n"
+
+#: dlls/kernelbase/winerror.mc:12139
+msgid "The file is not completely downloaded yet.\n"
+msgstr "O arquivo ainda não foi totalmente baixado.\n"
+
+#: dlls/kernelbase/winerror.mc:12146 dlls/kernelbase/winerror.mc:15940
+#: dlls/kernelbase/winerror.mc:18733
+msgid "Downloading the data did not work.\n"
+msgstr "O download falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:12153 dlls/kernelbase/winerror.mc:12160
+msgid "The firmware does not fit this device.\n"
+msgstr "O firmware não é adequado para este dispositivo.\n"
+
+#: dlls/kernelbase/winerror.mc:12167
+msgid "The storage device does not respond.\n"
+msgstr "O dispositivo de armazenamento não responde.\n"
+
+#: dlls/kernelbase/winerror.mc:12174 dlls/kernelbase/winerror.mc:12181
+#: dlls/kernelbase/winerror.mc:12188 dlls/kernelbase/winerror.mc:12195
+#: dlls/kernelbase/winerror.mc:12202
+msgid "The copy protection of the disc prevents reading.\n"
+msgstr "A proteção contra cópia do disco impede a leitura.\n"
+
+#: dlls/kernelbase/winerror.mc:12209
+msgid "The region code of the disc does not match the drive.\n"
+msgstr "O código de região do disco não corresponde ao da unidade.\n"
+
+#: dlls/kernelbase/winerror.mc:12216
+msgid "The region of the drive can no longer be changed.\n"
+msgstr "A região da unidade não pode mais ser alterada.\n"
+
+#: dlls/kernelbase/winerror.mc:12223 dlls/kernelbase/winerror.mc:12650
+msgid "The object does not know this command.\n"
+msgstr "O objeto não conhece este comando.\n"
+
+#: dlls/kernelbase/winerror.mc:12244
+msgid "The object does not send notifications.\n"
+msgstr "O objeto não envia notificações.\n"
+
+#: dlls/kernelbase/winerror.mc:12251
+msgid "There is no connection with this number.\n"
+msgstr "Não há conexão com este número.\n"
+
+#: dlls/kernelbase/winerror.mc:12258
+msgid "The object is not running.\n"
+msgstr "O objeto não está em execução.\n"
+
+#: dlls/kernelbase/winerror.mc:12265
+msgid "There is no stored picture of the object.\n"
+msgstr "Não há imagem armazenada do objeto.\n"
+
+#: dlls/kernelbase/winerror.mc:12272
+msgid "The object is empty.\n"
+msgstr "O objeto está vazio.\n"
+
+#: dlls/kernelbase/winerror.mc:12279
+msgid "The source of the link is now of a different kind.\n"
+msgstr "A origem do vínculo agora é de outro tipo.\n"
+
+#: dlls/kernelbase/winerror.mc:12286
+msgid "The object has no name under which others could find it.\n"
+msgstr "O objeto não tem um nome pelo qual outros possam encontrá-lo.\n"
+
+#: dlls/kernelbase/winerror.mc:12293
+msgid "The source of the link could not be opened.\n"
+msgstr "Não foi possível abrir a origem do vínculo.\n"
+
+#: dlls/kernelbase/winerror.mc:12300
+msgid "The object is only a picture and cannot be edited.\n"
+msgstr "O objeto é apenas uma imagem e não pode ser editado.\n"
+
+#: dlls/kernelbase/winerror.mc:12314 dlls/kernelbase/winerror.mc:13091
+msgid "The rectangle is not valid.\n"
+msgstr "O retângulo não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:12321
+msgid "The versions of the OLE libraries do not match.\n"
+msgstr "As versões das bibliotecas OLE não combinam.\n"
+
+#: dlls/kernelbase/winerror.mc:12335
+msgid "The object is not being edited inside the document.\n"
+msgstr "O objeto não está sendo editado dentro do documento.\n"
+
+#: dlls/kernelbase/winerror.mc:12342
+msgid "The object cannot be converted.\n"
+msgstr "O objeto não pode ser convertido.\n"
+
+#: dlls/kernelbase/winerror.mc:12349 dlls/kernelbase/winerror.mc:12846
+msgid "The object has no storage yet.\n"
+msgstr "O objeto ainda não tem armazenamento.\n"
+
+#: dlls/kernelbase/winerror.mc:12356 dlls/kernelbase/winerror.mc:12391
+#: dlls/kernelbase/winerror.mc:12398
+msgid "The data are not available in this format.\n"
+msgstr "Os dados não estão disponíveis neste formato.\n"
+
+#: dlls/kernelbase/winerror.mc:12363 dlls/kernelbase/winerror.mc:12412
+msgid "The details of the target device are not valid.\n"
+msgstr "Os detalhes do dispositivo de destino não são válidos.\n"
+
+#: dlls/kernelbase/winerror.mc:12370 dlls/kernelbase/winerror.mc:12377
+msgid "The structure with the data is not valid.\n"
+msgstr "A estrutura com os dados não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:12405
+msgid "The object cannot be shown in this way.\n"
+msgstr "O objeto não pode ser exibido desta forma.\n"
+
+#: dlls/kernelbase/winerror.mc:12419
+msgid "The object cannot draw itself.\n"
+msgstr "O objeto não consegue desenhar a si mesmo.\n"
+
+#: dlls/kernelbase/winerror.mc:12426
+msgid "The window does not accept dropped objects.\n"
+msgstr "A janela não aceita objetos soltos nela.\n"
+
+#: dlls/kernelbase/winerror.mc:12433
+msgid "The window already accepts dropped objects.\n"
+msgstr "A janela já aceita objetos soltos nela.\n"
+
+#: dlls/kernelbase/winerror.mc:12447
+msgid "Something is already being dragged.\n"
+msgstr "Algo já está sendo arrastado.\n"
+
+#: dlls/kernelbase/winerror.mc:12454
+msgid "The class cannot become part of another object.\n"
+msgstr "A classe não pode fazer parte de outro objeto.\n"
+
+#: dlls/kernelbase/winerror.mc:12461
+msgid "The library does not contain the requested class.\n"
+msgstr "A biblioteca não contém a classe solicitada.\n"
+
+#: dlls/kernelbase/winerror.mc:12468
+msgid "There is no license for this class on this computer.\n"
+msgstr "Não há licença para esta classe neste computador.\n"
+
+#: dlls/kernelbase/winerror.mc:12475
+msgid "An error occurred while drawing.\n"
+msgstr "Ocorreu um erro ao desenhar.\n"
+
+#: dlls/kernelbase/winerror.mc:12489
+msgid "The registry could not be written.\n"
+msgstr "Não foi possível gravar no registro.\n"
+
+#: dlls/kernelbase/winerror.mc:12496 dlls/kernelbase/winerror.mc:16108
+#: dlls/kernelbase/winerror.mc:16486
+msgid "A key is missing in the registry.\n"
+msgstr "Falta uma chave no registro.\n"
+
+#: dlls/kernelbase/winerror.mc:12503
+msgid "A value in the registry is not valid.\n"
+msgstr "Um valor no registro não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:12510 dlls/kernelbase/winerror.mc:13133
+msgid "The class is not registered.\n"
+msgstr "A classe não está registrada.\n"
+
+#: dlls/kernelbase/winerror.mc:12517
+msgid "The interface is not registered.\n"
+msgstr "A interface não está registrada.\n"
+
+#: dlls/kernelbase/winerror.mc:12524
+msgid "The threading model of the class is not valid.\n"
+msgstr "O modelo de threads da classe não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:12531
+msgid "The package of the program does not allow this class.\n"
+msgstr "O pacote do programa não permite esta classe.\n"
+
+#: dlls/kernelbase/winerror.mc:12538
+msgid "This category does not exist.\n"
+msgstr "Esta categoria não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:12545
+msgid "No description was found.\n"
+msgstr "Nenhuma descrição foi encontrada.\n"
+
+#: dlls/kernelbase/winerror.mc:12552 dlls/kernelbase/winerror.mc:12566
+#: dlls/kernelbase/winerror.mc:12587
+msgid "The directory service does not offer this program.\n"
+msgstr "O serviço de diretório não oferece este programa.\n"
+
+#: dlls/kernelbase/winerror.mc:12559 dlls/kernelbase/winerror.mc:12573
+#: dlls/kernelbase/winerror.mc:12580 dlls/kernelbase/winerror.mc:12594
+#: dlls/kernelbase/winerror.mc:12601 dlls/kernelbase/winerror.mc:12615
+#: dlls/kernelbase/winerror.mc:12622 dlls/kernelbase/winerror.mc:12629
+msgid "The list of programs in the directory service cannot be used.\n"
+msgstr "A lista de programas do serviço de diretório não pode ser usada.\n"
+
+#: dlls/kernelbase/winerror.mc:12636
+msgid "The stored picture of the object was not updated.\n"
+msgstr "A imagem armazenada do objeto não foi atualizada.\n"
+
+#: dlls/kernelbase/winerror.mc:12643
+msgid "The object has no commands.\n"
+msgstr "O objeto não tem comandos.\n"
+
+#: dlls/kernelbase/winerror.mc:12657
+msgid "This step cannot be undone.\n"
+msgstr "Esta etapa não pode ser desfeita.\n"
+
+#: dlls/kernelbase/winerror.mc:12664
+msgid "There is no room for the toolbars.\n"
+msgstr "Não há espaço para as barras de ferramentas.\n"
+
+#: dlls/kernelbase/winerror.mc:12671 dlls/kernelbase/winerror.mc:12678
+#: dlls/kernelbase/winerror.mc:12685 dlls/kernelbase/winerror.mc:12692
+#: dlls/kernelbase/winerror.mc:12699 dlls/kernelbase/winerror.mc:12706
+#: dlls/kernelbase/winerror.mc:12713
+msgid "The data of an old OLE object could not be converted.\n"
+msgstr "Não foi possível converter os dados de um objeto OLE antigo.\n"
+
+#: dlls/kernelbase/winerror.mc:12720
+msgid "The clipboard cannot be opened. Another program may be using it.\n"
+msgstr ""
+"Não é possível abrir a área de transferência. Talvez outro programa a esteja "
+"usando.\n"
+
+#: dlls/kernelbase/winerror.mc:12727
+msgid "The clipboard could not be emptied.\n"
+msgstr "Não foi possível esvaziar a área de transferência.\n"
+
+#: dlls/kernelbase/winerror.mc:12734
+msgid "The data could not be placed on the clipboard.\n"
+msgstr "Não foi possível colocar os dados na área de transferência.\n"
+
+#: dlls/kernelbase/winerror.mc:12741
+msgid "The data on the clipboard are not valid.\n"
+msgstr "Os dados da área de transferência não são válidos.\n"
+
+#: dlls/kernelbase/winerror.mc:12748
+msgid "The clipboard could not be closed.\n"
+msgstr "Não foi possível fechar a área de transferência.\n"
+
+#: dlls/kernelbase/winerror.mc:12755
+msgid "The connection to the object must first be made by hand.\n"
+msgstr "A conexão com o objeto precisa ser feita manualmente primeiro.\n"
+
+#: dlls/kernelbase/winerror.mc:12769 dlls/kernelbase/winerror.mc:12839
+#: dlls/kernelbase/winerror.mc:12853 dlls/kernelbase/winerror.mc:12860
+#: dlls/kernelbase/winerror.mc:13973
+msgid "The name of the object does not allow this operation.\n"
+msgstr "O nome do objeto não permite esta operação.\n"
+
+#: dlls/kernelbase/winerror.mc:12776 dlls/kernelbase/winerror.mc:13112
+#: dlls/kernelbase/winerror.mc:13119 dlls/kernelbase/winerror.mc:13147
+#: dlls/kernelbase/winerror.mc:13161
+msgid "This operation is not available.\n"
+msgstr "Esta operação não está disponível.\n"
+
+#: dlls/kernelbase/winerror.mc:12790
+msgid "There is no object with this name.\n"
+msgstr "Não há objeto com este nome.\n"
+
+#: dlls/kernelbase/winerror.mc:12797
+msgid "The file has the wrong extension.\n"
+msgstr "O arquivo tem a extensão errada.\n"
+
+#: dlls/kernelbase/winerror.mc:12811 dlls/kernelbase/winerror.mc:12818
+msgid "The name is not connected to an object.\n"
+msgstr "O nome não está ligado a nenhum objeto.\n"
+
+#: dlls/kernelbase/winerror.mc:12825
+msgid "The file could not be opened.\n"
+msgstr "Não foi possível abrir o arquivo.\n"
+
+#: dlls/kernelbase/winerror.mc:12832 dlls/kernelbase/winerror.mc:14526
+msgid "The user has to enter something for this.\n"
+msgstr "Para isso, o usuário precisa digitar algo.\n"
+
+#: dlls/kernelbase/winerror.mc:12874
+msgid "COM was already started.\n"
+msgstr "O COM já foi iniciado.\n"
+
+#: dlls/kernelbase/winerror.mc:12881
+msgid "The class of the object could not be determined.\n"
+msgstr "Não foi possível determinar a classe do objeto.\n"
+
+#: dlls/kernelbase/winerror.mc:12888
+msgid "This is not a valid name or ID of a class.\n"
+msgstr "Este não é um nome ou identificador de classe válido.\n"
+
+#: dlls/kernelbase/winerror.mc:12895
+msgid "This is not a valid ID of an interface.\n"
+msgstr "Este não é um identificador de interface válido.\n"
+
+#: dlls/kernelbase/winerror.mc:12902
+msgid "The program that belongs to this object was not found.\n"
+msgstr "O programa deste objeto não foi encontrado.\n"
+
+#: dlls/kernelbase/winerror.mc:12909
+msgid "The program cannot be started a second time.\n"
+msgstr "O programa não pode ser iniciado uma segunda vez.\n"
+
+#: dlls/kernelbase/winerror.mc:12916 dlls/kernelbase/winerror.mc:12930
+msgid "The program or library that belongs to this object is faulty.\n"
+msgstr "O programa ou a biblioteca deste objeto tem um defeito.\n"
+
+#: dlls/kernelbase/winerror.mc:12923
+msgid "The library that belongs to this object was not found.\n"
+msgstr "A biblioteca deste objeto não foi encontrada.\n"
+
+#: dlls/kernelbase/winerror.mc:12944
+msgid "This object has not been registered.\n"
+msgstr "O objeto não está registrado.\n"
+
+#: dlls/kernelbase/winerror.mc:12951 dlls/kernelbase/winerror.mc:18670
+msgid "This object was registered before.\n"
+msgstr "O objeto já está registrado.\n"
+
+#: dlls/kernelbase/winerror.mc:12958
+msgid "The object has no connection to a server.\n"
+msgstr "O objeto não está conectado a um servidor.\n"
+
+#: dlls/kernelbase/winerror.mc:12965
+msgid "The program was started, but did not offer the class.\n"
+msgstr "O programa foi iniciado, mas não ofereceu a classe.\n"
+
+#: dlls/kernelbase/winerror.mc:12972
+msgid "The object was already released.\n"
+msgstr "O objeto já foi liberado.\n"
+
+#: dlls/kernelbase/winerror.mc:12979
+msgid "None of the receivers could process the event.\n"
+msgstr "Nenhum destinatário conseguiu processar o evento.\n"
+
+#: dlls/kernelbase/winerror.mc:13000 dlls/kernelbase/winerror.mc:13007
+#: dlls/kernelbase/winerror.mc:13021 dlls/kernelbase/winerror.mc:13028
+#: dlls/kernelbase/winerror.mc:13035 dlls/kernelbase/winerror.mc:13042
+#: dlls/kernelbase/winerror.mc:13056 dlls/kernelbase/winerror.mc:13063
+#: dlls/kernelbase/winerror.mc:13070
+msgid "An error occurred in the event system of COM+.\n"
+msgstr "Ocorreu um erro no sistema de eventos do COM+.\n"
+
+#: dlls/kernelbase/winerror.mc:13049
+msgid "COM+ is not installed.\n"
+msgstr "O COM+ não está instalado.\n"
+
+#: dlls/kernelbase/winerror.mc:13084 dlls/kernelbase/winerror.mc:16115
+#: dlls/kernelbase/winerror.mc:16136 dlls/kernelbase/winerror.mc:16157
+#: dlls/kernelbase/winerror.mc:16199 dlls/kernelbase/winerror.mc:16262
+#: dlls/kernelbase/winerror.mc:16276 dlls/kernelbase/winerror.mc:16290
+#: dlls/kernelbase/winerror.mc:16339
+msgid "The device was not found.\n"
+msgstr "O dispositivo não foi encontrado.\n"
+
+#: dlls/kernelbase/winerror.mc:13189 dlls/kernelbase/winerror.mc:13371
+#: dlls/kernelbase/winerror.mc:13378 dlls/kernelbase/winerror.mc:13385
+#: dlls/kernelbase/winerror.mc:13392
+msgid "The settings of the task do not allow this.\n"
+msgstr "As configurações da tarefa não permitem isso.\n"
+
+#: dlls/kernelbase/winerror.mc:13196
+msgid "The task is not running.\n"
+msgstr "A tarefa não está em execução.\n"
+
+#: dlls/kernelbase/winerror.mc:13203 dlls/kernelbase/winerror.mc:13266
+#: dlls/kernelbase/winerror.mc:13343 dlls/kernelbase/winerror.mc:13350
+msgid "The service for planned tasks is not available.\n"
+msgstr "O serviço de tarefas agendadas não está disponível.\n"
+
+#: dlls/kernelbase/winerror.mc:13210 dlls/kernelbase/winerror.mc:13217
+#: dlls/kernelbase/winerror.mc:13252 dlls/kernelbase/winerror.mc:13273
+#: dlls/kernelbase/winerror.mc:13280 dlls/kernelbase/winerror.mc:13287
+#: dlls/kernelbase/winerror.mc:13294 dlls/kernelbase/winerror.mc:13301
+#: dlls/kernelbase/winerror.mc:13308 dlls/kernelbase/winerror.mc:13336
+msgid "The description of the task is damaged or not valid.\n"
+msgstr "A descrição da tarefa está danificada ou não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:13224 dlls/kernelbase/winerror.mc:13231
+#: dlls/kernelbase/winerror.mc:13238 dlls/kernelbase/winerror.mc:13245
+#: dlls/kernelbase/winerror.mc:13259
+msgid "The account under which the task runs is missing or not valid.\n"
+msgstr "A conta em que a tarefa é executada está ausente ou não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:13315
+msgid "The end time of the task has already passed.\n"
+msgstr "O horário de término da tarefa já passou.\n"
+
+#: dlls/kernelbase/winerror.mc:13357
+msgid "The task was not started, because a condition was not met.\n"
+msgstr "A tarefa não foi iniciada, porque uma condição não foi atendida.\n"
+
+#: dlls/kernelbase/winerror.mc:13399 dlls/kernelbase/winerror.mc:13469
+#: dlls/kernelbase/winerror.mc:13532 dlls/kernelbase/winerror.mc:13539
+#: dlls/kernelbase/winerror.mc:13609
+msgid "It was not possible to take part in the transaction.\n"
+msgstr "Não foi possível participar da transação.\n"
+
+#: dlls/kernelbase/winerror.mc:13406 dlls/kernelbase/winerror.mc:13455
+#: dlls/kernelbase/winerror.mc:13462 dlls/kernelbase/winerror.mc:13476
+#: dlls/kernelbase/winerror.mc:13504 dlls/kernelbase/winerror.mc:13560
+msgid "This kind of transaction is not supported.\n"
+msgstr "Este tipo de transação não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:13413 dlls/kernelbase/winerror.mc:13420
+#: dlls/kernelbase/winerror.mc:13490
+msgid "The transaction could not be completed and was aborted.\n"
+msgstr "A transação não pôde ser concluída e foi anulada.\n"
+
+#: dlls/kernelbase/winerror.mc:13427 dlls/kernelbase/winerror.mc:13434
+#: dlls/kernelbase/winerror.mc:13441 dlls/kernelbase/winerror.mc:13448
+#: dlls/kernelbase/winerror.mc:13553
+msgid "It is not certain whether the transaction was carried out completely.\n"
+msgstr "Não há certeza de que a transação tenha sido executada por completo.\n"
+
+#: dlls/kernelbase/winerror.mc:13595 dlls/kernelbase/winerror.mc:13602
+#: dlls/kernelbase/winerror.mc:13616 dlls/kernelbase/winerror.mc:13623
+#: dlls/kernelbase/winerror.mc:13630 dlls/kernelbase/winerror.mc:13693
+#: dlls/kernelbase/winerror.mc:13700
+msgid "The connection to the transaction service has failed.\n"
+msgstr "A conexão com o serviço de transações falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:13644 dlls/kernelbase/winerror.mc:13665
+#: dlls/kernelbase/winerror.mc:13707
+msgid "This kind of transaction is switched off.\n"
+msgstr "Este tipo de transação está desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:13651 dlls/kernelbase/winerror.mc:13658
+msgid "Transactions over the network are switched off.\n"
+msgstr "As transações pela rede estão desativadas.\n"
+
+#: dlls/kernelbase/winerror.mc:13763
+msgid "The transaction is being aborted.\n"
+msgstr "A transação está sendo anulada.\n"
+
+#: dlls/kernelbase/winerror.mc:13777
+msgid "The call would wait for itself forever.\n"
+msgstr "A chamada esperaria por si mesma para sempre.\n"
+
+#: dlls/kernelbase/winerror.mc:13791
+msgid "The transaction of this component has already ended.\n"
+msgstr "A transação deste componente já terminou.\n"
+
+#: dlls/kernelbase/winerror.mc:13798
+msgid "This role does not exist.\n"
+msgstr "Esta função não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:13812 dlls/kernelbase/winerror.mc:13819
+#: dlls/kernelbase/winerror.mc:13826 dlls/kernelbase/winerror.mc:13833
+#: dlls/kernelbase/winerror.mc:13840
+msgid "The component could not be started.\n"
+msgstr "Não foi possível iniciar o componente.\n"
+
+#: dlls/kernelbase/winerror.mc:13868
+msgid "This works only inside a web server.\n"
+msgstr "Isto só funciona dentro de um servidor web.\n"
+
+#: dlls/kernelbase/winerror.mc:13875
+msgid "A cookie could not be saved.\n"
+msgstr "Não foi possível salvar um cookie.\n"
+
+#: dlls/kernelbase/winerror.mc:13931 dlls/kernelbase/winerror.mc:13938
+#: dlls/kernelbase/winerror.mc:15996
+msgid "Creating the object has failed.\n"
+msgstr "Não foi possível criar o objeto.\n"
+
+#: dlls/kernelbase/winerror.mc:13945
+msgid "The service behind COM cannot be reached.\n"
+msgstr "O serviço do COM não pode ser alcançado.\n"
+
+#: dlls/kernelbase/winerror.mc:13959
+msgid "The program that provides the object could not be started.\n"
+msgstr "Não foi possível iniciar o programa que fornece o objeto.\n"
+
+#: dlls/kernelbase/winerror.mc:13966
+msgid "COM could not reach the program that provides the object.\n"
+msgstr ""
+"O COM não conseguiu se comunicar com o programa que fornece o objeto.\n"
+
+#: dlls/kernelbase/winerror.mc:14008 dlls/kernelbase/winerror.mc:14015
+#: dlls/kernelbase/winerror.mc:14022
+msgid "This class cannot be started with administrator rights.\n"
+msgstr "Esta classe não pode ser iniciada com direitos de administrador.\n"
+
+#: dlls/kernelbase/winerror.mc:14036 dlls/kernelbase/winerror.mc:14043
+#: dlls/kernelbase/winerror.mc:14050 dlls/kernelbase/winerror.mc:14064
+#: dlls/kernelbase/winerror.mc:14071 dlls/kernelbase/winerror.mc:14078
+#: dlls/kernelbase/winerror.mc:14085 dlls/kernelbase/winerror.mc:14092
+#: dlls/kernelbase/winerror.mc:14099 dlls/kernelbase/winerror.mc:14120
+#: dlls/kernelbase/winerror.mc:14127 dlls/kernelbase/winerror.mc:14134
+#: dlls/kernelbase/winerror.mc:14141 dlls/kernelbase/winerror.mc:14169
+#: dlls/kernelbase/winerror.mc:14204
+msgid "The package is damaged or incomplete.\n"
+msgstr "O pacote está danificado ou incompleto.\n"
+
+#: dlls/kernelbase/winerror.mc:14057 dlls/kernelbase/winerror.mc:14106
+#: dlls/kernelbase/winerror.mc:14113 dlls/kernelbase/winerror.mc:14148
+#: dlls/kernelbase/winerror.mc:14155 dlls/kernelbase/winerror.mc:14162
+#: dlls/kernelbase/winerror.mc:14176 dlls/kernelbase/winerror.mc:14183
+#: dlls/kernelbase/winerror.mc:14190 dlls/kernelbase/winerror.mc:14197
+msgid "The description of the package is not valid.\n"
+msgstr "A descrição do pacote não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:14218 dlls/kernelbase/winerror.mc:14288
+msgid "The hash is not valid.\n"
+msgstr "O hash não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:14225 dlls/kernelbase/winerror.mc:14281
+#: dlls/kernelbase/winerror.mc:14351 dlls/kernelbase/winerror.mc:15485
+msgid "The key is not valid.\n"
+msgstr "A chave não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:14253
+msgid "The security provider has the wrong version.\n"
+msgstr "O provedor de segurança tem a versão errada.\n"
+
+#: dlls/kernelbase/winerror.mc:14260 dlls/kernelbase/winerror.mc:15156
+msgid "This algorithm is not known.\n"
+msgstr "Este algoritmo não é conhecido.\n"
+
+#: dlls/kernelbase/winerror.mc:14295
+msgid "There is no such key.\n"
+msgstr "A chave não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:14330
+msgid "These data were encrypted before.\n"
+msgstr "Os dados já estão criptografados.\n"
+
+#: dlls/kernelbase/winerror.mc:14337 dlls/kernelbase/winerror.mc:14344
+#: dlls/kernelbase/winerror.mc:14365 dlls/kernelbase/winerror.mc:14372
+#: dlls/kernelbase/winerror.mc:14393 dlls/kernelbase/winerror.mc:14400
+#: dlls/kernelbase/winerror.mc:14407 dlls/kernelbase/winerror.mc:14414
+#: dlls/kernelbase/winerror.mc:15303
+msgid "The security provider is missing or damaged.\n"
+msgstr "O provedor de segurança está ausente ou danificado.\n"
+
+#: dlls/kernelbase/winerror.mc:14358
+msgid "There is no key container with this name.\n"
+msgstr "Não há contêiner de chaves com este nome.\n"
+
+#: dlls/kernelbase/winerror.mc:14379 dlls/kernelbase/winerror.mc:14386
+#: dlls/kernelbase/winerror.mc:14421
+msgid "The key container is not set up correctly.\n"
+msgstr "O contêiner de chaves não está configurado corretamente.\n"
+
+#: dlls/kernelbase/winerror.mc:14442
+msgid "The user would have to be asked, but that was not allowed.\n"
+msgstr "Seria preciso perguntar ao usuário, mas isso não foi permitido.\n"
+
+#: dlls/kernelbase/winerror.mc:14449
+msgid "The security device has no room for more keys.\n"
+msgstr "O dispositivo de segurança não tem espaço para mais chaves.\n"
+
+#: dlls/kernelbase/winerror.mc:14456
+msgid "Keys cannot be stored in a temporary user profile.\n"
+msgstr "Não é possível guardar chaves em um perfil de usuário temporário.\n"
+
+#: dlls/kernelbase/winerror.mc:14463
+msgid "This parameter cannot be changed.\n"
+msgstr "Este parâmetro não pode ser alterado.\n"
+
+#: dlls/kernelbase/winerror.mc:14505
+msgid "The memory areas overlap.\n"
+msgstr "As áreas de memória se sobrepõem.\n"
+
+#: dlls/kernelbase/winerror.mc:14533
+msgid "This security provider does not support HMAC.\n"
+msgstr "Este provedor de segurança não oferece suporte a HMAC.\n"
+
+#: dlls/kernelbase/winerror.mc:14540
+msgid "The security device is not ready.\n"
+msgstr "O dispositivo de segurança não está pronto.\n"
+
+#: dlls/kernelbase/winerror.mc:14547
+msgid ""
+"After too many attempts the security device is blocked for a while. Please "
+"try again later.\n"
+msgstr ""
+"Após muitas tentativas, o dispositivo de segurança fica bloqueado por algum "
+"tempo. Tente novamente mais tarde.\n"
+
+#: dlls/kernelbase/winerror.mc:14554
+msgid "The check of the data has failed.\n"
+msgstr "A verificação dos dados falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:14575
+msgid "The security device was not found.\n"
+msgstr "O dispositivo de segurança não foi encontrado.\n"
+
+#: dlls/kernelbase/winerror.mc:14624
+msgid "The server is not known or cannot be reached.\n"
+msgstr "O servidor não é conhecido ou não pode ser alcançado.\n"
+
+#: dlls/kernelbase/winerror.mc:14638 dlls/kernelbase/winerror.mc:14652
+#: dlls/kernelbase/winerror.mc:14729
+msgid "The security package does not exist or could not be set up.\n"
+msgstr "O pacote de segurança não existe ou não pôde ser configurado.\n"
+
+#: dlls/kernelbase/winerror.mc:14645
+msgid "The sign-in data belong to someone else.\n"
+msgstr "As credenciais pertencem a outra pessoa.\n"
+
+#: dlls/kernelbase/winerror.mc:14659
+msgid "The security data from the other side are not valid.\n"
+msgstr "Os dados de segurança do outro lado não são válidos.\n"
+
+#: dlls/kernelbase/winerror.mc:14666
+msgid "The sign-in data could not be packed for transmission.\n"
+msgstr "Não foi possível empacotar as credenciais para transmissão.\n"
+
+#: dlls/kernelbase/winerror.mc:14673 dlls/kernelbase/winerror.mc:14827
+msgid "The requested protection of the connection is not supported.\n"
+msgstr "A proteção solicitada para a conexão não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:14694 dlls/kernelbase/winerror.mc:14701
+msgid "There are no usable sign-in data.\n"
+msgstr "Não há credenciais utilizáveis.\n"
+
+#: dlls/kernelbase/winerror.mc:14708
+msgid "The received message was altered on its way.\n"
+msgstr "A mensagem recebida foi alterada no caminho.\n"
+
+#: dlls/kernelbase/winerror.mc:14715
+msgid "The received message came in the wrong order.\n"
+msgstr "A mensagem recebida chegou na ordem errada.\n"
+
+#: dlls/kernelbase/winerror.mc:14722
+msgid "No server that could check the sign-in can be reached.\n"
+msgstr "Nenhum servidor que possa verificar o logon está acessível.\n"
+
+#: dlls/kernelbase/winerror.mc:14743
+msgid "The received message is incomplete.\n"
+msgstr "A mensagem recebida está incompleta.\n"
+
+#: dlls/kernelbase/winerror.mc:14764 dlls/kernelbase/winerror.mc:15856
+msgid "The certificate was issued for a different name.\n"
+msgstr "O certificado foi emitido para outro nome.\n"
+
+#: dlls/kernelbase/winerror.mc:14778 dlls/kernelbase/winerror.mc:15002
+#: dlls/kernelbase/winerror.mc:15016 dlls/kernelbase/winerror.mc:15051
+#: dlls/kernelbase/winerror.mc:15814 dlls/kernelbase/winerror.mc:15877
+msgid "The issuer of the certificate is not trusted.\n"
+msgstr "O emissor do certificado não é confiável.\n"
+
+#: dlls/kernelbase/winerror.mc:14785
+msgid "The received message was not expected or is not valid.\n"
+msgstr "A mensagem recebida não era esperada ou não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:14792
+msgid "The certificate could not be processed.\n"
+msgstr "Não foi possível processar o certificado.\n"
+
+#: dlls/kernelbase/winerror.mc:14799 dlls/kernelbase/winerror.mc:15023
+#: dlls/kernelbase/winerror.mc:15058 dlls/kernelbase/winerror.mc:15758
+msgid "The certificate has expired or is not valid yet.\n"
+msgstr "O certificado expirou ou ainda não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:14820
+msgid "The two sides have no encryption method in common.\n"
+msgstr "Os dois lados não têm um método de criptografia em comum.\n"
+
+#: dlls/kernelbase/winerror.mc:14834
+msgid "The secure connection was closed before it was established.\n"
+msgstr "A conexão segura foi fechada antes de ser estabelecida.\n"
+
+#: dlls/kernelbase/winerror.mc:14848
+msgid "No IP address of this computer is known.\n"
+msgstr "Nenhum endereço IP deste computador é conhecido.\n"
+
+#: dlls/kernelbase/winerror.mc:14855
+msgid "The sign-in data are not the ones used so far.\n"
+msgstr "As credenciais não são as usadas até agora.\n"
+
+#: dlls/kernelbase/winerror.mc:14862
+msgid "The encryption is not set up correctly on this computer.\n"
+msgstr "A criptografia não está configurada corretamente neste computador.\n"
+
+#: dlls/kernelbase/winerror.mc:14883
+msgid ""
+"The other side requires stronger encryption than this computer offers.\n"
+msgstr ""
+"O outro lado exige uma criptografia mais forte do que a deste computador.\n"
+
+#: dlls/kernelbase/winerror.mc:14890
+msgid "The answer of the sign-in server contains more than one name.\n"
+msgstr "A resposta do servidor de logon contém mais de um nome.\n"
+
+#: dlls/kernelbase/winerror.mc:14911
+msgid "A smart card is required for signing in.\n"
+msgstr "É necessário um cartão inteligente para fazer logon.\n"
+
+#: dlls/kernelbase/winerror.mc:14953 dlls/kernelbase/winerror.mc:15079
+msgid "The sign-in must not be passed on to another server.\n"
+msgstr "O logon não pode ser repassado a outro servidor.\n"
+
+#: dlls/kernelbase/winerror.mc:14960
+msgid "The sign-in does not belong to this connection.\n"
+msgstr "O logon não pertence a esta conexão.\n"
+
+#: dlls/kernelbase/winerror.mc:14967
+msgid "The certificate belongs to several accounts.\n"
+msgstr "O certificado pertence a várias contas.\n"
+
+#: dlls/kernelbase/winerror.mc:14981 dlls/kernelbase/winerror.mc:15674
+#: dlls/kernelbase/winerror.mc:15793 dlls/kernelbase/winerror.mc:15863
+msgid "The certificate must not be used for this purpose.\n"
+msgstr "O certificado não pode ser usado para esta finalidade.\n"
+
+#: dlls/kernelbase/winerror.mc:14995 dlls/kernelbase/winerror.mc:15065
+#: dlls/kernelbase/winerror.mc:15366 dlls/kernelbase/winerror.mc:15835
+msgid "The issuer has revoked the certificate.\n"
+msgstr "O emissor revogou o certificado.\n"
+
+#: dlls/kernelbase/winerror.mc:15009 dlls/kernelbase/winerror.mc:15044
+#: dlls/kernelbase/winerror.mc:15373 dlls/kernelbase/winerror.mc:15380
+#: dlls/kernelbase/winerror.mc:15387 dlls/kernelbase/winerror.mc:15394
+#: dlls/kernelbase/winerror.mc:15849
+msgid "It could not be checked whether the certificate was revoked.\n"
+msgstr "Não foi possível verificar se o certificado foi revogado.\n"
+
+#: dlls/kernelbase/winerror.mc:15086
+msgid "The sign-in must not be passed on to another server over NTLM.\n"
+msgstr "O logon não pode ser repassado a outro servidor por NTLM.\n"
+
+#: dlls/kernelbase/winerror.mc:15114
+msgid "Only connections over HTTPS are allowed.\n"
+msgstr "Só são permitidas conexões por HTTPS.\n"
+
+#: dlls/kernelbase/winerror.mc:15121
+msgid "The two sides have no protocol in common.\n"
+msgstr "Os dois lados não têm um protocolo em comum.\n"
+
+#: dlls/kernelbase/winerror.mc:15128
+msgid "The user name must have the form name@domain.\n"
+msgstr "O nome de usuário deve ter a forma nome@domínio.\n"
+
+#: dlls/kernelbase/winerror.mc:15149 dlls/kernelbase/winerror.mc:15170
+#: dlls/kernelbase/winerror.mc:15177 dlls/kernelbase/winerror.mc:15184
+#: dlls/kernelbase/winerror.mc:15226 dlls/kernelbase/winerror.mc:15233
+#: dlls/kernelbase/winerror.mc:15247 dlls/kernelbase/winerror.mc:15324
+#: dlls/kernelbase/winerror.mc:15345
+msgid "The signed or encrypted message is not valid.\n"
+msgstr "A mensagem assinada ou criptografada não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:15191 dlls/kernelbase/winerror.mc:15653
+msgid ""
+"The signature does not match the content. It was changed or is damaged.\n"
+msgstr ""
+"A assinatura não corresponde ao conteúdo. Ele foi alterado ou está "
+"danificado.\n"
+
+#: dlls/kernelbase/winerror.mc:15205
+msgid "The message is already decrypted.\n"
+msgstr "A mensagem já está descriptografada.\n"
+
+#: dlls/kernelbase/winerror.mc:15212
+msgid "The message is not decrypted yet.\n"
+msgstr "A mensagem ainda não está descriptografada.\n"
+
+#: dlls/kernelbase/winerror.mc:15219 dlls/kernelbase/winerror.mc:15338
+msgid "There is no certificate with which the message could be decrypted.\n"
+msgstr "Não há certificado com o qual a mensagem possa ser descriptografada.\n"
+
+#: dlls/kernelbase/winerror.mc:15240 dlls/kernelbase/winerror.mc:15352
+#: dlls/kernelbase/winerror.mc:15625
+msgid "The certificate of the signer was not found.\n"
+msgstr "O certificado do signatário não foi encontrado.\n"
+
+#: dlls/kernelbase/winerror.mc:15310
+msgid "The certificate has signed itself.\n"
+msgstr "O certificado está assinado por ele mesmo.\n"
+
+#: dlls/kernelbase/winerror.mc:15317
+msgid "The previous certificate was deleted in the meantime.\n"
+msgstr "O certificado anterior foi excluído nesse meio-tempo.\n"
+
+#: dlls/kernelbase/winerror.mc:15331
+msgid "There is no private key for this certificate.\n"
+msgstr "Não há chave privada para este certificado.\n"
+
+#: dlls/kernelbase/winerror.mc:15359
+msgid "The object is still in use and will be closed later.\n"
+msgstr "O objeto ainda está em uso e será fechado mais tarde.\n"
+
+#: dlls/kernelbase/winerror.mc:15443
+msgid "The security settings do not allow this.\n"
+msgstr "As configurações de segurança não permitem isso.\n"
+
+#: dlls/kernelbase/winerror.mc:15450 dlls/kernelbase/winerror.mc:15457
+#: dlls/kernelbase/winerror.mc:15464 dlls/kernelbase/winerror.mc:15471
+msgid "It could not be checked what the certificate may be used for.\n"
+msgstr "Não foi possível verificar para que o certificado pode ser usado.\n"
+
+#: dlls/kernelbase/winerror.mc:15478
+msgid "None of the signers is trusted.\n"
+msgstr "Nenhum dos signatários é confiável.\n"
+
+#: dlls/kernelbase/winerror.mc:15618 dlls/kernelbase/winerror.mc:15730
+#: dlls/kernelbase/winerror.mc:15828
+msgid "The signature could not be checked.\n"
+msgstr "Não foi possível verificar a assinatura.\n"
+
+#: dlls/kernelbase/winerror.mc:15646
+msgid "The time stamp of the signature is not valid.\n"
+msgstr "O carimbo de data e hora da assinatura não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:15667 dlls/kernelbase/winerror.mc:15772
+#: dlls/kernelbase/winerror.mc:15779
+msgid "A certificate in the chain must not issue other certificates.\n"
+msgstr "Um certificado da cadeia não pode emitir outros certificados.\n"
+
+#: dlls/kernelbase/winerror.mc:15681 dlls/kernelbase/winerror.mc:15688
+msgid "This way of checking the trust is not known.\n"
+msgstr "Esta forma de verificar a confiança não é conhecida.\n"
+
+#: dlls/kernelbase/winerror.mc:15695
+msgid "Signatures of this kind of file cannot be checked.\n"
+msgstr "Não é possível verificar assinaturas deste tipo de arquivo.\n"
+
+#: dlls/kernelbase/winerror.mc:15702
+msgid "The content is not trusted.\n"
+msgstr "O conteúdo não é confiável.\n"
+
+#: dlls/kernelbase/winerror.mc:15737 dlls/kernelbase/winerror.mc:15744
+#: dlls/kernelbase/winerror.mc:15751
+msgid "It is not known how large the data are.\n"
+msgstr "Não é possível determinar o tamanho dos dados.\n"
+
+#: dlls/kernelbase/winerror.mc:15765
+msgid "The validity periods of the certificates do not fit together.\n"
+msgstr "Os períodos de validade dos certificados não combinam.\n"
+
+#: dlls/kernelbase/winerror.mc:15786
+msgid "The certificate contains an unknown requirement.\n"
+msgstr "O certificado contém um requisito desconhecido.\n"
+
+#: dlls/kernelbase/winerror.mc:15800 dlls/kernelbase/winerror.mc:15821
+msgid "The certificates could not be traced back to a trusted authority.\n"
+msgstr "Não foi possível ligar os certificados a uma autoridade confiável.\n"
+
+#: dlls/kernelbase/winerror.mc:15807 dlls/kernelbase/winerror.mc:15884
+#: dlls/kernelbase/winerror.mc:15891
+msgid "The certificate is malformed or breaks a rule of its issuer.\n"
+msgstr "O certificado está malformado ou viola uma regra do emissor.\n"
+
+#: dlls/kernelbase/winerror.mc:15842
+msgid "The certificate was issued by a test authority that is not trusted.\n"
+msgstr ""
+"O certificado foi emitido por uma autoridade de teste que não é confiável.\n"
+
+#: dlls/kernelbase/winerror.mc:15870
+msgid "This publisher was explicitly marked as not trusted.\n"
+msgstr "Este editor foi marcado expressamente como não confiável.\n"
+
+#: dlls/kernelbase/winerror.mc:15898 dlls/mferror/mferror.mc:1063
+msgid "The address is not valid.\n"
+msgstr "O endereço não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:15905
+msgid "There is no internet session.\n"
+msgstr "Não há sessão de Internet.\n"
+
+#: dlls/kernelbase/winerror.mc:15933 dlls/kernelbase/winerror.mc:15989
+msgid "The data could not be loaded from the server.\n"
+msgstr "Não foi possível carregar os dados do servidor.\n"
+
+#: dlls/kernelbase/winerror.mc:15954
+msgid "The server does not offer a suitable format.\n"
+msgstr "O servidor não oferece um formato adequado.\n"
+
+#: dlls/kernelbase/winerror.mc:15961 dlls/mferror/mferror.mc:1035
+#: dlls/mferror/mferror.mc:1147
+msgid "The server did not answer in time.\n"
+msgstr "O servidor não respondeu a tempo.\n"
+
+#: dlls/kernelbase/winerror.mc:15968 dlls/mferror/mferror.mc:1070
+msgid "The request is not valid.\n"
+msgstr "A solicitação não é válida.\n"
+
+#: dlls/kernelbase/winerror.mc:15975
+msgid "The protocol of the address is not known.\n"
+msgstr "O protocolo do endereço não é conhecido.\n"
+
+#: dlls/kernelbase/winerror.mc:15982
+msgid "There is a problem with the security of the connection.\n"
+msgstr "Há um problema com a segurança da conexão.\n"
+
+#: dlls/kernelbase/winerror.mc:16003 dlls/kernelbase/winerror.mc:16010
+#: dlls/mferror/mferror.mc:1028
+msgid "The forwarding to another address has failed.\n"
+msgstr "O redirecionamento para outro endereço falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:16017
+msgid "The certificate of the server is not valid.\n"
+msgstr "O certificado do servidor não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:16024 dlls/kernelbase/winerror.mc:16031
+#: dlls/kernelbase/winerror.mc:16038 dlls/kernelbase/winerror.mc:16045
+#: dlls/kernelbase/winerror.mc:16052 dlls/kernelbase/winerror.mc:16059
+#: dlls/kernelbase/winerror.mc:16066 dlls/kernelbase/winerror.mc:16150
+#: dlls/kernelbase/winerror.mc:16241 dlls/kernelbase/winerror.mc:16283
+#: dlls/kernelbase/winerror.mc:16374 dlls/kernelbase/winerror.mc:16465
+#: dlls/kernelbase/winerror.mc:16500 dlls/kernelbase/winerror.mc:16598
+msgid "The installation file of the driver (INF) is missing or not valid.\n"
+msgstr ""
+"O arquivo de instalação do driver (INF) está ausente ou não é válido.\n"
+
+#: dlls/kernelbase/winerror.mc:16073 dlls/kernelbase/winerror.mc:16143
+#: dlls/kernelbase/winerror.mc:16178 dlls/kernelbase/winerror.mc:16185
+#: dlls/kernelbase/winerror.mc:16192 dlls/kernelbase/winerror.mc:16206
+#: dlls/kernelbase/winerror.mc:16213 dlls/kernelbase/winerror.mc:16220
+#: dlls/kernelbase/winerror.mc:16227 dlls/kernelbase/winerror.mc:16234
+#: dlls/kernelbase/winerror.mc:16269 dlls/kernelbase/winerror.mc:16297
+#: dlls/kernelbase/winerror.mc:16332 dlls/kernelbase/winerror.mc:16346
+#: dlls/kernelbase/winerror.mc:16353 dlls/kernelbase/winerror.mc:16381
+#: dlls/kernelbase/winerror.mc:16388 dlls/kernelbase/winerror.mc:16437
+#: dlls/kernelbase/winerror.mc:16458 dlls/kernelbase/winerror.mc:16472
+#: dlls/kernelbase/winerror.mc:16479 dlls/kernelbase/winerror.mc:16493
+#: dlls/kernelbase/winerror.mc:16514 dlls/kernelbase/winerror.mc:16570
+#: dlls/kernelbase/winerror.mc:16577 dlls/kernelbase/winerror.mc:16612
+msgid "The driver could not be installed.\n"
+msgstr "Não foi possível instalar o driver.\n"
+
+#: dlls/kernelbase/winerror.mc:16080 dlls/kernelbase/winerror.mc:16087
+#: dlls/kernelbase/winerror.mc:16122 dlls/kernelbase/winerror.mc:16171
+msgid "The kind of the device is not known.\n"
+msgstr "O tipo de dispositivo não é conhecido.\n"
+
+#: dlls/kernelbase/winerror.mc:16094 dlls/kernelbase/winerror.mc:16129
+msgid "The device already exists.\n"
+msgstr "O dispositivo já existe.\n"
+
+#: dlls/kernelbase/winerror.mc:16101 dlls/kernelbase/winerror.mc:16248
+#: dlls/kernelbase/winerror.mc:16255 dlls/kernelbase/winerror.mc:16360
+msgid "No suitable driver was found for the device.\n"
+msgstr "Nenhum driver adequado foi encontrado para o dispositivo.\n"
+
+#: dlls/kernelbase/winerror.mc:16164 dlls/kernelbase/winerror.mc:16367
+msgid "There is no icon for this kind of device.\n"
+msgstr "Não há ícone para este tipo de dispositivo.\n"
+
+#: dlls/kernelbase/winerror.mc:16395 dlls/kernelbase/winerror.mc:16402
+#: dlls/kernelbase/winerror.mc:16416 dlls/kernelbase/winerror.mc:16444
+#: dlls/kernelbase/winerror.mc:16451
+msgid "The driver is made for another system or processor.\n"
+msgstr "O driver é feito para outro sistema ou processador.\n"
+
+#: dlls/kernelbase/winerror.mc:16409 dlls/kernelbase/winerror.mc:16521
+#: dlls/kernelbase/winerror.mc:16528 dlls/kernelbase/winerror.mc:16542
+#: dlls/kernelbase/winerror.mc:16556 dlls/kernelbase/winerror.mc:16563
+#: dlls/kernelbase/winerror.mc:16605
+msgid "The driver has no valid digital signature.\n"
+msgstr "O driver não tem uma assinatura digital válida.\n"
+
+#: dlls/kernelbase/winerror.mc:16507
+msgid "Devices are still using this driver.\n"
+msgstr "Ainda há dispositivos usando este driver.\n"
+
+#: dlls/kernelbase/winerror.mc:16535
+msgid "The driver is signed by a trusted publisher.\n"
+msgstr "O driver está assinado por um editor confiável.\n"
+
+#: dlls/kernelbase/winerror.mc:16549
+msgid "The publisher of the driver is not trusted yet.\n"
+msgstr "O editor do driver ainda não é confiável.\n"
+
+#: dlls/kernelbase/winerror.mc:16682 dlls/kernelbase/winerror.mc:16780
+#: dlls/kernelbase/winerror.mc:16941
+msgid "No smart card reader is connected.\n"
+msgstr "Nenhum leitor de cartão inteligente foi encontrado.\n"
+
+#: dlls/kernelbase/winerror.mc:16696
+msgid "The smart card is being used by another program.\n"
+msgstr "O cartão inteligente está sendo usado por outro programa.\n"
+
+#: dlls/kernelbase/winerror.mc:16703 dlls/kernelbase/winerror.mc:17018
+msgid "There is no smart card in the reader.\n"
+msgstr "Não há cartão inteligente no leitor.\n"
+
+#: dlls/kernelbase/winerror.mc:16710 dlls/kernelbase/winerror.mc:16724
+#: dlls/kernelbase/winerror.mc:16766 dlls/kernelbase/winerror.mc:16801
+#: dlls/kernelbase/winerror.mc:16808 dlls/kernelbase/winerror.mc:16815
+#: dlls/kernelbase/winerror.mc:16843 dlls/kernelbase/winerror.mc:16850
+#: dlls/kernelbase/winerror.mc:16990
+msgid "This smart card or reader is not supported.\n"
+msgstr "Este cartão inteligente ou leitor não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:16731 dlls/kernelbase/winerror.mc:16997
+#: dlls/kernelbase/winerror.mc:17004
+msgid "The smart card does not respond.\n"
+msgstr "O cartão inteligente não responde.\n"
+
+#: dlls/kernelbase/winerror.mc:16752 dlls/kernelbase/winerror.mc:16948
+msgid "The communication with the smart card has failed.\n"
+msgstr "A comunicação com o cartão inteligente falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:16787 dlls/kernelbase/winerror.mc:16822
+#: dlls/kernelbase/winerror.mc:16829 dlls/kernelbase/winerror.mc:16962
+msgid "The service for smart cards is not available.\n"
+msgstr "O serviço de cartões inteligentes não está disponível.\n"
+
+#: dlls/kernelbase/winerror.mc:16864 dlls/kernelbase/winerror.mc:16871
+#: dlls/kernelbase/winerror.mc:16878 dlls/kernelbase/winerror.mc:16885
+msgid "The smart card does not contain these data.\n"
+msgstr "O cartão inteligente não contém estes dados.\n"
+
+#: dlls/kernelbase/winerror.mc:16899
+msgid "There is no space left on the smart card.\n"
+msgstr "Não há mais espaço no cartão inteligente.\n"
+
+#: dlls/kernelbase/winerror.mc:16913 dlls/kernelbase/winerror.mc:17032
+msgid "The PIN is wrong.\n"
+msgstr "O PIN está errado.\n"
+
+#: dlls/kernelbase/winerror.mc:16927 dlls/kernelbase/winerror.mc:16934
+#: dlls/kernelbase/winerror.mc:16955
+msgid "The smart card does not contain the needed certificate.\n"
+msgstr "O cartão inteligente não contém o certificado necessário.\n"
+
+#: dlls/kernelbase/winerror.mc:16969 dlls/kernelbase/winerror.mc:16976
+#: dlls/kernelbase/winerror.mc:17060
+msgid "The PIN must be entered.\n"
+msgstr "O PIN precisa ser digitado.\n"
+
+#: dlls/kernelbase/winerror.mc:17011
+msgid "The smart card was reset. The program must connect to it again.\n"
+msgstr ""
+"O cartão inteligente foi reiniciado. O programa precisa se conectar a ele "
+"novamente.\n"
+
+#: dlls/kernelbase/winerror.mc:17039
+msgid ""
+"The smart card is blocked, because the PIN was entered wrongly too often.\n"
+msgstr ""
+"O cartão inteligente está bloqueado, porque o PIN foi digitado errado muitas "
+"vezes.\n"
+
+#: dlls/kernelbase/winerror.mc:17088 dlls/kernelbase/winerror.mc:17459
+#: dlls/kernelbase/winerror.mc:17466
+msgid "The graphics adapter no longer responded and had to be restarted.\n"
+msgstr "A placa gráfica parou de responder e precisou ser reiniciada.\n"
+
+#: dlls/kernelbase/winerror.mc:17095
+msgid "The visual effects of the desktop are switched off.\n"
+msgstr "Os efeitos visuais da área de trabalho estão desativados.\n"
+
+#: dlls/kernelbase/winerror.mc:17109 dlls/kernelbase/winerror.mc:17116
+#: dlls/kernelbase/winerror.mc:17851 dlls/kernelbase/winerror.mc:17865
+#: dlls/kernelbase/winerror.mc:17872 dlls/kernelbase/winerror.mc:17879
+msgid "There is no picture of the window at the moment.\n"
+msgstr "No momento não há imagem da janela.\n"
+
+#: dlls/kernelbase/winerror.mc:17123 dlls/kernelbase/winerror.mc:17823
+#: dlls/kernelbase/winerror.mc:17907 dlls/kernelbase/winerror.mc:18817
+msgid "No suitable graphics adapter was found.\n"
+msgstr "Nenhuma placa gráfica adequada foi encontrada.\n"
+
+#: dlls/kernelbase/winerror.mc:17130 dlls/kernelbase/winerror.mc:17900
+#: dlls/kernelbase/winerror.mc:18313 dlls/kernelbase/winerror.mc:18845
+#: dlls/kernelbase/winerror.mc:18943 dlls/kernelbase/winerror.mc:19013
+msgid "The picture is too large for the graphics adapter.\n"
+msgstr "A imagem é grande demais para a placa gráfica.\n"
+
+#: dlls/kernelbase/winerror.mc:17137
+msgid "The resolution of the screen is too low for this app.\n"
+msgstr "A resolução da tela é baixa demais para este aplicativo.\n"
+
+#: dlls/kernelbase/winerror.mc:17144 dlls/kernelbase/winerror.mc:17158
+msgid "This app cannot be started with administrator rights.\n"
+msgstr "Este aplicativo não pode ser iniciado com direitos de administrador.\n"
+
+#: dlls/kernelbase/winerror.mc:17151
+msgid ""
+"This app does not start while the user account control is switched off.\n"
+msgstr ""
+"Este aplicativo não inicia enquanto o controle de conta de usuário estiver "
+"desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:17172 dlls/kernelbase/winerror.mc:17179
+msgid "Several installed apps fit the request.\n"
+msgstr "Vários aplicativos instalados correspondem à solicitação.\n"
+
+#: dlls/kernelbase/winerror.mc:17193
+msgid "The app did not start in time.\n"
+msgstr "O aplicativo não iniciou a tempo.\n"
+
+#: dlls/kernelbase/winerror.mc:17207
+msgid ""
+"The license of the app cannot be checked at the moment. Please try again "
+"later.\n"
+msgstr ""
+"A licença do aplicativo não pode ser verificada no momento. Tente novamente "
+"mais tarde.\n"
+
+#: dlls/kernelbase/winerror.mc:17263 dlls/kernelbase/winerror.mc:17298
+#: dlls/kernelbase/winerror.mc:17375 dlls/kernelbase/winerror.mc:17403
+msgid "An error occurred with the security chip (TPM).\n"
+msgstr "Ocorreu um erro com o chip de segurança (TPM).\n"
+
+#: dlls/kernelbase/winerror.mc:17312 dlls/kernelbase/winerror.mc:17333
+#: dlls/kernelbase/winerror.mc:17368
+msgid "The service for the security chip (TPM) is not running.\n"
+msgstr "O serviço do chip de segurança (TPM) não está em execução.\n"
+
+#: dlls/kernelbase/winerror.mc:17361
+msgid "This computer has no security chip (TPM), or it is switched off.\n"
+msgstr ""
+"Este computador não tem chip de segurança (TPM), ou ele está desativado.\n"
+
+#: dlls/kernelbase/winerror.mc:17410
+msgid "The security chip (TPM) is switched off or not set up completely.\n"
+msgstr ""
+"O chip de segurança (TPM) está desativado ou não está totalmente "
+"configurado.\n"
+
+#: dlls/kernelbase/winerror.mc:17417 dlls/kernelbase/winerror.mc:17662
+#: dlls/kernelbase/winerror.mc:17676
+msgid "The program has created too many graphics objects.\n"
+msgstr "O programa criou objetos gráficos demais.\n"
+
+#: dlls/kernelbase/winerror.mc:17445 dlls/kernelbase/winerror.mc:17648
+#: dlls/kernelbase/winerror.mc:19006 dlls/mferror/mferror.mc:825
+#: dlls/mferror/mferror.mc:832 dlls/mferror/mferror.mc:1196
+#: dlls/mferror/mferror.mc:1203
+msgid "The graphics adapter or its driver does not support this.\n"
+msgstr "A placa gráfica ou seu driver não permite isso.\n"
+
+#: dlls/kernelbase/winerror.mc:17452
+msgid ""
+"The graphics adapter was removed, or its driver was updated or restarted.\n"
+msgstr ""
+"A placa gráfica foi removida, ou seu driver foi atualizado ou reiniciado.\n"
+
+#: dlls/kernelbase/winerror.mc:17473 dlls/kernelbase/winerror.mc:17641
+msgid "The graphics adapter is still busy with drawing.\n"
+msgstr "A placa gráfica ainda está ocupada desenhando.\n"
+
+#: dlls/kernelbase/winerror.mc:17480
+msgid "The counting of the frames was interrupted.\n"
+msgstr "A contagem dos quadros foi interrompida.\n"
+
+#: dlls/kernelbase/winerror.mc:17487
+msgid "Another program already uses the screen for itself alone.\n"
+msgstr "Outro programa já usa a tela de forma exclusiva.\n"
+
+#: dlls/kernelbase/winerror.mc:17494
+msgid "An error occurred in the graphics driver.\n"
+msgstr "Ocorreu um erro no driver gráfico.\n"
+
+#: dlls/kernelbase/winerror.mc:17501 dlls/kernelbase/winerror.mc:17655
+msgid "A performance counter of the graphics adapter is already in use.\n"
+msgstr "Um contador de desempenho da placa gráfica já está em uso.\n"
+
+#: dlls/kernelbase/winerror.mc:17515 dlls/kernelbase/winerror.mc:17592
+msgid "The graphics adapter has no memory left.\n"
+msgstr "A placa gráfica não tem mais memória.\n"
+
+#: dlls/kernelbase/winerror.mc:17522
+msgid "The display mode is being changed.\n"
+msgstr "O modo de vídeo está sendo alterado.\n"
+
+#: dlls/kernelbase/winerror.mc:17529 dlls/kernelbase/winerror.mc:17550
+#: dlls/kernelbase/winerror.mc:17585 dlls/kernelbase/winerror.mc:17746
+#: dlls/kernelbase/winerror.mc:18782 dlls/mferror/mferror.mc:1217
+msgid "The screen or the graphics adapter has changed.\n"
+msgstr "A tela ou a placa gráfica mudou.\n"
+
+#: dlls/kernelbase/winerror.mc:17557 dlls/kernelbase/winerror.mc:17606
+#: dlls/mferror/mferror.mc:1210
+msgid "The content cannot be protected against copying.\n"
+msgstr "O conteúdo não pode ser protegido contra cópia.\n"
+
+#: dlls/kernelbase/winerror.mc:17578
+msgid "The developer tools for graphics are not installed.\n"
+msgstr "As ferramentas de desenvolvimento gráfico não estão instaladas.\n"
+
+#: dlls/kernelbase/winerror.mc:17613 dlls/kernelbase/winerror.mc:17620
+#: dlls/kernelbase/winerror.mc:17627 dlls/kernelbase/winerror.mc:17690
+#: dlls/kernelbase/winerror.mc:17697
+msgid "The stored shaders cannot be used.\n"
+msgstr "Os sombreadores armazenados não podem ser usados.\n"
+
+#: dlls/kernelbase/winerror.mc:17683 dlls/kernelbase/winerror.mc:17704
+msgid "The program uses Direct3D in a way that is not allowed.\n"
+msgstr "O programa usa o Direct3D de uma forma não permitida.\n"
+
+#: dlls/kernelbase/winerror.mc:17739 dlls/kernelbase/winerror.mc:18775
+msgid "The screen cannot be used at the moment.\n"
+msgstr "A tela não pode ser usada no momento.\n"
+
+#: dlls/kernelbase/winerror.mc:17753 dlls/kernelbase/winerror.mc:17760
+#: dlls/kernelbase/winerror.mc:17774 dlls/kernelbase/winerror.mc:18789
+#: dlls/kernelbase/winerror.mc:18859
+msgid "The numbers for the drawing are not valid.\n"
+msgstr "Os números do desenho não são válidos.\n"
+
+#: dlls/kernelbase/winerror.mc:17788 dlls/kernelbase/winerror.mc:17914
+#: dlls/kernelbase/winerror.mc:18523 dlls/kernelbase/winerror.mc:18803
+msgid "This color format is not supported.\n"
+msgstr "Este formato de cor não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:17816 dlls/kernelbase/winerror.mc:18698
+#: dlls/kernelbase/winerror.mc:18705 dlls/kernelbase/winerror.mc:18929
+#: dlls/kernelbase/winerror.mc:18936
+msgid "The text cannot be drawn in this way.\n"
+msgstr "O texto não pode ser desenhado desta forma.\n"
+
+#: dlls/kernelbase/winerror.mc:17830 dlls/kernelbase/winerror.mc:18824
+msgid "The graphics adapter was restarted. The picture must be drawn again.\n"
+msgstr ""
+"A placa gráfica foi reiniciada. A imagem precisa ser desenhada de novo.\n"
+
+#: dlls/kernelbase/winerror.mc:17844 dlls/kernelbase/winerror.mc:18425
+#: dlls/kernelbase/winerror.mc:18439 dlls/kernelbase/winerror.mc:18572
+msgid "The given size does not match the picture.\n"
+msgstr "O tamanho indicado não corresponde à imagem.\n"
+
+#: dlls/kernelbase/winerror.mc:17886 dlls/kernelbase/winerror.mc:17893
+#: dlls/kernelbase/winerror.mc:18831 dlls/kernelbase/winerror.mc:18838
+msgid "The shader could not be compiled.\n"
+msgstr "Não foi possível compilar o sombreador.\n"
+
+#: dlls/kernelbase/winerror.mc:17921 dlls/kernelbase/winerror.mc:17928
+#: dlls/kernelbase/winerror.mc:17935 dlls/kernelbase/winerror.mc:17942
+#: dlls/kernelbase/winerror.mc:17949 dlls/kernelbase/winerror.mc:17956
+#: dlls/kernelbase/winerror.mc:17963 dlls/kernelbase/winerror.mc:17970
+#: dlls/kernelbase/winerror.mc:17977 dlls/kernelbase/winerror.mc:17984
+#: dlls/kernelbase/winerror.mc:17991 dlls/kernelbase/winerror.mc:17998
+#: dlls/kernelbase/winerror.mc:18005 dlls/kernelbase/winerror.mc:18012
+#: dlls/kernelbase/winerror.mc:18019 dlls/kernelbase/winerror.mc:18026
+#: dlls/kernelbase/winerror.mc:18033 dlls/kernelbase/winerror.mc:18040
+#: dlls/kernelbase/winerror.mc:18047 dlls/kernelbase/winerror.mc:18054
+#: dlls/kernelbase/winerror.mc:18061 dlls/kernelbase/winerror.mc:18068
+#: dlls/kernelbase/winerror.mc:18075 dlls/kernelbase/winerror.mc:18082
+#: dlls/kernelbase/winerror.mc:18089 dlls/kernelbase/winerror.mc:18096
+#: dlls/kernelbase/winerror.mc:18103 dlls/kernelbase/winerror.mc:18110
+#: dlls/kernelbase/winerror.mc:18117 dlls/kernelbase/winerror.mc:18124
+msgid "The part of the program that draws the windows has failed.\n"
+msgstr "A parte do programa que desenha as janelas falhou.\n"
+
+#: dlls/kernelbase/winerror.mc:18131 dlls/kernelbase/winerror.mc:18138
+#: dlls/kernelbase/winerror.mc:18145 dlls/kernelbase/winerror.mc:18152
+#: dlls/kernelbase/winerror.mc:18159 dlls/kernelbase/winerror.mc:18166
+#: dlls/kernelbase/winerror.mc:18173 dlls/kernelbase/winerror.mc:18180
+#: dlls/kernelbase/winerror.mc:18187 dlls/kernelbase/winerror.mc:18194
+#: dlls/kernelbase/winerror.mc:18201 dlls/kernelbase/winerror.mc:18208
+#: dlls/kernelbase/winerror.mc:18215 dlls/kernelbase/winerror.mc:18222
+#: dlls/kernelbase/winerror.mc:18229 dlls/mferror/mferror.mc:762
+#: dlls/mferror/mferror.mc:1252 dlls/mferror/mferror.mc:1259
+msgid "The sound or video could not be played.\n"
+msgstr "Não foi possível reproduzir o som ou o vídeo.\n"
+
+#: dlls/kernelbase/winerror.mc:18236 dlls/kernelbase/winerror.mc:19027
+#: dlls/kernelbase/winerror.mc:19034
+msgid "The effect does not have this property.\n"
+msgstr "O efeito não tem esta propriedade.\n"
+
+#: dlls/kernelbase/winerror.mc:18243 dlls/kernelbase/winerror.mc:18250
+#: dlls/kernelbase/winerror.mc:18257 dlls/kernelbase/winerror.mc:18264
+#: dlls/kernelbase/winerror.mc:18271 dlls/kernelbase/winerror.mc:18278
+#: dlls/kernelbase/winerror.mc:18285 dlls/kernelbase/winerror.mc:18292
+#: dlls/kernelbase/winerror.mc:18299 dlls/kernelbase/winerror.mc:18306
+#: dlls/kernelbase/winerror.mc:18950 dlls/kernelbase/winerror.mc:18957
+#: dlls/kernelbase/winerror.mc:18964 dlls/kernelbase/winerror.mc:19055
+msgid "The effects are not connected correctly.\n"
+msgstr "Os efeitos não estão ligados corretamente.\n"
+
+#: dlls/kernelbase/winerror.mc:18348 dlls/mferror/mferror.mc:797
+msgid "A value is outside the allowed range.\n"
+msgstr "Um valor está fora do intervalo permitido.\n"
+
+#: dlls/kernelbase/winerror.mc:18355 dlls/kernelbase/winerror.mc:18446
+msgid "The format of the picture is not known.\n"
+msgstr "O formato da imagem não é conhecido.\n"
+
+#: dlls/kernelbase/winerror.mc:18383 dlls/kernelbase/winerror.mc:18390
+msgid "The picture does not have this property.\n"
+msgstr "A imagem não tem esta propriedade.\n"
+
+#: dlls/kernelbase/winerror.mc:18404
+msgid "The codec is already installed.\n"
+msgstr "O codec já está instalado.\n"
+
+#: dlls/kernelbase/winerror.mc:18411 dlls/kernelbase/winerror.mc:18418
+msgid "The picture has no preview or color palette.\n"
+msgstr "A imagem não tem visualização ou paleta de cores.\n"
+
+#: dlls/kernelbase/winerror.mc:18453
+msgid "The picture is too large.\n"
+msgstr "A imagem é grande demais.\n"
+
+#: dlls/kernelbase/winerror.mc:18460 dlls/kernelbase/winerror.mc:18488
+#: dlls/kernelbase/winerror.mc:18558 dlls/kernelbase/winerror.mc:18579
+#: dlls/kernelbase/winerror.mc:18586 dlls/kernelbase/winerror.mc:18593
+#: dlls/kernelbase/winerror.mc:18600
+msgid "The additional information of the picture cannot be used.\n"
+msgstr "As informações adicionais da imagem não podem ser usadas.\n"
+
+#: dlls/kernelbase/winerror.mc:18467 dlls/kernelbase/winerror.mc:18474
+#: dlls/kernelbase/winerror.mc:18481 dlls/kernelbase/winerror.mc:18495
+#: dlls/kernelbase/winerror.mc:19062
+msgid "The picture is damaged.\n"
+msgstr "A imagem está danificada.\n"
+
+#: dlls/kernelbase/winerror.mc:18502
+msgid "The picture could not be written.\n"
+msgstr "Não foi possível gravar a imagem.\n"
+
+#: dlls/kernelbase/winerror.mc:18509 dlls/kernelbase/winerror.mc:18516
+msgid "The picture could not be read.\n"
+msgstr "Não foi possível ler a imagem.\n"
+
+#: dlls/kernelbase/winerror.mc:18537 dlls/kernelbase/winerror.mc:18544
+msgid "The codec is not installed correctly.\n"
+msgstr "O codec não está instalado corretamente.\n"
+
+#: dlls/kernelbase/winerror.mc:18614 dlls/kernelbase/winerror.mc:18621
+msgid "The picture does not have this level of detail.\n"
+msgstr "A imagem não tem este nível de detalhe.\n"
+
+#: dlls/kernelbase/winerror.mc:18628
+msgid "The font file is damaged.\n"
+msgstr "O arquivo de fonte está danificado.\n"
+
+#: dlls/kernelbase/winerror.mc:18642
+msgid "There is no such font.\n"
+msgstr "A fonte não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:18649 dlls/kernelbase/winerror.mc:18656
+msgid "The font file could not be opened.\n"
+msgstr "Não foi possível abrir o arquivo de fonte.\n"
+
+#: dlls/kernelbase/winerror.mc:18663 dlls/kernelbase/winerror.mc:18677
+#: dlls/kernelbase/winerror.mc:18684
+msgid "The stored list of fonts is out of date.\n"
+msgstr "A lista armazenada de fontes está desatualizada.\n"
+
+#: dlls/kernelbase/winerror.mc:18712
+msgid "The characters have no colors of their own.\n"
+msgstr "Os caracteres não têm cores próprias.\n"
+
+#: dlls/kernelbase/winerror.mc:18719
+msgid "The font is not on this computer yet.\n"
+msgstr "A fonte ainda não está neste computador.\n"
+
+#: dlls/kernelbase/winerror.mc:18740
+msgid "Too many downloads are running at the same time.\n"
+msgstr "Há downloads demais ao mesmo tempo.\n"
+
+#: dlls/kernelbase/winerror.mc:18866 dlls/kernelbase/winerror.mc:18887
+#: dlls/kernelbase/winerror.mc:18908
+msgid "The objects for drawing do not belong together.\n"
+msgstr "Os objetos de desenho não pertencem ao mesmo conjunto.\n"
+
+#: dlls/kernelbase/winerror.mc:18880 dlls/kernelbase/winerror.mc:18894
+#: dlls/kernelbase/winerror.mc:18901
+msgid "Layers or clipping areas were not closed in the right order.\n"
+msgstr "Camadas ou áreas de recorte não foram fechadas na ordem certa.\n"
+
+#: dlls/kernelbase/winerror.mc:18922 dlls/kernelbase/winerror.mc:18971
+#: dlls/kernelbase/winerror.mc:18978 dlls/kernelbase/winerror.mc:18985
+#: dlls/kernelbase/winerror.mc:18992 dlls/kernelbase/winerror.mc:18999
+msgid "The picture cannot be used in this way.\n"
+msgstr "A imagem não pode ser usada desta forma.\n"
+
+#: dlls/kernelbase/winerror.mc:19020
+msgid "The effect does not exist.\n"
+msgstr "O efeito não existe.\n"
+
+#: dlls/kernelbase/winerror.mc:19041
+msgid "The print job is already closed.\n"
+msgstr "O trabalho de impressão já está fechado.\n"
+
+#: dlls/kernelbase/winerror.mc:19048
+msgid "This print format is not supported.\n"
+msgstr "Este formato de impressão não é compatível.\n"
+
+#: dlls/kernelbase/winerror.mc:19160
+msgid "The monitor is no longer connected.\n"
+msgstr "O monitor não está mais conectado.\n"
 
 #: dlls/localspl/localspl.rc:37
 msgid "Letter"
@@ -8286,6 +12059,63 @@ msgstr "Estado do relógio já foi configurado.\n"
 #: dlls/mferror/mferror.mc:725
 msgid "Clock is not simple\n"
 msgstr "Relógio não simples\n"
+
+#: dlls/mferror/mferror.mc:783 dlls/mferror/mferror.mc:818
+msgid "The copy protection of this content is not supported.\n"
+msgstr "A proteção contra cópia deste conteúdo não é compatível.\n"
+
+#: dlls/mferror/mferror.mc:804
+msgid "The camera or the video hardware could not be started.\n"
+msgstr "Não foi possível iniciar a câmera ou o hardware de vídeo.\n"
+
+#: dlls/mferror/mferror.mc:839 dlls/mferror/mferror.mc:846
+#: dlls/mferror/mferror.mc:853 dlls/mferror/mferror.mc:860
+#: dlls/mferror/mferror.mc:874 dlls/mferror/mferror.mc:888
+#: dlls/mferror/mferror.mc:902 dlls/mferror/mferror.mc:909
+#: dlls/mferror/mferror.mc:916 dlls/mferror/mferror.mc:937
+msgid "The media file is damaged or incomplete.\n"
+msgstr "O arquivo de mídia está danificado ou incompleto.\n"
+
+#: dlls/mferror/mferror.mc:867 dlls/mferror/mferror.mc:881
+#: dlls/mferror/mferror.mc:944 dlls/mferror/mferror.mc:1182
+#: dlls/mferror/mferror.mc:1189
+msgid "It is not possible to jump to another place in this media file.\n"
+msgstr "Neste arquivo de mídia não é possível ir para outro ponto.\n"
+
+#: dlls/mferror/mferror.mc:951
+msgid "No microphone is connected.\n"
+msgstr "Nenhum microfone está conectado.\n"
+
+#: dlls/mferror/mferror.mc:958 dlls/mferror/mferror.mc:979
+msgid "The camera or the microphone is being used by another program.\n"
+msgstr "A câmera ou o microfone está sendo usado por outro programa.\n"
+
+#: dlls/mferror/mferror.mc:965 dlls/mferror/mferror.mc:972
+msgid "The camera or the microphone is no longer connected.\n"
+msgstr "A câmera ou o microfone não está mais conectado.\n"
+
+#: dlls/mferror/mferror.mc:1014 dlls/mferror/mferror.mc:1021
+msgid "The server refers to another address.\n"
+msgstr "O servidor remete a outro endereço.\n"
+
+#: dlls/mferror/mferror.mc:1049 dlls/mferror/mferror.mc:1056
+#: dlls/mferror/mferror.mc:1077 dlls/mferror/mferror.mc:1126
+#: dlls/mferror/mferror.mc:1140 dlls/mferror/mferror.mc:1154
+#: dlls/mferror/mferror.mc:1161
+msgid "The server has reported an error or is not available.\n"
+msgstr "O servidor informou um erro ou não está disponível.\n"
+
+#: dlls/mferror/mferror.mc:1224 dlls/mferror/mferror.mc:1238
+msgid "No loudspeaker or headphones are connected.\n"
+msgstr "Nenhum alto-falante ou fone de ouvido está conectado.\n"
+
+#: dlls/mferror/mferror.mc:1231
+msgid "The loudspeaker is being used by another program.\n"
+msgstr "O alto-falante está sendo usado por outro programa.\n"
+
+#: dlls/mferror/mferror.mc:1245
+msgid "The sound service is not running.\n"
+msgstr "O serviço de som não está em execução.\n"
 
 #: dlls/mpr/mpr.rc:35 dlls/wininet/wininet.rc:48
 msgid "Enter Network Password"

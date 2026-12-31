@@ -5354,6 +5354,39 @@ INT WINAPI DECLSPEC_HOTPATCH FoldStringW( DWORD flags, LPCWSTR src, INT srclen, 
 }
 
 
+/* MyOS (0351): our own tables hold only what is translated (tools/wmc/po.c), the rest is taken in English */
+static NTSTATUS find_message( HMODULE module, UINT id, UINT lang, const MESSAGE_RESOURCE_ENTRY **entry )
+{
+    NTSTATUS status = RtlFindMessage( module, RT_MESSAGETABLE, lang, id, entry );
+
+    if (status == STATUS_MESSAGE_NOT_FOUND && module == kernelbase_handle)
+        status = RtlFindMessage( module, RT_MESSAGETABLE, MAKELANGID( LANG_ENGLISH, SUBLANG_ENGLISH_US ), id, entry );
+    return status;
+}
+
+/* MyOS (0351): the system's text for a number, found as Windows 11 finds it (build/apptest/apps/errtext.c): 8007xxxx has the text of the Win32 error behind it, nothing else of
+ * facility 7 has one, and the numbers of Media Foundation are in mferror.dll. */
+static NTSTATUS find_system_message( UINT id, UINT lang, const MESSAGE_RESOURCE_ENTRY **entry )
+{
+    static HMODULE media;
+    HMODULE module = kernelbase_handle;
+
+    if ((id & 0xffff0000) == 0x80070000) id = HRESULT_CODE( id );
+    else if (HRESULT_FACILITY( id ) == 13 /* FACILITY_MF */)
+    {
+        if (!media)
+        {
+            HMODULE dll = LoadLibraryExW( L"mferror.dll", 0, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_SEARCH_SYSTEM32 );
+
+            if (!dll) return STATUS_MESSAGE_NOT_FOUND;
+            if (InterlockedCompareExchangePointer( (void **)&media, dll, NULL )) FreeLibrary( dll );
+        }
+        module = media;
+    }
+    return find_message( module, id, lang, entry );
+}
+
+
 static const WCHAR *get_message( DWORD flags, const void *src, UINT id, UINT lang,
                                  BOOL ansi, WCHAR **buffer )
 {
@@ -5368,14 +5401,17 @@ static const WCHAR *get_message( DWORD flags, const void *src, UINT id, UINT lan
         {
             HMODULE module = (HMODULE)src;
             if (!module) module = GetModuleHandleW( 0 );
-            status = RtlFindMessage( module, RT_MESSAGETABLE, lang, id, &entry );
+            else if (module == GetModuleHandleW( L"kernel32.dll" )) module = kernelbase_handle;    /* MyOS (0351): both have the same texts */
+            status = find_message( module, id, lang, &entry );
         }
         if (status && (flags & FORMAT_MESSAGE_FROM_SYSTEM))
         {
-            /* Fold win32 hresult to its embedded error code. */
-            if (HRESULT_SEVERITY(id) == SEVERITY_ERROR && HRESULT_FACILITY(id) == FACILITY_WIN32)
-                id = HRESULT_CODE( id );
-            status = RtlFindMessage( kernelbase_handle, RT_MESSAGETABLE, lang, id, &entry );
+            status = find_system_message( id, lang, &entry );
+            if (status == STATUS_RESOURCE_LANG_NOT_FOUND)
+            {
+                SetLastError( LCIDToLocaleName( LOWORD(lang), NULL, 0, LOCALE_ALLOW_NEUTRAL_NAMES ) ? ERROR_MUI_FILE_NOT_FOUND : ERROR_INVALID_PARAMETER );
+                return NULL;
+            }
         }
         if (!set_ntstatus( status )) return NULL;
 

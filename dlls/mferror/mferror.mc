@@ -729,3 +729,531 @@ SymbolicName=MF_S_CLOCK_STOPPED
 Language=ENU
 Clock was stopped
 .
+;
+; MyOS (0351): more of what programs with sound, video and cameras meet, in our own words
+;
+MessageId=14066
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_MEDIAPROC_WRONGSTATE
+Language=ENU
+The object is not in the right state for this.
+.
+MessageId=14069
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_RT_WOULDBLOCK
+Language=ENU
+The operation cannot be finished at once.
+.
+MessageId=14071
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_RT_OUTOFMEMORY
+Language=ENU
+Out of memory.
+.
+MessageId=14074
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_CANNOT_CREATE_SINK
+Language=ENU
+The sound or video could not be played.
+.
+MessageId=14076
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_SESSION_PAUSEWHILESTOPPED
+Language=ENU
+The object is not in the right state for this.
+.
+MessageId=14078
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_FORMAT_CHANGE_NOT_SUPPORTED
+Language=ENU
+This is not possible with this file.
+.
+MessageId=14080
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_DRM_UNSUPPORTED
+Language=ENU
+The copy protection of this content is not supported.
+.
+MessageId=14081
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_UNAUTHORIZED
+Language=ENU
+Access denied.
+.
+MessageId=14082
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_OUT_OF_RANGE
+Language=ENU
+A value is outside the allowed range.
+.
+MessageId=14084
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_HW_MFT_FAILED_START_STREAMING
+Language=ENU
+The camera or the video hardware could not be started.
+.
+MessageId=14085
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_OPERATION_IN_PROGRESS
+Language=ENU
+The operation is already running.
+.
+MessageId=14086
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_HARDWARE_DRM_UNSUPPORTED
+Language=ENU
+The copy protection of this content is not supported.
+.
+MessageId=14088
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_OPERATION_UNSUPPORTED_AT_D3D_FEATURE_LEVEL
+Language=ENU
+The graphics adapter or its driver does not support this.
+.
+MessageId=14089
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_UNSUPPORTED_MEDIATYPE_AT_D3D_FEATURE_LEVEL
+Language=ENU
+The graphics adapter or its driver does not support this.
+.
+MessageId=15000
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_PARSINGINCOMPLETE
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=15001
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_MISSINGDATA
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=15002
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_INVALIDDATA
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=15003
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_OPAQUEPACKET
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=15004
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_NOINDEX
+Language=ENU
+It is not possible to jump to another place in this media file.
+.
+MessageId=15005
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_OUTOFRANGE
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=15006
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_INDEXNOTLOADED
+Language=ENU
+It is not possible to jump to another place in this media file.
+.
+MessageId=15007
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_TOO_MANY_PAYLOADS
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=15008
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_UNSUPPORTED_STREAM_TYPE
+Language=ENU
+This is not possible with this file.
+.
+MessageId=15009
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ASF_DROPPED_PACKET
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=16006
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_MP3_NOTFOUND
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=16007
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_MP3_OUTOFDATA
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=16008
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_MP3_NOTMP3
+Language=ENU
+This is not possible with this file.
+.
+MessageId=16009
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_MP3_NOTSUPPORTED
+Language=ENU
+This is not possible with this file.
+.
+MessageId=16025
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_MP3_BAD_CRC
+Language=ENU
+The media file is damaged or incomplete.
+.
+MessageId=16029
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_CANNOT_FIND_KEYFRAME_SAMPLE
+Language=ENU
+It is not possible to jump to another place in this media file.
+.
+MessageId=16031
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NO_AUDIO_RECORDING_DEVICE
+Language=ENU
+No microphone is connected.
+.
+MessageId=16032
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_AUDIO_RECORDING_DEVICE_IN_USE
+Language=ENU
+The camera or the microphone is being used by another program.
+.
+MessageId=16033
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_AUDIO_RECORDING_DEVICE_INVALIDATED
+Language=ENU
+The camera or the microphone is no longer connected.
+.
+MessageId=16034
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED
+Language=ENU
+The camera or the microphone is no longer connected.
+.
+MessageId=16035
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED
+Language=ENU
+The camera or the microphone is being used by another program.
+.
+MessageId=17000
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NETWORK_RESOURCE_FAILURE
+Language=ENU
+The connection to the server could not be made.
+.
+MessageId=17001
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_WRITE
+Language=ENU
+Reading or writing has failed.
+.
+MessageId=17002
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_READ
+Language=ENU
+Reading or writing has failed.
+.
+MessageId=17003
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_REQUIRE_NETWORK
+Language=ENU
+No network.
+.
+MessageId=17013
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_REDIRECT
+Language=ENU
+The server refers to another address.
+.
+MessageId=17014
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_REDIRECT_TO_PROXY
+Language=ENU
+The server refers to another address.
+.
+MessageId=17015
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_TOO_MANY_REDIRECTS
+Language=ENU
+The forwarding to another address has failed.
+.
+MessageId=17016
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_TIMEOUT
+Language=ENU
+The server did not answer in time.
+.
+MessageId=17017
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_CLIENT_CLOSE
+Language=ENU
+The other side has closed the connection.
+.
+MessageId=17018
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_BAD_CONTROL_DATA
+Language=ENU
+The server has reported an error or is not available.
+.
+MessageId=17019
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_INCOMPATIBLE_SERVER
+Language=ENU
+The server has reported an error or is not available.
+.
+MessageId=17020
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_UNSAFE_URL
+Language=ENU
+The address is not valid.
+.
+MessageId=17023
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_BAD_REQUEST
+Language=ENU
+The request is not valid.
+.
+MessageId=17024
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_INTERNAL_SERVER_ERROR
+Language=ENU
+The server has reported an error or is not available.
+.
+MessageId=17025
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_SESSION_NOT_FOUND
+Language=ENU
+There is no such object.
+.
+MessageId=17026
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_NOCONNECTION
+Language=ENU
+The connection to the server could not be made.
+.
+MessageId=17027
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_CONNECTION_FAILURE
+Language=ENU
+The connection to the server could not be made.
+.
+MessageId=17029
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_SERVER_ACCESSDENIED
+Language=ENU
+Access denied.
+.
+MessageId=17030
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_PROXY_ACCESSDENIED
+Language=ENU
+Access denied.
+.
+MessageId=17031
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_CANNOTCONNECT
+Language=ENU
+The connection to the server could not be made.
+.
+MessageId=17034
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_BUSY
+Language=ENU
+The server has reported an error or is not available.
+.
+MessageId=17035
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_RESOURCE_GONE
+Language=ENU
+There is no such object.
+.
+MessageId=17036
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_ERROR_FROM_PROXY
+Language=ENU
+The server has reported an error or is not available.
+.
+MessageId=17037
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_PROXY_TIMEOUT
+Language=ENU
+The server did not answer in time.
+.
+MessageId=17038
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_SERVER_UNAVAILABLE
+Language=ENU
+The server has reported an error or is not available.
+.
+MessageId=17040
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NET_SESSION_INVALID
+Language=ENU
+The server has reported an error or is not available.
+.
+MessageId=17041
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_OFFLINE_MODE
+Language=ENU
+No network.
+.
+MessageId=18000
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_ALREADY_INITIALIZED
+Language=ENU
+Already initialized.
+.
+MessageId=18006
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NO_INDEX
+Language=ENU
+It is not possible to jump to another place in this media file.
+.
+MessageId=18007
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_CANNOT_INDEX_IN_PLACE
+Language=ENU
+It is not possible to jump to another place in this media file.
+.
+MessageId=20000
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_VIDEO_REN_NO_PROCAMP_HW
+Language=ENU
+The graphics adapter or its driver does not support this.
+.
+MessageId=20001
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_VIDEO_REN_NO_DEINTERLACE_HW
+Language=ENU
+The graphics adapter or its driver does not support this.
+.
+MessageId=20002
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_VIDEO_REN_COPYPROT_FAILED
+Language=ENU
+The content cannot be protected against copying.
+.
+MessageId=20005
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NEW_VIDEO_DEVICE
+Language=ENU
+The screen or the graphics adapter has changed.
+.
+MessageId=20100
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_NO_AUDIO_PLAYBACK_DEVICE
+Language=ENU
+No loudspeaker or headphones are connected.
+.
+MessageId=20101
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_AUDIO_PLAYBACK_DEVICE_IN_USE
+Language=ENU
+The loudspeaker is being used by another program.
+.
+MessageId=20102
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_AUDIO_PLAYBACK_DEVICE_INVALIDATED
+Language=ENU
+No loudspeaker or headphones are connected.
+.
+MessageId=20103
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_AUDIO_SERVICE_NOT_RUNNING
+Language=ENU
+The sound service is not running.
+.
+MessageId=20104
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_AUDIO_BUFFER_SIZE_ERROR
+Language=ENU
+The sound or video could not be played.
+.
+MessageId=20105
+Severity=Error
+Facility=MF
+SymbolicName=MF_E_AUDIO_CLIENT_WRAPPER_SPOOF_ERROR
+Language=ENU
+The sound or video could not be played.
+.
