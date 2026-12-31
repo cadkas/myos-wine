@@ -264,6 +264,7 @@ struct media_source
     LONG refcount;
 
     CRITICAL_SECTION cs;
+    DWORD work_queue;               /* MyOS (0359): its own, one thing after the other: it may wait long for a server, and all of Media Foundation in this program shared the standard one */
     IMFMediaEventQueue *queue;
     IMFByteStream *stream;
     WCHAR *url;
@@ -396,7 +397,7 @@ static void queue_media_source_read(struct media_source *source)
 {
     HRESULT hr;
 
-    if (FAILED(hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_read_iface, NULL)))
+    if (FAILED(hr = MFPutWorkItem(source->work_queue, &source->async_read_iface, NULL)))
         ERR("Failed to queue async read for source %p, hr %#lx\n", source, hr);
     source->pending_reads++;
 }
@@ -501,8 +502,19 @@ static HRESULT media_source_start(struct media_source *source, IMFPresentationDe
         media_stream_start(stream, source->stream_map[i], position);
     }
 
-    if (position->vt == VT_I8 && (status = winedmo_demuxer_seek(source->winedmo_demuxer, position->hVal.QuadPart)))
-        WARN("Failed to seek to %I64d, status %#lx\n", position->hVal.QuadPart, status);
+    if (position->vt == VT_I8)
+    {
+        IMFByteStream *stream = source->stream;
+
+        IMFByteStream_AddRef(stream);
+        LeaveCriticalSection(&source->cs);
+        if ((status = winedmo_demuxer_seek(source->winedmo_demuxer, position->hVal.QuadPart)))
+            WARN("Failed to seek to %I64d, status %#lx\n", position->hVal.QuadPart, status);
+        EnterCriticalSection(&source->cs);
+        IMFByteStream_Release(stream);
+        if (source->state == SOURCE_SHUTDOWN)
+            return MF_E_SHUTDOWN;
+    }
     source->state = SOURCE_RUNNING;
 
     queue_media_event_value(source->queue, seeking ? MESourceSeeked : MESourceStarted, position);
@@ -694,14 +706,29 @@ static HRESULT media_source_send_eos(struct media_source *source, struct media_s
 
 static HRESULT media_source_read(struct media_source *source)
 {
+    IMFByteStream *stream;
     IMFSample *sample;
-    UINT i, index;
+    UINT i, index = 0;
     HRESULT hr;
 
     if (source->state != SOURCE_RUNNING)
         return S_OK;
 
-    if (FAILED(hr = demuxer_read_sample(source->winedmo_demuxer, &index, &sample)) && hr != MF_E_END_OF_STREAM)
+    /* MyOS (0359): Nobody waits for the lock while the network lets us wait.  Only this queue uses the demuxer; Shutdown may give the stream back meanwhile. */
+    IMFByteStream_AddRef((stream = source->stream));
+    LeaveCriticalSection(&source->cs);
+    hr = demuxer_read_sample(source->winedmo_demuxer, &index, &sample);
+    EnterCriticalSection(&source->cs);
+    IMFByteStream_Release(stream);
+
+    if (source->state != SOURCE_RUNNING)
+    {
+        if (SUCCEEDED(hr))
+            IMFSample_Release(sample);
+        return S_OK;
+    }
+
+    if (FAILED(hr) && hr != MF_E_END_OF_STREAM)
     {
         WARN("Failed to read stream %u data, hr %#lx\n", index, hr);
         /* MyOS (0358): whoever waits for the sample would wait for ever */
@@ -952,9 +979,9 @@ static HRESULT WINAPI media_stream_RequestSample(IMFMediaStream *iface, IUnknown
     else if (stream->eos)
         hr = MF_E_END_OF_STREAM;
     else if (source->thin)
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &stream->async_request_thin_iface, token);
+        hr = MFPutWorkItem(source->work_queue, &stream->async_request_thin_iface, token);
     else
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &stream->async_request_iface, token);
+        hr = MFPutWorkItem(source->work_queue, &stream->async_request_iface, token);
 
     LeaveCriticalSection(&source->cs);
 
@@ -1188,7 +1215,7 @@ static HRESULT WINAPI media_source_IMFRateControl_SetRate(IMFRateControl *iface,
     if (FAILED(hr = async_set_rate_params_create(rate, thin, &params)))
         return hr;
 
-    hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_set_rate_iface, params);
+    hr = MFPutWorkItem(source->work_queue, &source->async_set_rate_iface, params);
     IUnknown_Release(params);
 
     return hr;
@@ -1274,6 +1301,7 @@ static ULONG WINAPI media_source_Release(IMFMediaSource *iface)
         source->cs.DebugInfo->Spare[0] = 0;
         DeleteCriticalSection(&source->cs);
 
+        MFUnlockWorkQueue(source->work_queue);          /* (not earlier: what runs on it has a reference to the source) */
         free(source);
     }
 
@@ -1327,6 +1355,8 @@ static HRESULT WINAPI media_source_GetCharacteristics(IMFMediaSource *iface, DWO
         *characteristics = MFMEDIASOURCE_CAN_SEEK | MFMEDIASOURCE_CAN_PAUSE;
         if (SUCCEEDED(IMFByteStream_GetCapabilities(source->stream, &caps)) && (caps & MFBYTESTREAM_DOES_NOT_USE_NETWORK))
             *characteristics |= MFMEDIASOURCE_DOES_NOT_USE_NETWORK;
+        if ((caps & MFBYTESTREAM_IS_REMOTE) && !(caps & MFBYTESTREAM_IS_SEEKABLE))
+            *characteristics = MFMEDIASOURCE_IS_LIVE | MFMEDIASOURCE_CAN_PAUSE;
         hr = S_OK;
     }
     LeaveCriticalSection(&source->cs);
@@ -1366,9 +1396,11 @@ static HRESULT WINAPI media_source_CreatePresentationDescriptor(IMFMediaSource *
     {
         if (FAILED(hr = IMFPresentationDescriptor_SetString(*descriptor, &MF_PD_MIME_TYPE, source->mime_type)))
             WARN("Failed to set presentation descriptor MF_PD_MIME_TYPE, hr %#lx\n", hr);
-        if (FAILED(hr = IMFPresentationDescriptor_SetUINT64(*descriptor, &MF_PD_TOTAL_FILE_SIZE, source->file_size)))
+        if (source->file_size != ~(UINT64)0
+                && FAILED(hr = IMFPresentationDescriptor_SetUINT64(*descriptor, &MF_PD_TOTAL_FILE_SIZE, source->file_size)))
             WARN("Failed to set presentation descriptor MF_PD_TOTAL_FILE_SIZE, hr %#lx\n", hr);
-        if (FAILED(hr = IMFPresentationDescriptor_SetUINT64(*descriptor, &MF_PD_DURATION, source->duration)))
+        if ((source->duration || source->file_size != ~(UINT64)0)
+                && FAILED(hr = IMFPresentationDescriptor_SetUINT64(*descriptor, &MF_PD_DURATION, source->duration)))
             WARN("Failed to set presentation descriptor MF_PD_DURATION, hr %#lx\n", hr);
         if (source->stream_count == 1 && !is_mp4_source(source))
         {
@@ -1427,7 +1459,7 @@ static HRESULT WINAPI media_source_Start(IMFMediaSource *iface, IMFPresentationD
         hr = MF_E_INVALID_POSITION;
     else if (SUCCEEDED(hr = async_start_params_create(descriptor, format, position, &op)))
     {
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_start_iface, op);
+        hr = MFPutWorkItem(source->work_queue, &source->async_start_iface, op);
         IUnknown_Release(op);
     }
 
@@ -1448,7 +1480,7 @@ static HRESULT WINAPI media_source_Stop(IMFMediaSource *iface)
     if (source->state == SOURCE_SHUTDOWN)
         hr = MF_E_SHUTDOWN;
     else
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_stop_iface, NULL);
+        hr = MFPutWorkItem(source->work_queue, &source->async_stop_iface, NULL);
 
     LeaveCriticalSection(&source->cs);
 
@@ -1469,7 +1501,7 @@ static HRESULT WINAPI media_source_Pause(IMFMediaSource *iface)
     else if (source->state != SOURCE_RUNNING)
         hr = MF_E_INVALID_STATE_TRANSITION;
     else
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_pause_iface, NULL);
+        hr = MFPutWorkItem(source->work_queue, &source->async_pause_iface, NULL);
 
     LeaveCriticalSection(&source->cs);
 
@@ -1902,6 +1934,10 @@ static HRESULT media_source_create(const WCHAR *url, IMFByteStream *stream, IMFM
         return hr;
     }
 
+    /* (there are only so many queues) */
+    if (FAILED(MFAllocateSerialWorkQueue(MFASYNC_CALLBACK_QUEUE_MULTITHREADED, &source->work_queue)))
+        source->work_queue = MFASYNC_CALLBACK_QUEUE_STANDARD;
+
     source->url = get_byte_stream_url(stream, url);
     IMFByteStream_AddRef((source->stream = stream));
 
@@ -1983,7 +2019,7 @@ static HRESULT WINAPI byte_stream_handler_BeginCreateObject(IMFByteStreamHandler
 
     if (FAILED(hr = IMFByteStream_GetCapabilities(stream, &caps)))
         return hr;
-    if (!(caps & MFBYTESTREAM_IS_SEEKABLE))
+    if (!(caps & (MFBYTESTREAM_IS_SEEKABLE | MFBYTESTREAM_IS_REMOTE)))
     {
         FIXME("Non-seekable bytestreams not supported\n");
         return MF_E_BYTESTREAM_NOT_SEEKABLE;
