@@ -370,6 +370,7 @@ struct target
     BOOL shows_others;          /* so are the trees of windows beside this one ... */
     BOOL new_neighbour;         /* ... and one of them has just come */
     BOOL has_picture;
+    D2D1_COLOR_F behind;        /* the colour behind the clear parts of the last picture */
     HWND input;                 /* the property MyOSInputSink of the window */
 };
 
@@ -2821,12 +2822,25 @@ static void walk(struct picture *p, const struct visual *v, const struct visual 
     p->round = before;
 }
 
-/* The colour behind transparent parts: what the window would show itself. */
-static D2D1_COLOR_F window_color(void)
+/* The colour behind transparent parts: what the window would show itself.  A window says what it wants there with DwmSetWindowAttribute (dwmapi keeps it in window
+ * properties): one of Windows 11's backdrops, whose tone the window driver uses, too (win32u, read_glass), and whether it is dark.  Without a word from the window the
+ * system's setting counts.  Until December 2026 only that did: Paint, set to dark by its user, had white texts on a light ground. */
+static D2D1_COLOR_F window_color(HWND window)
 {
-    static const D2D1_COLOR_F light = {0.953f, 0.953f, 0.953f, 1.0f}, dark = {0.125f, 0.125f, 0.125f, 1.0f};
+    static const D2D1_COLOR_F light = {0.953f, 0.953f, 0.953f, 1.0f}, dark = {0.125f, 0.125f, 0.125f, 1.0f},
+            light_tabs = {0.910f, 0.910f, 0.910f, 1.0f}, dark_tabs = {0.110f, 0.110f, 0.110f, 1.0f},
+            light_menu = {0.976f, 0.976f, 0.976f, 1.0f}, dark_menu = {0.173f, 0.173f, 0.173f, 1.0f};
+    HWND root = GetAncestor(window, GA_ROOT);
+    ULONG_PTR backdrop = (ULONG_PTR)GetPropW(root, L"MyOSBackdrop");
+    BOOL is_dark = !!GetPropW(root, L"MyOSDwmDark");
     DWORD value = 1, size = sizeof(value);
 
+    if (backdrop == 3)      /* DWMSBT_TRANSIENTWINDOW */
+        return is_dark ? dark_menu : light_menu;
+    if (backdrop == 4)      /* DWMSBT_TABBEDWINDOW */
+        return is_dark ? dark_tabs : light_tabs;
+    if (backdrop == 2 || is_dark)
+        return is_dark ? dark : light;
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
             L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &value, &size);
     return value ? light : dark;
@@ -3456,6 +3470,15 @@ static HRESULT target_show(struct target *t)
 
     /* what has changed since the last picture? */
     all = !t->has_picture || picture.count != t->shown_count || t->width != client.right || t->height != client.bottom;
+    if (t->clear)
+        memset(&color, 0, sizeof(color));
+    else
+        color = window_color(t->window);
+    if (memcmp(&color, &t->behind, sizeof(color)))
+    {
+        t->behind = color;
+        all = TRUE;
+    }
     changed.left = changed.top = 1e9f;
     changed.right = changed.bottom = -1e9f;
     for (i = 0; !all && i < picture.count; ++i)
@@ -3529,10 +3552,6 @@ static HRESULT target_show(struct target *t)
     ID2D1DeviceContext_BeginDraw(renderer->context);
     ID2D1DeviceContext_SetTransform(renderer->context, &identity);
     ID2D1DeviceContext_PushAxisAlignedClip(renderer->context, &changed, D2D1_ANTIALIAS_MODE_ALIASED);
-    if (t->clear)
-        memset(&color, 0, sizeof(color));
-    else
-        color = window_color();
     ID2D1DeviceContext_Clear(renderer->context, &color);
     for (i = 0; i < picture.count; ++i)
         draw_leaf(renderer, &picture.leaves[i]);
