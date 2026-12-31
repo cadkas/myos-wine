@@ -24,6 +24,7 @@
 #define COBJMACROS
 #include "windef.h"
 #include "winbase.h"
+#include "propvarutil.h"
 #include "wine/debug.h"
 
 #include "pidl.h"
@@ -356,27 +357,22 @@ static HRESULT WINAPI ShellItem_Compare(IShellItem2 *iface, IShellItem *oth,
 static HRESULT WINAPI ShellItem2_GetPropertyStore(IShellItem2 *iface, GETPROPERTYSTOREFLAGS flags,
     REFIID riid, void **ppv)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%d, %s, %p)\n", This, flags, shdebugstr_guid(riid), ppv);
-    return E_NOTIMPL;
+    TRACE("(%p, %#x, %s, %p)\n", iface, flags, shdebugstr_guid(riid), ppv);
+    return shell_item_get_store(iface, riid, ppv);          /* MyOS (0292) */
 }
 
 static HRESULT WINAPI ShellItem2_GetPropertyStoreWithCreateObject(IShellItem2 *iface,
     GETPROPERTYSTOREFLAGS flags, IUnknown *punkCreateObject, REFIID riid, void **ppv)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%08x, %p, %s, %p)\n",
-          This, flags, punkCreateObject, shdebugstr_guid(riid), ppv);
-    return E_NOTIMPL;
+    TRACE("(%p, %#x, %p, %s, %p)\n", iface, flags, punkCreateObject, shdebugstr_guid(riid), ppv);
+    return shell_item_get_store(iface, riid, ppv);
 }
 
 static HRESULT WINAPI ShellItem2_GetPropertyStoreForKeys(IShellItem2 *iface, const PROPERTYKEY *rgKeys,
     UINT cKeys, GETPROPERTYSTOREFLAGS flags, REFIID riid, void **ppv)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %d, %08x, %s, %p)\n",
-          This, rgKeys, cKeys, flags, shdebugstr_guid(riid), ppv);
-    return E_NOTIMPL;
+    TRACE("(%p, %p, %u, %#x, %s, %p)\n", iface, rgKeys, cKeys, flags, shdebugstr_guid(riid), ppv);
+    return shell_item_get_store(iface, riid, ppv);
 }
 
 static HRESULT WINAPI ShellItem2_GetPropertyDescriptionList(IShellItem2 *iface,
@@ -389,65 +385,100 @@ static HRESULT WINAPI ShellItem2_GetPropertyDescriptionList(IShellItem2 *iface,
 
 static HRESULT WINAPI ShellItem2_Update(IShellItem2 *iface, IBindCtx *pbc)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p)\n", This, pbc);
-    return E_NOTIMPL;
+    TRACE("(%p, %p)\n", iface, pbc);
+    return S_OK;                                            /* (nothing is kept) */
 }
 
 static HRESULT WINAPI ShellItem2_GetProperty(IShellItem2 *iface, REFPROPERTYKEY key, PROPVARIANT *ppropvar)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %p)\n", This, key, ppropvar);
-    return E_NOTIMPL;
+    TRACE("(%p, %p, %p)\n", iface, key, ppropvar);
+    return shell_item_get_property(iface, key, ppropvar);
 }
 
 static HRESULT WINAPI ShellItem2_GetCLSID(IShellItem2 *iface, REFPROPERTYKEY key, CLSID *pclsid)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %p)\n", This, key, pclsid);
-    return E_NOTIMPL;
+    PROPVARIANT v;
+    HRESULT hr;
+
+    TRACE("(%p, %p, %p)\n", iface, key, pclsid);
+    if (FAILED(hr = shell_item_get_property(iface, key, &v))) return hr;
+    hr = v.vt == VT_EMPTY ? HRESULT_FROM_WIN32(ERROR_NOT_FOUND) : v.vt == VT_CLSID ? (*pclsid = *v.puuid, S_OK) : v.vt == VT_LPWSTR ? CLSIDFromString(v.pwszVal, pclsid) : DISP_E_TYPEMISMATCH;
+    PropVariantClear(&v);
+    return hr;
 }
 
 static HRESULT WINAPI ShellItem2_GetFileTime(IShellItem2 *iface, REFPROPERTYKEY key, FILETIME *pft)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %p)\n", This, key, pft);
-    return E_NOTIMPL;
+    PROPVARIANT v;
+    HRESULT hr;
+
+    TRACE("(%p, %p, %p)\n", iface, key, pft);
+    if (FAILED(hr = shell_item_get_property(iface, key, &v))) return hr;
+    hr = v.vt == VT_EMPTY ? HRESULT_FROM_WIN32(ERROR_NOT_FOUND) : v.vt == VT_FILETIME ? (*pft = v.filetime, S_OK) : DISP_E_TYPEMISMATCH;
+    PropVariantClear(&v);
+    return hr;
 }
 
 static HRESULT WINAPI ShellItem2_GetInt32(IShellItem2 *iface, REFPROPERTYKEY key, int *pi)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %p)\n", This, key, pi);
-    return E_NOTIMPL;
+    PROPVARIANT v;
+    HRESULT hr;
+    LONG n = 0;
+
+    TRACE("(%p, %p, %p)\n", iface, key, pi);
+    if (FAILED(hr = shell_item_get_property(iface, key, &v))) return hr;
+    hr = v.vt == VT_EMPTY ? HRESULT_FROM_WIN32(ERROR_NOT_FOUND) : PropVariantToInt32(&v, &n);
+    PropVariantClear(&v);
+    *pi = n;
+    return hr;
 }
 
 static HRESULT WINAPI ShellItem2_GetString(IShellItem2 *iface, REFPROPERTYKEY key, LPWSTR *ppsz)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %p)\n", This, key, ppsz);
-    return E_NOTIMPL;
+    PROPVARIANT v;
+    HRESULT hr;
+
+    TRACE("(%p, %p, %p)\n", iface, key, ppsz);
+    if (FAILED(hr = shell_item_get_property(iface, key, &v))) return hr;
+    hr = v.vt == VT_EMPTY ? HRESULT_FROM_WIN32(ERROR_NOT_FOUND) : PropVariantToStringAlloc(&v, ppsz);
+    PropVariantClear(&v);
+    return hr;
 }
 
 static HRESULT WINAPI ShellItem2_GetUInt32(IShellItem2 *iface, REFPROPERTYKEY key, ULONG *pui)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %p)\n", This, key, pui);
-    return E_NOTIMPL;
+    PROPVARIANT v;
+    HRESULT hr;
+
+    TRACE("(%p, %p, %p)\n", iface, key, pui);
+    if (FAILED(hr = shell_item_get_property(iface, key, &v))) return hr;
+    hr = v.vt == VT_EMPTY ? HRESULT_FROM_WIN32(ERROR_NOT_FOUND) : PropVariantToUInt32(&v, pui);
+    PropVariantClear(&v);
+    return hr;
 }
 
 static HRESULT WINAPI ShellItem2_GetUInt64(IShellItem2 *iface, REFPROPERTYKEY key, ULONGLONG *pull)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %p)\n", This, key, pull);
-    return E_NOTIMPL;
+    PROPVARIANT v;
+    HRESULT hr;
+
+    TRACE("(%p, %p, %p)\n", iface, key, pull);
+    if (FAILED(hr = shell_item_get_property(iface, key, &v))) return hr;
+    hr = v.vt == VT_EMPTY ? HRESULT_FROM_WIN32(ERROR_NOT_FOUND) : PropVariantToUInt64(&v, pull);
+    PropVariantClear(&v);
+    return hr;
 }
 
 static HRESULT WINAPI ShellItem2_GetBool(IShellItem2 *iface, REFPROPERTYKEY key, BOOL *pf)
 {
-    struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %p)\n", This, key, pf);
-    return E_NOTIMPL;
+    PROPVARIANT v;
+    HRESULT hr;
+
+    TRACE("(%p, %p, %p)\n", iface, key, pf);
+    if (FAILED(hr = shell_item_get_property(iface, key, &v))) return hr;
+    hr = v.vt == VT_EMPTY ? HRESULT_FROM_WIN32(ERROR_NOT_FOUND) : PropVariantToBoolean(&v, pf);
+    PropVariantClear(&v);
+    return hr;
 }
 
 

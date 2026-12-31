@@ -22,6 +22,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 #include "windef.h"
 #include "winbase.h"
@@ -469,12 +470,144 @@ static HRESULT string_alloc_from_int(const PROPVARIANT *var, WCHAR **ret)
     return S_OK;
 }
 
+/* MyOS (0292): numbers with a point, times and lists as text (answers of Windows 11: build/apptest/apps/shprops.cpp) */
+static HRESULT string_alloc(const char *text, WCHAR **ret)
+{
+    unsigned int i, len = strlen(text);
+
+    if (!(*ret = CoTaskMemAlloc((len + 1) * sizeof(WCHAR)))) return E_OUTOFMEMORY;
+    for (i = 0; i <= len; ++i) (*ret)[i] = text[i];
+    return S_OK;
+}
+
+static HRESULT string_alloc_from_double(double value, WCHAR **ret)
+{
+    char digits[40], buffer[80], *e, *out = buffer;
+    int exponent, count = 1, i;
+
+    if (!isfinite(value))
+        return string_alloc(isnan(value) ? "-1.#IND" : value < 0 ? "-1.#INF" : "1.#INF", ret);
+    sprintf(digits, "%.14e", fabs(value));
+    if (strtod(digits, NULL) == fabs(value))
+    {
+        /* 15 digits say it all: at most 15 places behind the point, otherwise with an exponent */
+        exponent = atoi(strchr(digits, 'e') + 1);
+        memmove(digits + 1, digits + 2, 14);
+        for (i = 1; i < 15; ++i) if (digits[i] != '0') count = i + 1;
+        if (value < 0) *out++ = '-';
+        if (exponent > 14 || (exponent < 0 && count - 1 - exponent > 15))
+        {
+            *out++ = digits[0];
+            if (count > 1) *out++ = '.';
+            for (i = 1; i < count; ++i) *out++ = digits[i];
+            sprintf(out, "E%+03d", exponent);
+        }
+        else
+        {
+            if (exponent < 0)
+            {
+                *out++ = '0';
+                *out++ = '.';
+                for (i = -1; i > exponent; --i) *out++ = '0';
+                for (i = 0; i < count; ++i) *out++ = digits[i];
+            }
+            else for (i = 0; i < max(count, exponent + 1); ++i)
+            {
+                if (i == exponent + 1) *out++ = '.';
+                *out++ = i < count ? digits[i] : '0';
+            }
+            *out = 0;
+        }
+    }
+    else
+    {
+        sprintf(buffer, "%.18g", value);
+        if ((e = strchr(buffer, 'e')) && strlen(e) == 4)    /* three places for the exponent */
+        {
+            memmove(e + 3, e + 2, 3);
+            e[2] = '0';
+        }
+    }
+    return string_alloc(buffer, ret);
+}
+
+static HRESULT string_alloc_from_time(const PROPVARIANT *var, WCHAR **ret)
+{
+    char buffer[60];
+    SYSTEMTIME st;
+
+    if (!(var->vt == VT_DATE ? VariantTimeToSystemTime(var->date, &st) : FileTimeToSystemTime(&var->filetime, &st))) return E_INVALIDARG;
+    sprintf(buffer, "%04u/%02u/%02u:%02u:%02u:%02u.%03u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    return string_alloc(buffer, ret);
+}
+
+/* one behind the other, with "; " between them */
+static HRESULT string_alloc_from_vector(const PROPVARIANT *var, WCHAR **ret)
+{
+    WCHAR *all = NULL, *one, *more;
+    unsigned int i, len = 0, n;
+    PROPVARIANT v;
+    HRESULT hr;
+
+    for (i = 0; i < var->caub.cElems; ++i)
+    {
+        v.vt = var->vt & VT_TYPEMASK;
+        switch (v.vt)
+        {
+            case VT_I1:
+            case VT_UI1: v.bVal = var->caub.pElems[i]; break;
+            case VT_I2:
+            case VT_UI2:
+            case VT_BOOL: v.uiVal = var->caui.pElems[i]; break;
+            case VT_I4:
+            case VT_UI4:
+            case VT_R4: v.ulVal = var->caul.pElems[i]; break;
+            case VT_I8:
+            case VT_UI8:
+            case VT_R8:
+            case VT_DATE:
+            case VT_FILETIME: v.uhVal = var->cauh.pElems[i]; break;
+            case VT_LPSTR:
+            case VT_LPWSTR:
+            case VT_BSTR: v.pwszVal = var->calpwstr.pElems[i]; break;
+            case VT_CLSID: v.puuid = &var->cauuid.pElems[i]; break;
+            default:
+                CoTaskMemFree(all);
+                return TYPE_E_TYPEMISMATCH;
+        }
+        if (FAILED(hr = PropVariantToStringAlloc(&v, &one)))
+        {
+            CoTaskMemFree(all);
+            return hr;
+        }
+        n = one ? wcslen(one) : 0;
+        if (!(more = CoTaskMemRealloc(all, (len + 2 + n + 1) * sizeof(WCHAR))))
+        {
+            CoTaskMemFree(all);
+            CoTaskMemFree(one);
+            return E_OUTOFMEMORY;
+        }
+        all = more;
+        if (i)
+        {
+            all[len++] = ';';
+            all[len++] = ' ';
+        }
+        if (n) memcpy(all + len, one, n * sizeof(WCHAR));
+        all[len += n] = 0;
+        CoTaskMemFree(one);
+    }
+    if (!all) return string_alloc("", ret);
+    *ret = all;
+    return S_OK;
+}
+
 HRESULT WINAPI PropVariantToStringAlloc(REFPROPVARIANT propvarIn, WCHAR **ret)
 {
     WCHAR *res = NULL;
     HRESULT hr = S_OK;
 
-    TRACE("%p,%p semi-stub\n", propvarIn, ret);
+    TRACE("%p,%p\n", propvarIn, ret);
 
     switch(propvarIn->vt)
     {
@@ -529,9 +662,36 @@ HRESULT WINAPI PropVariantToStringAlloc(REFPROPVARIANT propvarIn, WCHAR **ret)
             hr = string_alloc_from_int(propvarIn, &res);
             break;
 
+        case VT_R4:
+            hr = string_alloc_from_double(propvarIn->fltVal, &res);
+            break;
+
+        case VT_R8:
+            hr = string_alloc_from_double(propvarIn->dblVal, &res);
+            break;
+
+        case VT_BOOL:
+            hr = string_alloc(propvarIn->boolVal ? "-1" : "0", &res);
+            break;
+
+        case VT_DATE:
+        case VT_FILETIME:
+            hr = string_alloc_from_time(propvarIn, &res);
+            break;
+
+        case VT_UNKNOWN:
+        case VT_DISPATCH:
+            hr = E_INVALIDARG;
+            break;
+
         default:
-            FIXME("Unsupported conversion (%d)\n", propvarIn->vt);
-            hr = E_FAIL;
+            if (propvarIn->vt & VT_VECTOR)
+            {
+                hr = string_alloc_from_vector(propvarIn, &res);
+                break;
+            }
+            WARN("Unsupported conversion (%d)\n", propvarIn->vt);
+            hr = TYPE_E_TYPEMISMATCH;
             break;
     }
 

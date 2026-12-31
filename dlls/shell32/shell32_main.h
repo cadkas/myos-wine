@@ -278,4 +278,8 @@ typedef struct
 
 WCHAR *shell_get_resource_string(UINT id);
 
+/* MyOS (0292): fileprops.c */
+HRESULT shell_item_get_store(IShellItem2 *item, REFIID riid, void **out);
+HRESULT shell_item_get_property(IShellItem2 *item, REFPROPERTYKEY key, PROPVARIANT *value);
+
 #endif

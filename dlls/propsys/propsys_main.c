@@ -166,7 +166,7 @@ static HRESULT WINAPI propsys_GetPropertyDescription(IPropertySystem *iface,
     HRESULT hr;
     IPropertyDescription *desc;
 
-    FIXME("(%p, %s, %s, %p): semi-stub!\n", iface, debugstr_propkey(propkey), debugstr_guid(riid), ppv);
+    TRACE("(%p, %s, %s, %p)\n", iface, debugstr_propkey(propkey), debugstr_guid(riid), ppv);
 
     if (!ppv)
         return E_INVALIDARG;
@@ -186,7 +186,7 @@ static HRESULT WINAPI propsys_GetPropertyDescriptionByName(IPropertySystem *ifac
     HRESULT hr;
     IPropertyDescription *desc;
 
-    FIXME("(%p, %s, %s, %p): stub\n", iface, debugstr_w(canonical_name), debugstr_guid(riid), ppv);
+    TRACE("(%p, %s, %s, %p)\n", iface, debugstr_w(canonical_name), debugstr_guid(riid), ppv);
 
     if (!ppv)
         return E_INVALIDARG;
@@ -818,45 +818,16 @@ const static IPropertyDescriptionVtbl property_description_vtbl =
 struct system_property_description
 {
     const WCHAR *canonical_name;
-    const PROPERTYKEY *key;
+    PROPERTYKEY key;
 
     VARTYPE type;
 };
 
 /* It may be ideal to construct rb_trees for looking up property descriptions by name and key if this array gets large
  * enough. */
-static struct system_property_description system_properties[] =
+static const struct system_property_description system_properties[] =
 {
-    {L"System.Devices.ContainerId", &PKEY_Devices_ContainerId, VT_CLSID},
-    {L"System.Devices.InterfaceClassGuid", &PKEY_Devices_InterfaceClassGuid, VT_CLSID},
-    {L"System.Devices.DeviceInstanceId", &PKEY_Devices_DeviceInstanceId, VT_LPWSTR},
-    {L"System.Devices.InterfaceEnabled", &PKEY_Devices_InterfaceEnabled, VT_BOOL},
-    {L"System.Devices.ClassGuid", &PKEY_Devices_ClassGuid, VT_CLSID},
-    {L"System.Devices.CompatibleIds", &PKEY_Devices_CompatibleIds, VT_VECTOR | VT_LPWSTR},
-    {L"System.Devices.DeviceCapabilities", &PKEY_Devices_DeviceCapabilities, VT_UI2},
-    {L"System.Devices.DeviceHasProblem", &PKEY_Devices_DeviceHasProblem, VT_BOOL},
-    {L"System.Devices.DeviceManufacturer", &PKEY_Devices_DeviceManufacturer, VT_LPWSTR},
-    {L"System.Devices.HardwareIds", &PKEY_Devices_HardwareIds, VT_VECTOR | VT_LPWSTR},
-    {L"System.Devices.Parent", &PKEY_Devices_Parent, VT_LPWSTR},
-    {L"System.ItemNameDisplay", &PKEY_ItemNameDisplay, VT_LPWSTR},
-    {L"System.Devices.Category", &PKEY_Devices_Category, VT_VECTOR | VT_LPWSTR},
-    {L"System.Devices.CategoryIds", &PKEY_Devices_CategoryIds, VT_VECTOR | VT_LPWSTR},
-    {L"System.Devices.CategoryPlural", &PKEY_Devices_CategoryPlural, VT_VECTOR | VT_LPWSTR},
-    {L"System.Devices.Connected", &PKEY_Devices_Connected, VT_BOOL},
-    {L"System.Devices.GlyphIcon", &PKEY_Devices_GlyphIcon, VT_LPWSTR},
-    {L"System.Devices.DevObjectType", &PKEY_Devices_DevObjectType, VT_UI4},
-    {L"System.DeviceInterface.Bluetooth.DeviceAddress", &PKEY_DeviceInterface_Bluetooth_DeviceAddress, VT_LPWSTR},
-    {L"System.Devices.Aep.AepId", &PKEY_Devices_Aep_AepId, VT_LPWSTR},
-    {L"System.Devices.Aep.ProtocolId", &PKEY_Devices_Aep_ProtocolId, VT_CLSID},
-    {L"System.Devices.Aep.IsPaired", &PKEY_Devices_Aep_IsPaired, VT_BOOL},
-    {L"System.Devices.Aep.IsConnected", &PKEY_Devices_Aep_IsConnected, VT_BOOL},
-    {L"System.Devices.Aep.IsConnected", &PKEY_Devices_Aep_IsConnected, VT_BOOL},
-    {L"System.Devices.Aep.Bluetooth.Le.AddressType", &PKEY_Devices_Aep_Bluetooth_Le_AddressType, VT_UI1},
-    {L"System.Devices.Aep.DeviceAddress", &PKEY_Devices_Aep_DeviceAddress, VT_LPWSTR},
-    {L"System.Devices.AepContainer.IsPaired", &PKEY_Devices_AepContainer_IsPaired, VT_BOOL},
-    {L"System.Devices.AepService.ProtocolId", &PKEY_Devices_AepService_ProtocolId, VT_CLSID},
-    {L"System.Devices.ModelName", &PKEY_Devices_ModelName, VT_LPWSTR},
-    {L"System.Devices.Manufacturer", &PKEY_Devices_Manufacturer, VT_LPWSTR},
+#include "propnames.h"
 };
 
 static HRESULT propdesc_from_system_property( const struct system_property_description *desc, IPropertyDescription **out )
@@ -873,7 +844,7 @@ static HRESULT propdesc_from_system_property( const struct system_property_descr
         free( propdesc );
         return E_OUTOFMEMORY;
     }
-    propdesc->key = *desc->key;
+    propdesc->key = desc->key;
     propdesc->type = desc->type;
     propdesc->type_flags = PDTF_ISINNATE;
     if (propdesc->type & VT_VECTOR)
@@ -884,17 +855,18 @@ static HRESULT propdesc_from_system_property( const struct system_property_descr
     return S_OK;
 }
 
+static int __cdecl system_property_compare( const void *name, const void *desc )
+{
+    return wcsicmp( name, ((const struct system_property_description *)desc)->canonical_name );
+}
+
 static HRESULT propdesc_get_by_name( const WCHAR *name, IPropertyDescription **desc )
 {
-    SIZE_T i;
+    const struct system_property_description *found;
 
-    for (i = 0; i < ARRAY_SIZE( system_properties ); i++)
-    {
-        if (!wcscmp( name, system_properties[i].canonical_name ))
-            return propdesc_from_system_property( &system_properties[i], desc );
-    }
-
-    return TYPE_E_ELEMENTNOTFOUND;
+    if (!name) return E_INVALIDARG;
+    found = bsearch( name, system_properties, ARRAY_SIZE( system_properties ), sizeof( system_properties[0] ), system_property_compare );
+    return found ? propdesc_from_system_property( found, desc ) : TYPE_E_ELEMENTNOTFOUND;
 }
 
 static HRESULT propdesc_get_by_key( const PROPERTYKEY *key, IPropertyDescription **desc )
@@ -903,7 +875,7 @@ static HRESULT propdesc_get_by_key( const PROPERTYKEY *key, IPropertyDescription
 
     for (i = 0; i < ARRAY_SIZE( system_properties ); i++)
     {
-        if (!memcmp( key, system_properties[i].key, sizeof( *key ) ))
+        if (!memcmp( key, &system_properties[i].key, sizeof( *key ) ))
             return propdesc_from_system_property( &system_properties[i], desc );
     }
 
