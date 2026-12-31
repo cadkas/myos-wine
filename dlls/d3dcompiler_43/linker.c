@@ -23,6 +23,9 @@
  * writes its results to o# and ends with "ret".  A linking graph says which function's result goes into which
  * parameter; linking puts the functions one behind the other, each with temporary registers of its own. */
 
+#include <ctype.h>
+#include <stdio.h>
+
 #include "d3dcompiler_private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(d3dcompiler);
@@ -1727,14 +1730,17 @@ static HRESULT link_graph(struct d3d11_linker *linker, struct link_context *cont
         const D3D11_PARAMETER_DESC *p = &output->parameters[i];
         const struct signature_element *e = &context->outputs[i];
         struct value values[4] = {0};
+        unsigned int mask = 0;
 
         for (j = 0; j < p->Columns; ++j)
         {
             values[e->component + j] = get_source(context, &output->sources[4 * i + j]);
-            if (values[e->component + j].type == OPERAND_IMMCONST)
-                return link_error(context, E_FAIL, "Nothing is passed to %s.", p->SemanticName);
+            if (values[e->component + j].type != OPERAND_IMMCONST)
+                mask |= 1u << (e->component + j);
         }
-        emit_mov(context, OPERAND_OUTPUT, e->reg, ((1u << p->Columns) - 1) << e->component, values);
+        if (!mask)
+            return link_error(context, E_FAIL, "Nothing is passed to %s.", p->SemanticName);
+        emit_mov(context, OPERAND_OUTPUT, e->reg, mask, values);        /* (a component may be left out) */
         output_registers = max(output_registers, e->reg + 1);
     }
     put_token(&context->code, OP_RET | (1u << 24));
@@ -1990,3 +1996,844 @@ HRESULT WINAPI D3DCreateLinker(ID3D11Linker **linker)
     *linker = &object->ID3D11Linker_iface;
     return S_OK;
 }
+
+/* ---- making a library: D3DCompile for lib_4_0 .. (MyOS, 0326) ----
+ *
+ * Every function the source marks with "export" becomes a shader of its own: a small function is put behind the
+ * source that has the parameters as inputs, one register for each, and the results as outputs, and that calls it.
+ * What the compiler makes of it is what a library holds for its functions (see the top of this file). */
+
+#define MAX_PARAMETERS          32
+
+struct export_parameter
+{
+    char name[128], semantic[64];
+    unsigned int type, columns, flags;
+    BOOL vector;
+};
+
+struct export_function
+{
+    char name[128];
+    unsigned int parameter_count;       /* with the return value, which comes first */
+    struct export_parameter parameters[MAX_PARAMETERS + 1];
+    struct vkd3d_shader_code code;      /* its container */
+};
+
+struct source_text
+{
+    char *text;
+    size_t length, capacity;
+    BOOL failed;
+};
+
+static void source_add(struct source_text *source, const char *format, ...)
+{
+    va_list args;
+    int length;
+
+    va_start(args, format);
+    length = vsnprintf(NULL, 0, format, args);
+    va_end(args);
+    if (source->failed || length < 0)
+        return;
+    if (source->length + length + 1 > source->capacity)
+    {
+        size_t capacity = max(source->capacity * 2, source->length + length + 1);
+        char *text = realloc(source->text, capacity);
+
+        if (!text)
+        {
+            source->failed = TRUE;
+            return;
+        }
+        source->text = text;
+        source->capacity = capacity;
+    }
+    va_start(args, format);
+    vsnprintf(source->text + source->length, length + 1, format, args);
+    va_end(args);
+    source->length += length;
+}
+
+/* The next word of preprocessed source: a name, a string or number, or a single character.  0 at the end. */
+static char next_word(const char **position, const char *end, char *word, size_t size, const char **start)
+{
+    const char *p = *position, *s;
+    size_t length;
+
+    for (;;)
+    {
+        while (p < end && isspace((unsigned char)*p))
+            ++p;
+        if (p < end && (*p == '#' || (*p == '/' && p + 1 < end && p[1] == '/')))    /* #line */
+        {
+            while (p < end && *p != '\n')
+                ++p;
+        }
+        else if (p + 1 < end && p[0] == '/' && p[1] == '*')
+        {
+            for (p += 2; p + 1 < end && (p[0] != '*' || p[1] != '/'); ++p)
+                ;
+            p = min(p + 2, end);
+        }
+        else
+            break;
+    }
+    *word = 0;
+    *start = s = p;
+    if (p >= end || !*p)
+    {
+        *position = end;
+        return 0;
+    }
+    if (isalnum((unsigned char)*p) || *p == '_')
+    {
+        while (p < end && (isalnum((unsigned char)*p) || *p == '_'))
+            ++p;
+    }
+    else if (*p == '"')
+    {
+        for (++p; p < end && *p != '"'; ++p)
+            ;
+        p = min(p + 1, end);
+    }
+    else
+        ++p;
+    length = min((size_t)(p - s), size - 1);
+    memcpy(word, s, length);
+    word[length] = 0;
+    *position = p;
+    return isalpha((unsigned char)*s) || *s == '_' ? 'a' : isdigit((unsigned char)*s) ? '0' : *s;
+}
+
+static BOOL parse_type(const char *name, struct export_parameter *parameter)
+{
+    static const struct
+    {
+        const char *name;
+        unsigned int type;
+    }
+    types[] =
+    {
+        {"void", D3D_SVT_VOID}, {"bool", D3D_SVT_BOOL}, {"int", D3D_SVT_INT}, {"uint", D3D_SVT_UINT}, {"dword", D3D_SVT_UINT},
+        {"float", D3D_SVT_FLOAT}, {"half", D3D_SVT_FLOAT}, {"min8float", D3D_SVT_MIN8FLOAT}, {"min10float", D3D_SVT_MIN10FLOAT},
+        {"min16float", D3D_SVT_MIN16FLOAT}, {"min12int", D3D_SVT_MIN12INT}, {"min16int", D3D_SVT_MIN16INT},
+        {"min16uint", D3D_SVT_MIN16UINT},
+    };
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(types); ++i)
+    {
+        size_t length = strlen(types[i].name);
+
+        if (strncmp(name, types[i].name, length))
+            continue;
+        name += length;
+        parameter->type = types[i].type;
+        parameter->columns = parameter->type != D3D_SVT_VOID;
+        parameter->vector = FALSE;
+        if (!*name)
+            return TRUE;
+        if (parameter->type == D3D_SVT_VOID || *name < '1' || *name > '4' || name[1])
+            return FALSE;               /* matrices do not go through a linking graph */
+        parameter->columns = *name - '0';
+        parameter->vector = TRUE;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* What stands behind "export": 1 = a function, 0 = its announcement only, -1 = something that is not understood. */
+static int parse_export(const char *position, const char *end, struct export_function *function)
+{
+    static const char *const modifiers[] = {"uniform", "const", "linear", "centroid", "nointerpolation", "noperspective", "sample",
+            "precise", "row_major", "column_major", "snorm", "unorm", "inline", "static", "extern"};
+    char type[128] = "", name[128] = "", word[128], kind;
+    struct export_parameter *p;
+    const char *start;
+    unsigned int i;
+
+    memset(function, 0, sizeof(*function));
+    while ((kind = next_word(&position, end, word, sizeof(word), &start)) != '(')
+    {
+        if (kind != 'a')
+            return -1;
+        for (i = 0; i < ARRAY_SIZE(modifiers) && strcmp(word, modifiers[i]); ++i)
+            ;
+        if (i < ARRAY_SIZE(modifiers))
+            continue;
+        strcpy(type, name);
+        strcpy(name, word);
+    }
+    p = function->parameters;
+    if (!*name || !parse_type(type, p))
+        return -1;
+    strcpy(function->name, name);
+    strcpy(p->name, name);
+    p->flags = D3D_PF_OUT;
+    function->parameter_count = 1;
+
+    for (kind = 0; kind != ')'; )
+    {
+        unsigned int flags = 0;
+
+        *type = *name = 0;
+        if (function->parameter_count > MAX_PARAMETERS)
+            return -1;
+        p = &function->parameters[function->parameter_count];
+        for (;;)
+        {
+            kind = next_word(&position, end, word, sizeof(word), &start);
+            if (kind == ',' || kind == ')')
+                break;
+            if (kind == ':')
+            {
+                if (next_word(&position, end, word, sizeof(word), &start) != 'a')
+                    return -1;
+                lstrcpynA(p->semantic, word, sizeof(p->semantic));
+            }
+            else if (kind == '=')       /* a value for calls without this one */
+            {
+                const char *last = position;
+                int depth = 0;
+
+                while ((kind = next_word(&position, end, word, sizeof(word), &start)) && (depth || (kind != ',' && kind != ')')))
+                {
+                    depth += (kind == '(' || kind == '{') - (kind == ')' || kind == '}');
+                    last = position;
+                }
+                position = last;
+            }
+            else if (kind != 'a')
+                return -1;
+            else if (!strcmp(word, "in"))
+                flags |= D3D_PF_IN;
+            else if (!strcmp(word, "out"))
+                flags |= D3D_PF_OUT;
+            else if (!strcmp(word, "inout"))
+                flags |= D3D_PF_IN | D3D_PF_OUT;
+            else
+            {
+                for (i = 0; i < ARRAY_SIZE(modifiers) && strcmp(word, modifiers[i]); ++i)
+                    ;
+                if (i < ARRAY_SIZE(modifiers))
+                    continue;
+                strcpy(type, name);
+                strcpy(name, word);
+            }
+        }
+        if (kind == ')' && function->parameter_count == 1 && !*type && (!*name || !strcmp(name, "void")))
+            break;
+        if (!parse_type(type, p) || p->type == D3D_SVT_VOID)
+            return -1;
+        strcpy(p->name, name);
+        p->flags = flags ? flags : D3D_PF_IN;
+        ++function->parameter_count;
+    }
+    for (;;)
+    {
+        kind = next_word(&position, end, word, sizeof(word), &start);
+        if (kind == '{')
+            return 1;
+        if (kind == ';')
+            return 0;
+        if (kind == ':')
+        {
+            if (next_word(&position, end, word, sizeof(word), &start) != 'a')
+                return -1;
+            lstrcpynA(function->parameters[0].semantic, word, sizeof(function->parameters[0].semantic));
+        }
+        else
+            return -1;
+    }
+}
+
+static const char *base_type(const struct export_parameter *parameter)
+{
+    switch (parameter->type)
+    {
+        case D3D_SVT_INT: case D3D_SVT_MIN12INT: case D3D_SVT_MIN16INT: return "int";
+        case D3D_SVT_BOOL: case D3D_SVT_UINT: case D3D_SVT_MIN16UINT: return "uint";
+        default: return "float";
+    }
+}
+
+/* the function that makes a shader of an exported one */
+static void add_entry_point(struct source_text *source, const struct export_function *function, unsigned int index)
+{
+    static const char swizzles[][5] = {"", "x", "xy", "xyz", "xyzw"};
+    const struct export_parameter *p = function->parameters;
+    unsigned int i, in = 0, out = 0;
+    const char *separator = "";
+
+    source_add(source, "\n#line 1 \"%s\"\nvoid __library_entry_%u(", function->name, index);
+    for (i = 0; i < function->parameter_count; ++i)
+    {
+        if (p[i].flags & D3D_PF_IN)
+        {
+            source_add(source, "%s%s%s4 __in%u : TEXCOORD%u", separator, strcmp(base_type(&p[i]), "float") ? "nointerpolation " : "",
+                    base_type(&p[i]), i, in++);
+            separator = ", ";
+        }
+    }
+    for (i = 0; i < function->parameter_count; ++i)
+    {
+        if ((p[i].flags & D3D_PF_OUT) && p[i].type != D3D_SVT_VOID)
+        {
+            source_add(source, "%sout %s%u __out%u : SV_Target%u", separator, base_type(&p[i]), p[i].columns, i, out++);
+            separator = ", ";
+        }
+    }
+    source_add(source, ")\n{\n");
+    for (i = 1; i < function->parameter_count; ++i)
+    {
+        if ((p[i].flags & D3D_PF_OUT) && (p[i].flags & D3D_PF_IN))
+            source_add(source, "%s%u __both%u = __in%u.%s;\n", base_type(&p[i]), p[i].columns, i, i, swizzles[p[i].columns]);
+    }
+    source_add(source, "%s%s(", p[0].type != D3D_SVT_VOID ? "__out0 = " : "", function->name);
+    for (i = 1; i < function->parameter_count; ++i)
+    {
+        source_add(source, i > 1 ? ", " : "");
+        if (!(p[i].flags & D3D_PF_OUT))
+            source_add(source, "__in%u.%s", i, swizzles[p[i].columns]);
+        else
+            source_add(source, "%s%u", p[i].flags & D3D_PF_IN ? "__both" : "__out", i);
+    }
+    source_add(source, ");\n");
+    for (i = 1; i < function->parameter_count; ++i)
+    {
+        if ((p[i].flags & D3D_PF_OUT) && (p[i].flags & D3D_PF_IN))
+            source_add(source, "__out%u = __both%u;\n", i, i);
+    }
+    source_add(source, "}\n");
+}
+
+/* "LFS0": what the parameters are and in which registers they stand */
+static uint32_t *write_function_signature(const struct export_function *function, size_t *size)
+{
+    size_t strings = 0, offset = 8 + function->parameter_count * 48;
+    unsigned int i, in = 0, out = 0;
+    uint32_t *data, *u;
+
+    for (i = 0; i < function->parameter_count; ++i)
+        strings += strlen(function->parameters[i].name) + 1 + (*function->parameters[i].semantic ? strlen(function->parameters[i].semantic) + 1 : 0);
+    *size = (offset + strings + 3) & ~(size_t)3;
+    if (!(data = calloc(1, *size)))
+        return NULL;
+    data[0] = function->parameter_count;
+    data[1] = 8;
+    for (i = 0, u = data + 2; i < function->parameter_count; ++i, u += 12)
+    {
+        const struct export_parameter *p = &function->parameters[i];
+
+        u[0] = offset;
+        strcpy((char *)data + offset, p->name);
+        offset += strlen(p->name) + 1;
+        if (*p->semantic)
+        {
+            u[1] = offset;
+            strcpy((char *)data + offset, p->semantic);
+            offset += strlen(p->semantic) + 1;
+        }
+        u[2] = p->type;
+        u[3] = p->vector ? D3D_SVC_VECTOR : D3D_SVC_SCALAR;
+        u[4] = p->columns != 0;
+        u[5] = p->columns;
+        u[6] = 0;                       /* no interpolation is asked for */
+        u[7] = p->columns ? p->flags : 0;
+        u[8] = u[7] & D3D_PF_IN ? in++ : ~0u;
+        u[9] = u[7] & D3D_PF_IN ? 0 : ~0u;
+        u[10] = u[7] & D3D_PF_OUT ? out++ : ~0u;
+        u[11] = u[7] & D3D_PF_OUT ? 0 : ~0u;
+    }
+    return data;
+}
+
+/* a compiled entry point becomes a function of a library */
+static HRESULT write_library_function(struct export_function *function, ID3DBlob *shader)
+{
+    struct vkd3d_shader_code code = {.code = ID3D10Blob_GetBufferPointer(shader), .size = ID3D10Blob_GetBufferSize(shader)};
+    struct vkd3d_shader_dxbc_section_desc sections[4];
+    unsigned int i, count = 0, position;
+    struct vkd3d_shader_dxbc_desc desc;
+    uint32_t *signature = NULL;
+    BOOL found = FALSE;
+    size_t size;
+    HRESULT hr;
+    int ret;
+
+    if ((ret = vkd3d_shader_parse_dxbc(&code, 0, &desc, NULL)) < 0)
+        return hresult_from_vkd3d_result(ret);
+    for (i = 0; i < desc.section_count && count < ARRAY_SIZE(sections) - 1; ++i)
+    {
+        struct vkd3d_shader_dxbc_section_desc *s = &desc.sections[i];
+        uint32_t *u = (uint32_t *)s->data.code;     /* (inside of the blob, which is ours) */
+
+        if (s->tag == TAG_RDEF && s->data.size >= 28)
+        {
+            u[4] = (u[4] & 0xffff) | 0x4c460000;
+        }
+        else if ((s->tag == TAG_SHDR || s->tag == TAG_SHEX) && s->data.size >= 8 && u[1] <= s->data.size / 4)
+        {
+            u[0] = (u[0] & 0xffff) | 0xfff00000;
+            for (position = 2; position < u[1]; )
+            {
+                unsigned int opcode = u[position] & 0x7ff, length = (u[position] >> 24) & 0x7f;
+
+                if (opcode == OP_CUSTOMDATA)
+                    length = position + 1 < u[1] ? u[position + 1] : 0;
+                else if (opcode == OP_DCL_INPUT_PS)
+                    u[position] = (u[position] & 0x7f000000) | OP_DCL_INPUT;
+                if (!length)
+                    break;
+                position += length;
+            }
+            found = TRUE;
+        }
+        else if (s->tag != MAKE_TAG('S','T','A','T'))
+            continue;
+        sections[count++] = *s;
+    }
+    hr = found ? E_OUTOFMEMORY : E_FAIL;
+    if (found && (signature = write_function_signature(function, &size)))
+    {
+        sections[count].tag = TAG_LFS0;
+        sections[count].data.code = signature;
+        sections[count++].data.size = size;
+        ret = vkd3d_shader_serialize_dxbc(count, sections, &function->code, NULL);
+        hr = ret < 0 ? hresult_from_vkd3d_result(ret) : S_OK;
+    }
+    free(signature);
+    vkd3d_shader_free_dxbc(&desc);
+    return hr;
+}
+
+static HRESULT write_library(const struct export_function *functions, unsigned int count, unsigned int kind, ID3DBlob **library)
+{
+    static const char creator[] = "MyOS HLSL library compiler (Wine, vkd3d-shader)";
+    struct vkd3d_shader_dxbc_section_desc *sections;
+    size_t size = 20 + count * 8 + sizeof(creator), offset = size;
+    struct vkd3d_shader_code dxbc;
+    uint32_t *header = NULL;
+    HRESULT hr = E_OUTOFMEMORY;
+    unsigned int i;
+    int ret;
+
+    for (i = 0; i < count; ++i)
+        size += strlen(functions[i].name) + 1;
+    size = (size + 3) & ~(size_t)3;
+    if ((sections = calloc(count + 1, sizeof(*sections))) && (header = calloc(1, size)))
+    {
+        header[0] = 1;
+        header[1] = 20 + count * 8;
+        header[3] = count;
+        header[4] = 20;
+        strcpy((char *)header + header[1], creator);
+        for (i = 0; i < count; ++i)
+        {
+            header[5 + 2 * i] = kind;
+            header[6 + 2 * i] = offset;
+            strcpy((char *)header + offset, functions[i].name);
+            offset += strlen(functions[i].name) + 1;
+            sections[i].tag = TAG_LIBF;
+            sections[i].data = functions[i].code;
+        }
+        sections[count].tag = TAG_LIBH;
+        sections[count].data.code = header;
+        sections[count].data.size = size;
+        if ((ret = vkd3d_shader_serialize_dxbc(count + 1, sections, &dxbc, NULL)) < 0)
+            hr = hresult_from_vkd3d_result(ret);
+        else
+        {
+            if (SUCCEEDED(hr = D3DCreateBlob(dxbc.size, library)))
+                memcpy(ID3D10Blob_GetBufferPointer(*library), dxbc.code, dxbc.size);
+            vkd3d_shader_free_shader_code(&dxbc);
+        }
+    }
+    free(header);
+    free(sections);
+    return hr;
+}
+
+HRESULT compile_library(const void *data, SIZE_T data_size, const char *filename, const D3D_SHADER_MACRO *macros,
+        ID3DInclude *include, const char *profile, UINT flags, UINT effect_flags, ID3DBlob **library, ID3DBlob **messages)
+{
+    static const struct
+    {
+        const char *library, *shader;
+    }
+    profiles[] = {{"lib_4_0", "ps_4_0"}, {"lib_4_1", "ps_4_1"}, {"lib_5_0", "ps_5_0"}, {"lib_5_1", "ps_5_1"}};
+    struct export_function *functions = NULL, *more;
+    unsigned int i, count = 0, kind, index;
+    const char *position, *end, *start;
+    struct source_text source = {0};
+    ID3DBlob *text = NULL;
+    char word[128], what;
+    int depth = 0;
+    HRESULT hr;
+
+    if (messages)
+        *messages = NULL;
+    for (index = 0; index < ARRAY_SIZE(profiles) && strncmp(profile, profiles[index].library, 7); ++index)
+        ;
+    if (index == ARRAY_SIZE(profiles))
+    {
+        FIXME("There is no way to make a library for %s.\n", debugstr_a(profile));
+        return E_NOTIMPL;
+    }
+    kind = strstr(profile, "_vs_only") ? 1 : strstr(profile, "_ps_only") ? 2 : 0;
+    if (FAILED(hr = D3DPreprocess(data, data_size, filename, macros, include, &text, messages)))
+        return hr;
+    source_add(&source, "%.*s", (int)strnlen(ID3D10Blob_GetBufferPointer(text), ID3D10Blob_GetBufferSize(text)),
+            (const char *)ID3D10Blob_GetBufferPointer(text));
+    ID3D10Blob_Release(text);
+
+    for (position = source.text, end = position + source.length; SUCCEEDED(hr) && !source.failed
+            && (what = next_word(&position, end, word, sizeof(word), &start)); )
+    {
+        depth += (what == '{') - (what == '}');
+        if (depth || what != 'a' || strcmp(word, "export"))
+            continue;
+        memset((char *)start, ' ', 6);          /* the compiler does not know the word */
+        if (!(more = realloc(functions, (count + 1) * sizeof(*functions))))
+        {
+            hr = E_OUTOFMEMORY;
+            break;
+        }
+        functions = more;
+        switch (parse_export(position, end, &functions[count]))
+        {
+            case 1:
+                ++count;
+                break;
+            case -1:
+                FIXME("An exported function is not understood: %s.\n", debugstr_an(start, min(end - start, 200)));
+                hr = E_FAIL;
+                break;
+        }
+    }
+    if (SUCCEEDED(hr) && !count)
+        hr = E_FAIL;                    /* (nothing is exported) */
+    for (i = 0; SUCCEEDED(hr) && i < count; ++i)
+        add_entry_point(&source, &functions[i], i);
+    if (source.failed)
+        hr = E_OUTOFMEMORY;
+    TRACE("%u functions for %s.\n", count, debugstr_a(profile));
+
+    for (i = 0; SUCCEEDED(hr) && i < count; ++i)
+    {
+        ID3DBlob *shader = NULL, *said = NULL;
+        char entry[32];
+
+        sprintf(entry, "__library_entry_%u", i);
+        hr = vkd3d_D3DCompile2VKD3D(source.text, source.length, filename, NULL, NULL, entry, profiles[index].shader, flags, effect_flags,
+                0, NULL, 0, &shader, &said, D3D_COMPILER_VERSION);
+        if (FAILED(hr))
+            WARN("Function %s: hr %#lx, %s.\n", debugstr_a(functions[i].name), hr,
+                    said ? debugstr_an(ID3D10Blob_GetBufferPointer(said), ID3D10Blob_GetBufferSize(said)) : "no message");
+        if (said && messages && (FAILED(hr) || !*messages))
+        {
+            if (*messages)
+                ID3D10Blob_Release(*messages);
+            *messages = said;
+        }
+        else if (said)
+            ID3D10Blob_Release(said);
+        if (SUCCEEDED(hr))
+            hr = write_library_function(&functions[i], shader);
+        if (shader)
+            ID3D10Blob_Release(shader);
+    }
+    if (SUCCEEDED(hr))
+        hr = write_library(functions, count, kind, library);
+    for (i = 0; i < count; ++i)
+        vkd3d_shader_free_shader_code(&functions[i].code);
+    free(functions);
+    free(source.text);
+    return hr;
+}
+
+#if D3D_COMPILER_VERSION >= 47
+
+/* ---- ID3D11LibraryReflection: what a library holds (MyOS, 0326) ---- */
+
+static const GUID IID_library_reflection = {0x54384f1b, 0x5b3e, 0x4bb7, {0xae, 0x01, 0x60, 0xba, 0x30, 0x97, 0xcb, 0xb6}};
+
+typedef struct
+{
+    const char *Creator;
+    UINT Flags, FunctionCount;
+} library_desc;
+
+typedef struct
+{
+    UINT Version;
+    const char *Creator;
+    UINT Flags, ConstantBuffers, BoundResources, InstructionCount, TempRegisterCount, TempArrayCount, DefCount, DclCount;
+    UINT TextureNormalInstructions, TextureLoadInstructions, TextureCompInstructions, TextureBiasInstructions, TextureGradientInstructions;
+    UINT FloatInstructionCount, IntInstructionCount, UintInstructionCount, StaticFlowControlCount, DynamicFlowControlCount;
+    UINT MacroInstructionCount, ArrayInstructionCount, MovInstructionCount, MovcInstructionCount, ConversionInstructionCount;
+    UINT BitwiseInstructionCount;
+    D3D_FEATURE_LEVEL MinFeatureLevel;
+    UINT64 RequiredFeatureFlags;
+    const char *Name;
+    INT FunctionParameterCount;
+    BOOL HasReturn, Has10Level9VertexShader, Has10Level9PixelShader;
+} function_desc;
+
+struct parameter_reflection
+{
+    const void *vtbl;
+    const D3D11_PARAMETER_DESC *desc;
+};
+
+struct function_reflection
+{
+    const void *vtbl;
+    const struct library_function *function;
+    ID3D11ShaderReflection *shader;
+    struct parameter_reflection *parameters;    /* the return value first */
+};
+
+struct library_reflection
+{
+    const void *vtbl;
+    LONG refcount;
+    struct d3d11_module *module;
+    const char *creator;
+    struct function_reflection *functions;
+};
+
+static HRESULT WINAPI parameter_reflection_GetDesc(struct parameter_reflection *parameter, D3D11_PARAMETER_DESC *desc)
+{
+    if (!desc || !parameter->desc)
+        return E_FAIL;
+    *desc = *parameter->desc;
+    return S_OK;
+}
+
+static const void *const parameter_reflection_vtbl[] = {parameter_reflection_GetDesc};
+static struct parameter_reflection no_parameter = {parameter_reflection_vtbl};
+
+static HRESULT WINAPI function_reflection_GetDesc(struct function_reflection *object, function_desc *desc)
+{
+    const struct library_function *function = object->function;
+    D3D11_SHADER_DESC shader = {0};
+
+    if (!desc || !function)
+        return E_FAIL;
+    if (object->shader)
+        object->shader->lpVtbl->GetDesc(object->shader, &shader);
+    memset(desc, 0, sizeof(*desc));
+    desc->Version = function->code[-2];
+    desc->Creator = shader.Creator;
+    desc->Flags = shader.Flags;
+    desc->ConstantBuffers = shader.ConstantBuffers;
+    desc->BoundResources = shader.BoundResources;
+    desc->InstructionCount = shader.InstructionCount;
+    desc->TempRegisterCount = shader.TempRegisterCount;
+    desc->TempArrayCount = shader.TempArrayCount;
+    desc->DefCount = shader.DefCount;
+    desc->DclCount = shader.DclCount;
+    desc->TextureNormalInstructions = shader.TextureNormalInstructions;
+    desc->TextureLoadInstructions = shader.TextureLoadInstructions;
+    desc->TextureCompInstructions = shader.TextureCompInstructions;
+    desc->TextureBiasInstructions = shader.TextureBiasInstructions;
+    desc->TextureGradientInstructions = shader.TextureGradientInstructions;
+    desc->FloatInstructionCount = shader.FloatInstructionCount;
+    desc->IntInstructionCount = shader.IntInstructionCount;
+    desc->UintInstructionCount = shader.UintInstructionCount;
+    desc->StaticFlowControlCount = shader.StaticFlowControlCount;
+    desc->DynamicFlowControlCount = shader.DynamicFlowControlCount;
+    desc->MacroInstructionCount = shader.MacroInstructionCount;
+    desc->ArrayInstructionCount = shader.ArrayInstructionCount;
+    if (object->shader)
+    {
+        desc->MovInstructionCount = object->shader->lpVtbl->GetMovInstructionCount(object->shader);
+        desc->MovcInstructionCount = object->shader->lpVtbl->GetMovcInstructionCount(object->shader);
+        desc->ConversionInstructionCount = object->shader->lpVtbl->GetConversionInstructionCount(object->shader);
+        desc->BitwiseInstructionCount = object->shader->lpVtbl->GetBitwiseInstructionCount(object->shader);
+    }
+    desc->MinFeatureLevel = (desc->Version & 0xff) >= 0x50 ? D3D_FEATURE_LEVEL_11_0
+            : (desc->Version & 0xff) >= 0x41 ? D3D_FEATURE_LEVEL_10_1 : D3D_FEATURE_LEVEL_10_0;
+    desc->Name = function->name;
+    desc->FunctionParameterCount = function->parameter_count - 1;
+    desc->HasReturn = function->parameters[0].Columns != 0;
+    return S_OK;
+}
+
+static ID3D11ShaderReflectionConstantBuffer * WINAPI function_reflection_GetConstantBufferByIndex(struct function_reflection *object, UINT index)
+{
+    return object->shader ? object->shader->lpVtbl->GetConstantBufferByIndex(object->shader, index) : NULL;
+}
+
+static ID3D11ShaderReflectionConstantBuffer * WINAPI function_reflection_GetConstantBufferByName(struct function_reflection *object, const char *name)
+{
+    return object->shader ? object->shader->lpVtbl->GetConstantBufferByName(object->shader, name) : NULL;
+}
+
+static HRESULT WINAPI function_reflection_GetResourceBindingDesc(struct function_reflection *object, UINT index, D3D11_SHADER_INPUT_BIND_DESC *desc)
+{
+    return object->shader ? object->shader->lpVtbl->GetResourceBindingDesc(object->shader, index, desc) : E_FAIL;
+}
+
+static ID3D11ShaderReflectionVariable * WINAPI function_reflection_GetVariableByName(struct function_reflection *object, const char *name)
+{
+    return object->shader ? object->shader->lpVtbl->GetVariableByName(object->shader, name) : NULL;
+}
+
+static HRESULT WINAPI function_reflection_GetResourceBindingDescByName(struct function_reflection *object, const char *name, D3D11_SHADER_INPUT_BIND_DESC *desc)
+{
+    return object->shader ? object->shader->lpVtbl->GetResourceBindingDescByName(object->shader, name, desc) : E_FAIL;
+}
+
+static struct parameter_reflection * WINAPI function_reflection_GetFunctionParameter(struct function_reflection *object, INT index)
+{
+    if (!object->function || index < -1 || index + 1 >= (INT)object->function->parameter_count)
+        return &no_parameter;
+    return &object->parameters[index + 1];
+}
+
+static const void *const function_reflection_vtbl[] =
+{
+    function_reflection_GetDesc,
+    function_reflection_GetConstantBufferByIndex,
+    function_reflection_GetConstantBufferByName,
+    function_reflection_GetResourceBindingDesc,
+    function_reflection_GetVariableByName,
+    function_reflection_GetResourceBindingDescByName,
+    function_reflection_GetFunctionParameter,
+};
+static struct function_reflection no_function = {function_reflection_vtbl};
+
+static ULONG WINAPI library_reflection_AddRef(struct library_reflection *object)
+{
+    return InterlockedIncrement(&object->refcount);
+}
+
+static ULONG WINAPI library_reflection_Release(struct library_reflection *object)
+{
+    ULONG refcount = InterlockedDecrement(&object->refcount);
+    unsigned int i;
+
+    if (!refcount)
+    {
+        for (i = 0; object->functions && i < object->module->function_count; ++i)
+        {
+            if (object->functions[i].shader)
+                object->functions[i].shader->lpVtbl->Release(object->functions[i].shader);
+            free(object->functions[i].parameters);
+        }
+        free(object->functions);
+        if (object->module)
+            d3d11_module_Release(&object->module->ID3D11Module_iface);
+        free(object);
+    }
+    return refcount;
+}
+
+static HRESULT WINAPI library_reflection_QueryInterface(struct library_reflection *object, REFIID riid, void **out)
+{
+    *out = NULL;
+    if (!IsEqualGUID(riid, &IID_library_reflection) && !IsEqualGUID(riid, &IID_IUnknown))
+        return E_NOINTERFACE;
+    library_reflection_AddRef(object);
+    *out = object;
+    return S_OK;
+}
+
+static HRESULT WINAPI library_reflection_GetDesc(struct library_reflection *object, library_desc *desc)
+{
+    if (!desc)
+        return E_INVALIDARG;
+    desc->Creator = object->creator;
+    desc->Flags = 0;
+    desc->FunctionCount = object->module->function_count;
+    return S_OK;
+}
+
+static struct function_reflection * WINAPI library_reflection_GetFunctionByIndex(struct library_reflection *object, INT index)
+{
+    return index < 0 || index >= (INT)object->module->function_count ? &no_function : &object->functions[index];
+}
+
+static const void *const library_reflection_vtbl[] =
+{
+    library_reflection_QueryInterface,
+    library_reflection_AddRef,
+    library_reflection_Release,
+    library_reflection_GetDesc,
+    library_reflection_GetFunctionByIndex,
+};
+
+HRESULT WINAPI D3DReflectLibrary(const void *data, SIZE_T size, REFIID riid, void **reflector)
+{
+    struct vkd3d_shader_code code = {.size = size};
+    struct vkd3d_shader_dxbc_desc desc;
+    struct library_reflection *object;
+    unsigned int i, j, function = 0;
+    ID3D11Module *module;
+    HRESULT hr;
+
+    TRACE("data %p, size %Iu, riid %s, reflector %p.\n", data, size, debugstr_guid(riid), reflector);
+
+    if (!reflector)
+        return E_INVALIDARG;
+    *reflector = NULL;
+    if (FAILED(hr = D3DLoadModule(data, size, &module)))
+        return hr;
+    if (!(object = calloc(1, sizeof(*object))))
+    {
+        module->lpVtbl->Release(module);
+        return E_OUTOFMEMORY;
+    }
+    object->vtbl = library_reflection_vtbl;
+    object->refcount = 1;
+    object->module = impl_from_ID3D11Module(module);
+    if (!(object->functions = calloc(object->module->function_count, sizeof(*object->functions))))
+    {
+        library_reflection_Release(object);
+        return E_OUTOFMEMORY;
+    }
+    for (i = 0; i < object->module->function_count; ++i)
+    {
+        struct function_reflection *f = &object->functions[i];
+
+        f->vtbl = function_reflection_vtbl;
+        f->function = &object->module->functions[i];
+        if (!(f->parameters = calloc(f->function->parameter_count, sizeof(*f->parameters))))
+        {
+            library_reflection_Release(object);
+            return E_OUTOFMEMORY;
+        }
+        for (j = 0; j < f->function->parameter_count; ++j)
+        {
+            f->parameters[j].vtbl = parameter_reflection_vtbl;
+            f->parameters[j].desc = &f->function->parameters[j];
+        }
+    }
+    code.code = object->module->data;
+    if (vkd3d_shader_parse_dxbc(&code, 0, &desc, NULL) >= 0)
+    {
+        for (i = 0; i < desc.section_count; ++i)
+        {
+            if (desc.sections[i].tag == TAG_LIBF && function < object->module->function_count)
+            {
+                D3DReflect(desc.sections[i].data.code, desc.sections[i].data.size, &IID_ID3D11ShaderReflection,
+                        (void **)&object->functions[function++].shader);
+            }
+            else if (desc.sections[i].tag == TAG_LIBH && desc.sections[i].data.size >= 8)
+            {
+                object->creator = section_string(desc.sections[i].data.code, desc.sections[i].data.size,
+                        ((const uint32_t *)desc.sections[i].data.code)[1]);
+            }
+        }
+        vkd3d_shader_free_dxbc(&desc);
+    }
+    hr = library_reflection_QueryInterface(object, riid, reflector);
+    library_reflection_Release(object);
+    return hr;
+}
+
+#endif

@@ -21,7 +21,7 @@
 @ stdcall D3DPreprocess(ptr long str ptr ptr ptr ptr)
 @ stdcall D3DReadFileToBlob(wstr ptr)
 @ stdcall D3DReflect(ptr long ptr ptr)
-@ stub D3DReflectLibrary
+@ stdcall D3DReflectLibrary(ptr long ptr ptr)
 @ stub D3DReturnFailure1
 @ stub D3DSetBlobPart
 @ stdcall D3DStripShader(ptr long long ptr)

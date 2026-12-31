@@ -537,5 +537,12 @@ void SlDeleteShader(struct bwriter_shader *shader);
 #define TAG_XNAS MAKE_TAG('X', 'N', 'A', 'S')
 
 HRESULT hresult_from_vkd3d_result(int vkd3d_result);
+HRESULT WINAPI vkd3d_D3DCompile2VKD3D(const void *data, SIZE_T data_size, const char *filename,
+        const D3D_SHADER_MACRO *macros, ID3DInclude *include, const char *entry_point,
+        const char *profile, UINT flags, UINT effect_flags, UINT secondary_flags,
+        const void *secondary_data, SIZE_T secondary_data_size, ID3DBlob **shader_blob,
+        ID3DBlob **messages_blob, unsigned int compiler_version);
+HRESULT compile_library(const void *data, SIZE_T data_size, const char *filename, const D3D_SHADER_MACRO *macros,
+        ID3DInclude *include, const char *profile, UINT flags, UINT effect_flags, ID3DBlob **library, ID3DBlob **messages);
 
 #endif /* __WINE_D3DCOMPILER_PRIVATE_H */

@@ -332,6 +332,12 @@ HRESULT WINAPI D3DCompile2(const void *data, SIZE_T data_size, const char *filen
     else
         shader_blob = &dummy_blob;
 
+    /* MyOS (0326): a library of functions (linker.c); only these two are built with it, the others know no libraries */
+#if D3D_COMPILER_VERSION == 43 || D3D_COMPILER_VERSION == 47
+    if (profile && !strncmp(profile, "lib_", 4))
+        hr = compile_library(data, data_size, filename, macros, include, profile, flags, effect_flags, shader_blob, messages_blob);
+    else
+#endif
     hr = vkd3d_D3DCompile2VKD3D(data, data_size, filename, macros, include, entry_point, profile, flags, effect_flags,
             secondary_flags, secondary_data, secondary_data_size, shader_blob, messages_blob, D3D_COMPILER_VERSION);
     if (SUCCEEDED(hr) && shader_blob == &dummy_blob)
