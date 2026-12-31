@@ -474,6 +474,35 @@ static void unlock_fls_data(void)
     RtlLeaveCriticalSection( &fls_section );
 }
 
+/* MyOS (0320): the section above guards the lists only.  While a callback runs, only the lock of its index is held, as on Windows (measured with
+ * build/apptest/apps/flslock.c): .NET's callback at the end of a thread waits for other threads, and those could neither begin nor load a library meanwhile. */
+static BOOL lock_fls_index( FLS_INFO_CHUNK *chunk, unsigned int idx, BOOL exclusive )
+{
+    RTL_SRWLOCK *lock = (RTL_SRWLOCK *)&chunk->callbacks[idx].unknown;
+
+    if (exclusive ? RtlTryAcquireSRWLockExclusive( lock ) : RtlTryAcquireSRWLockShared( lock )) return TRUE;
+    if (RtlDllShutdownInProgress()) return FALSE;       /* the thread that has it is gone */
+    if (exclusive) RtlAcquireSRWLockExclusive( lock );
+    else RtlAcquireSRWLockShared( lock );
+    return TRUE;
+}
+
+static void unlock_fls_index( FLS_INFO_CHUNK *chunk, unsigned int idx, BOOL exclusive, BOOL locked )
+{
+    RTL_SRWLOCK *lock = (RTL_SRWLOCK *)&chunk->callbacks[idx].unknown;
+
+    if (!locked) return;
+    if (exclusive) RtlReleaseSRWLockExclusive( lock );
+    else RtlReleaseSRWLockShared( lock );
+}
+
+/* what a thread has: RtlFlsFree in another one may be busy with it, then it stays in the list */
+struct fls_entry
+{
+    TEB_FLS_DATA data;
+    LONG         busy;
+};
+
 static unsigned int fls_chunk_size( unsigned int chunk_index )
 {
     return 0x10 << chunk_index;
@@ -499,7 +528,7 @@ TEB_FLS_DATA *fls_alloc_data(void)
 {
     TEB_FLS_DATA *fls;
 
-    if (!(fls = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*fls) )))
+    if (!(fls = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(struct fls_entry) )))
         return NULL;
 
     lock_fls_data();
@@ -584,6 +613,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH RtlFlsFree( ULONG index )
     unsigned int chunk_index, idx;
     FLS_INFO_CHUNK *chunk;
     LIST_ENTRY *entry;
+    BOOL locked;
 
     lock_fls_data();
 
@@ -601,6 +631,16 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH RtlFlsFree( ULONG index )
         return STATUS_INVALID_PARAMETER;
     }
 
+    unlock_fls_data();
+    locked = lock_fls_index( chunk, idx, TRUE );        /* waits for callbacks that are running */
+    lock_fls_data();
+    if (chunk->callbacks[idx].callback != callback)     /* somebody else was faster */
+    {
+        unlock_fls_data();
+        unlock_fls_index( chunk, idx, TRUE, locked );
+        return STATUS_INVALID_PARAMETER;
+    }
+
     for (entry = fls_data.fls_list_head.Flink; entry != &fls_data.fls_list_head; entry = entry->Flink)
     {
         TEB_FLS_DATA *fls = CONTAINING_RECORD(entry, TEB_FLS_DATA, fls_list_entry);
@@ -609,10 +649,16 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH RtlFlsFree( ULONG index )
         {
             if (callback != (void *)~(ULONG_PTR)0)
             {
-                TRACE_(relay)("Calling FLS callback %p, arg %p.\n", callback,
-                        fls->fls_data_chunks[chunk_index][idx + 1]);
+                struct fls_entry *whole = CONTAINING_RECORD( fls, struct fls_entry, data );
+                void *data = fls->fls_data_chunks[chunk_index][idx + 1];
 
-                callback( fls->fls_data_chunks[chunk_index][idx + 1] );
+                TRACE_(relay)("Calling FLS callback %p, arg %p.\n", callback, data);
+
+                whole->busy++;
+                unlock_fls_data();
+                callback( data );
+                lock_fls_data();
+                if (!--whole->busy) RtlWakeAddressAll( &whole->busy );
             }
             fls->fls_data_chunks[chunk_index][idx + 1] = NULL;
         }
@@ -622,6 +668,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH RtlFlsFree( ULONG index )
     chunk->callbacks[idx].callback = NULL;
 
     unlock_fls_data();
+    unlock_fls_index( chunk, idx, TRUE, locked );
     return STATUS_SUCCESS;
 }
 
@@ -690,29 +737,44 @@ void WINAPI DECLSPEC_HOTPATCH RtlProcessFlsData( void *teb_fls_data, ULONG flags
 
     if (flags & 1)
     {
-        lock_fls_data();
+        struct fls_entry *whole = CONTAINING_RECORD( fls, struct fls_entry, data );
+        LONG busy;
+
         for (i = 0; i < ARRAY_SIZE(fls->fls_data_chunks); ++i)
         {
-            if (!fls->fls_data_chunks[i] || !fls_data.fls_callback_chunks[i]
-                    || !fls_data.fls_callback_chunks[i]->count)
+            FLS_INFO_CHUNK *chunk = fls_data.fls_callback_chunks[i];
+
+            if (!fls->fls_data_chunks[i] || !chunk || !chunk->count)
                 continue;
 
             for (index = 0; index < fls_chunk_size( i ); ++index)
             {
-                PFLS_CALLBACK_FUNCTION callback = fls_data.fls_callback_chunks[i]->callbacks[index].callback;
+                PFLS_CALLBACK_FUNCTION callback;
+                BOOL locked;
+                void *data;
 
                 if (!fls->fls_data_chunks[i][index + 1])
                     continue;
 
-                if (callback && callback != (void *)~(ULONG_PTR)0)
+                locked = lock_fls_index( chunk, index, FALSE );
+                callback = chunk->callbacks[index].callback;
+                data = fls->fls_data_chunks[i][index + 1];      /* nothing any more when RtlFlsFree was faster */
+                if (data && callback && callback != (void *)~(ULONG_PTR)0)
                 {
-                    TRACE_(relay)("Calling FLS callback %p, arg %p.\n", callback,
-                            fls->fls_data_chunks[i][index + 1]);
+                    TRACE_(relay)("Calling FLS callback %p, arg %p.\n", callback, data);
 
-                    callback( fls->fls_data_chunks[i][index + 1] );
+                    callback( data );
                 }
                 fls->fls_data_chunks[i][index + 1] = NULL;
+                unlock_fls_index( chunk, index, FALSE, locked );
             }
+        }
+        lock_fls_data();
+        while ((busy = whole->busy) && !RtlDllShutdownInProgress())
+        {
+            unlock_fls_data();
+            RtlWaitOnAddress( &whole->busy, &busy, sizeof(busy), NULL );
+            lock_fls_data();
         }
         /* Not using RemoveEntryList() as Windows does not zero list entry here. */
         fls->fls_list_entry.Flink->Blink = fls->fls_list_entry.Blink;
