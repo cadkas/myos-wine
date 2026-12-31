@@ -30,6 +30,7 @@
 #include "objbase.h"
 #include "dispatcherqueue.h"
 #include "wine/list.h"
+#include "weakref.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(messaging);
 
@@ -73,7 +74,7 @@ struct queue
 {
     IDispatcherQueue IDispatcherQueue_iface;
     IDispatcherQueue2 IDispatcherQueue2_iface;
-    LONG ref;
+    struct weak_reference_source weak;  /* (counts the references, too) */
 
     CRITICAL_SECTION cs;
     DWORD thread;
@@ -91,7 +92,8 @@ struct queue
 struct timer
 {
     IDispatcherQueueTimer IDispatcherQueueTimer_iface;
-    LONG ref;
+    struct weak_reference_source weak;
+    IWeakReference *itself;             /* leads here as long as somebody holds the timer */
     struct queue *queue;
     TP_TIMER *clock;
     struct list ticked;
@@ -334,6 +336,7 @@ static HRESULT WINAPI queue_QueryInterface( IDispatcherQueue *iface, REFIID iid,
             || IsEqualGUID( iid, &IID_IDispatcherQueue ))
         *out = &queue->IDispatcherQueue_iface;
     else if (IsEqualGUID( iid, &IID_IDispatcherQueue2 )) *out = &queue->IDispatcherQueue2_iface;
+    else if (IsEqualGUID( iid, &IID_IWeakReferenceSource )) *out = &queue->weak.IWeakReferenceSource_iface;
     else
     {
         FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
@@ -348,13 +351,13 @@ static ULONG WINAPI queue_AddRef( IDispatcherQueue *iface )
 {
     struct queue *queue = impl_from_IDispatcherQueue( iface );
 
-    return InterlockedIncrement( &queue->ref );
+    return weak_reference_strong_add_ref( &queue->weak );
 }
 
 static ULONG WINAPI queue_Release( IDispatcherQueue *iface )
 {
     struct queue *queue = impl_from_IDispatcherQueue( iface );
-    ULONG ref = InterlockedDecrement( &queue->ref );
+    ULONG ref = weak_reference_strong_release( &queue->weak );
     struct work *work, *next;
     UINT i;
 
@@ -539,18 +542,24 @@ static HRESULT queue_create( BOOL own_thread, struct queue **out )
     GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (const WCHAR *)queue_proc, &module );
     class.hInstance = module;
     RegisterClassW( &class );
+    if (FAILED(weak_reference_source_init( &queue->weak, (IUnknown *)&queue->IDispatcherQueue_iface )))
+    {
+        free( queue );
+        return E_OUTOFMEMORY;
+    }
     if (!(queue->over = CreateEventW( NULL, TRUE, FALSE, NULL ))
             || !(queue->window = CreateWindowExW( 0, class.lpszClassName, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, 0, module, NULL )))
     {
         HRESULT hr = HRESULT_FROM_WIN32( GetLastError() );
 
         if (queue->over) CloseHandle( queue->over );
+        weak_reference_strong_release( &queue->weak );
         free( queue );
         return hr;
     }
     queue->IDispatcherQueue_iface.lpVtbl = &queue_vtbl;
     queue->IDispatcherQueue2_iface.lpVtbl = &queue2_vtbl;
-    queue->ref = 2;                                         /* the caller's and the thread's */
+    weak_reference_strong_add_ref( &queue->weak );          /* the caller's and the thread's */
     InitializeCriticalSectionEx( &queue->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
     queue->cs.DebugInfo->Spare[0] = (DWORD_PTR)( __FILE__ ": queue.cs" );
     queue->thread = GetCurrentThreadId();
@@ -814,14 +823,9 @@ static struct timer *impl_from_IDispatcherQueueTimer( IDispatcherQueueTimer *ifa
 /* a reference, but only when there are others */
 static BOOL timer_grab( struct timer *timer )
 {
-    LONG ref = timer->ref, seen;
+    IInspectable *timer_too;
 
-    while (ref)
-    {
-        if ((seen = InterlockedCompareExchange( &timer->ref, ref + 1, ref )) == ref) return TRUE;
-        ref = seen;
-    }
-    return FALSE;
+    return IWeakReference_Resolve( timer->itself, &IID_IUnknown, &timer_too ) == S_OK && timer_too;
 }
 
 /* the queue's cs held */
@@ -898,6 +902,12 @@ static HRESULT WINAPI timer_QueryInterface( IDispatcherQueueTimer *iface, REFIID
         *out = iface;
         return S_OK;
     }
+    if (IsEqualGUID( iid, &IID_IWeakReferenceSource ))      /* MyOS (0305) */
+    {
+        IDispatcherQueueTimer_AddRef( iface );
+        *out = &impl_from_IDispatcherQueueTimer( iface )->weak.IWeakReferenceSource_iface;
+        return S_OK;
+    }
     FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
     *out = NULL;
     return E_NOINTERFACE;
@@ -907,14 +917,14 @@ static ULONG WINAPI timer_AddRef( IDispatcherQueueTimer *iface )
 {
     struct timer *timer = impl_from_IDispatcherQueueTimer( iface );
 
-    return InterlockedIncrement( &timer->ref );
+    return weak_reference_strong_add_ref( &timer->weak );
 }
 
 /* a timer nobody holds any more does not tick any more, as on Windows */
 static ULONG WINAPI timer_Release( IDispatcherQueueTimer *iface )
 {
     struct timer *timer = impl_from_IDispatcherQueueTimer( iface );
-    ULONG ref = InterlockedDecrement( &timer->ref );
+    ULONG ref = weak_reference_strong_release( &timer->weak );
     struct queue *queue = timer->queue;
 
     if (ref) return ref;
@@ -924,6 +934,7 @@ static ULONG WINAPI timer_Release( IDispatcherQueueTimer *iface )
     WaitForThreadpoolTimerCallbacks( timer->clock, TRUE );
     CloseThreadpoolTimer( timer->clock );
     event_free( &timer->ticked );
+    IWeakReference_Release( timer->itself );
     free( timer );
     IDispatcherQueue_Release( &queue->IDispatcherQueue_iface );
     return 0;
@@ -1063,12 +1074,19 @@ static HRESULT timer_create( struct queue *queue, IDispatcherQueueTimer **out )
 
     if (!(timer = calloc( 1, sizeof(*timer) ))) return E_OUTOFMEMORY;
     timer->IDispatcherQueueTimer_iface.lpVtbl = &timer_vtbl;
-    timer->ref = 1;
+    if (FAILED(weak_reference_source_init( &timer->weak, (IUnknown *)&timer->IDispatcherQueueTimer_iface )))
+    {
+        free( timer );
+        return E_OUTOFMEMORY;
+    }
+    IWeakReferenceSource_GetWeakReference( &timer->weak.IWeakReferenceSource_iface, &timer->itself );
     timer->repeating = TRUE;
     timer->tick.timer = timer;
     list_init( &timer->ticked );
     if (!(timer->clock = CreateThreadpoolTimer( timer_due, timer, NULL )))
     {
+        weak_reference_strong_release( &timer->weak );
+        IWeakReference_Release( timer->itself );
         free( timer );
         return HRESULT_FROM_WIN32( GetLastError() );
     }
@@ -1082,7 +1100,7 @@ static HRESULT timer_create( struct queue *queue, IDispatcherQueueTimer **out )
 struct controller
 {
     IDispatcherQueueController IDispatcherQueueController_iface;
-    LONG ref;
+    struct weak_reference_source weak;
     struct queue *queue;
 };
 
@@ -1102,6 +1120,12 @@ static HRESULT WINAPI controller_QueryInterface( IDispatcherQueueController *ifa
         *out = iface;
         return S_OK;
     }
+    if (IsEqualGUID( iid, &IID_IWeakReferenceSource ))      /* MyOS (0305) */
+    {
+        IDispatcherQueueController_AddRef( iface );
+        *out = &impl_from_IDispatcherQueueController( iface )->weak.IWeakReferenceSource_iface;
+        return S_OK;
+    }
     FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
     *out = NULL;
     return E_NOINTERFACE;
@@ -1111,13 +1135,13 @@ static ULONG WINAPI controller_AddRef( IDispatcherQueueController *iface )
 {
     struct controller *controller = impl_from_IDispatcherQueueController( iface );
 
-    return InterlockedIncrement( &controller->ref );
+    return weak_reference_strong_add_ref( &controller->weak );
 }
 
 static ULONG WINAPI controller_Release( IDispatcherQueueController *iface )
 {
     struct controller *controller = impl_from_IDispatcherQueueController( iface );
-    ULONG ref = InterlockedDecrement( &controller->ref );
+    ULONG ref = weak_reference_strong_release( &controller->weak );
 
     if (!ref)
     {
@@ -1206,9 +1230,14 @@ static HRESULT controller_create( BOOL own_thread, IDispatcherQueueController **
 
     if (!(controller = calloc( 1, sizeof(*controller) ))) return E_OUTOFMEMORY;
     controller->IDispatcherQueueController_iface.lpVtbl = &controller_vtbl;
-    controller->ref = 1;
+    if (FAILED(weak_reference_source_init( &controller->weak, (IUnknown *)&controller->IDispatcherQueueController_iface )))
+    {
+        free( controller );
+        return E_OUTOFMEMORY;
+    }
     if (FAILED(hr = queue_create( own_thread, &controller->queue )))
     {
+        weak_reference_strong_release( &controller->weak );
         free( controller );
         return hr;
     }

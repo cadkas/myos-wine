@@ -21,6 +21,7 @@
 #include "private.h"
 
 #include "wine/debug.h"
+#include "weakref.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(mediacontrol);
 
@@ -509,7 +510,7 @@ static const struct ISystemMediaTransportControlsDisplayUpdaterVtbl display_upda
 struct media_control
 {
     ISystemMediaTransportControls ISystemMediaTransportControls_iface;
-    LONG ref;
+    struct weak_reference_source weak;  /* MyOS (0305): counts the references, too */
 
     HWND window;
     MediaPlaybackStatus media_playback_status;
@@ -542,6 +543,13 @@ static HRESULT WINAPI media_control_QueryInterface( ISystemMediaTransportControl
         return S_OK;
     }
 
+    if (IsEqualGUID( iid, &IID_IWeakReferenceSource ))
+    {
+        ISystemMediaTransportControls_AddRef( iface );
+        *out = &impl->weak.IWeakReferenceSource_iface;
+        return S_OK;
+    }
+
     FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
     *out = NULL;
     return E_NOINTERFACE;
@@ -550,7 +558,7 @@ static HRESULT WINAPI media_control_QueryInterface( ISystemMediaTransportControl
 static ULONG WINAPI media_control_AddRef( ISystemMediaTransportControls *iface )
 {
     struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
-    ULONG ref = InterlockedIncrement( &impl->ref );
+    ULONG ref = weak_reference_strong_add_ref( &impl->weak );
     TRACE( "iface %p increasing refcount to %lu.\n", iface, ref );
     return ref;
 }
@@ -558,7 +566,7 @@ static ULONG WINAPI media_control_AddRef( ISystemMediaTransportControls *iface )
 static ULONG WINAPI media_control_Release( ISystemMediaTransportControls *iface )
 {
     struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
-    ULONG ref = InterlockedDecrement( &impl->ref );
+    ULONG ref = weak_reference_strong_release( &impl->weak );
 
     TRACE( "iface %p decreasing refcount to %lu.\n", iface, ref );
 
@@ -891,7 +899,12 @@ static HRESULT WINAPI media_control_statics_GetForWindow( ISystemMediaTransportC
     if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
 
     impl->ISystemMediaTransportControls_iface.lpVtbl = &media_control_vtbl;
-    impl->ref = 2;
+    if (FAILED(weak_reference_source_init( &impl->weak, (IUnknown *)&impl->ISystemMediaTransportControls_iface )))
+    {
+        free( impl );
+        return E_OUTOFMEMORY;
+    }
+    ISystemMediaTransportControls_AddRef( &impl->ISystemMediaTransportControls_iface );
     impl->window = window;
 
     TRACE( "created ISystemMediaTransportControls %p.\n", *control );

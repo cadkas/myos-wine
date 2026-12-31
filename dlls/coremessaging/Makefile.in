@@ -7,4 +7,5 @@ SOURCES = \
 	async_private.idl \
 	classes.idl \
 	queue.c \
-	session.c
+	session.c \
+	weakref.c
