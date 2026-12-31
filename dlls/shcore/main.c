@@ -2568,13 +2568,53 @@ HRESULT WINAPI RegisterScaleChangeNotifications(DISPLAY_DEVICE_TYPE display_devi
     return E_NOTIMPL;
 }
 
+/* MyOS (0282): the objects live beside the other streams of the Windows Runtime (behaviour: build/apptest/apps/shstream.cpp in the MyOS tree) */
+static void *winrt_stream_function(const char *name)
+{
+    static HMODULE module;
+
+    if (!module && !(module = LoadLibraryW(L"windows.myos.appmodel.dll")))
+    {
+        WARN("No library for %s.\n", debugstr_a(name));
+        return NULL;
+    }
+    return GetProcAddress(module, name);
+}
+
 /*************************************************************************
  * CreateRandomAccessStreamOverStream        [SHCORE.@]
  */
 HRESULT WINAPI CreateRandomAccessStreamOverStream(IStream *stream, BSOS_OPTIONS options, REFIID riid, void **ppv)
 {
-    FIXME("(%p, %d, %s, %p) stub\n", stream, options, debugstr_guid(riid), ppv);
-    return E_NOTIMPL;
+    HRESULT (WINAPI *func)(IStream *, DWORD, REFIID, void **) = winrt_stream_function("MyosRandomOverStream");
+
+    TRACE("(%p, %d, %s, %p)\n", stream, options, debugstr_guid(riid), ppv);
+
+    return func ? func(stream, options, riid, ppv) : E_NOTIMPL;
+}
+
+/*************************************************************************
+ * CreateStreamOverRandomAccessStream        [SHCORE.@]
+ */
+HRESULT WINAPI CreateStreamOverRandomAccessStream(IUnknown *random_stream, REFIID riid, void **ppv)
+{
+    HRESULT (WINAPI *func)(IUnknown *, REFIID, void **) = winrt_stream_function("MyosStreamOverRandom");
+
+    TRACE("(%p, %s, %p)\n", random_stream, debugstr_guid(riid), ppv);
+
+    return func ? func(random_stream, riid, ppv) : E_NOTIMPL;
+}
+
+/*************************************************************************
+ * CreateRandomAccessStreamOnFile        [SHCORE.@]
+ */
+HRESULT WINAPI CreateRandomAccessStreamOnFile(const WCHAR *path, DWORD access_mode, REFIID riid, void **ppv)
+{
+    HRESULT (WINAPI *func)(const WCHAR *, DWORD, REFIID, void **) = winrt_stream_function("MyosRandomOnFile");
+
+    TRACE("(%s, %#lx, %s, %p)\n", debugstr_w(path), access_mode, debugstr_guid(riid), ppv);
+
+    return func ? func(path, access_mode, riid, ppv) : E_NOTIMPL;
 }
 
 /*************************************************************************
