@@ -253,6 +253,8 @@ static ULONG STDMETHODCALLTYPE d3d11_swapchain_Release(IDXGISwapChain4 *iface)
         IWineDXGIFactory_Release(swapchain->factory);
         if (swapchain->frame_latency_semaphore) CloseHandle(swapchain->frame_latency_semaphore);
         swapchain->frame_latency_semaphore = NULL;
+        dxgi_window_shows_pictures(&swapchain->pictures_window, NULL, swapchain,
+                swapchain->composition && swapchain->alpha == DXGI_ALPHA_MODE_PREMULTIPLIED);
         wined3d_swapchain_decref(swapchain->wined3d_swapchain);
         IWineDXGIDevice_Release(device);
     }
@@ -353,6 +355,26 @@ static void d3d11_swapchain_give_picture(struct d3d11_swapchain *swapchain)
     sink->vtbl->Release(sink);
 }
 
+/* MyOS (0288): pictures of a swap chain that flips its buffers lie over everything the windows around paint with GDI, as far as
+ * their window is to be seen (Windows' compositor; measured: build/apptest/apps/overpaint.cpp).  The window server has to know the
+ * window: it takes the place out of the visible regions of the others.  One property; its value says whose it is and, in the lowest
+ * bit, that one can see through the pictures (the driver lays them over what is painted there). */
+static const WCHAR pictures_property[] = L"MyOSPictures";
+
+void dxgi_window_shows_pictures(HWND *shown, HWND window, const void *swapchain, BOOL clear)
+{
+    HANDLE owner = (HANDLE)((ULONG_PTR)swapchain | !!clear);
+    HWND before = *shown;
+
+    if (before == window)
+        return;
+    *shown = window;
+    if (before && GetPropW(before, pictures_property) == owner)
+        RemovePropW(before, pictures_property);
+    if (window)
+        SetPropW(window, pictures_property, owner);
+}
+
 static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
         unsigned int sync_interval, unsigned int flags)
 {
@@ -388,6 +410,9 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
         if (target && !IsWindow(target)) target = NULL;
         if (!target) d3d11_swapchain_give_picture(swapchain);
 
+        if (swapchain->flips && (target || !swapchain->composition))
+            dxgi_window_shows_pictures(&swapchain->pictures_window, target ? target : d3d11_swapchain_get_hwnd(swapchain), swapchain,
+                    swapchain->composition && swapchain->alpha == DXGI_ALPHA_MODE_PREMULTIPLIED);
         if (SUCCEEDED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, target, sync_interval, 0)))
             InterlockedIncrement(&swapchain->present_count);
         if (swapchain->frame_latency_semaphore) ReleaseSemaphore(swapchain->frame_latency_semaphore, 1, NULL);
@@ -1262,6 +1287,7 @@ HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_devi
 
     fullscreen = !desc->windowed;
     desc->windowed = TRUE;
+    swapchain->flips = desc->swap_effect == WINED3D_SWAP_EFFECT_FLIP_DISCARD || desc->swap_effect == WINED3D_SWAP_EFFECT_FLIP_SEQUENTIAL;
     if (FAILED(hr = wined3d_swapchain_create(device->wined3d_device, desc, &swapchain->state_parent,
             swapchain, &d3d11_swapchain_wined3d_parent_ops, &swapchain->wined3d_swapchain)))
     {
@@ -1431,6 +1457,7 @@ struct d3d12_swapchain
     IWineDXGIFactory *factory;
 
     HWND window;
+    HWND pictures_window;                /* MyOS (0288) */
     IDXGIOutput *target;
     DXGI_SWAP_CHAIN_DESC1 desc;
     DXGI_SWAP_CHAIN_FULLSCREEN_DESC fullscreen_desc;
@@ -2271,6 +2298,7 @@ static void d3d12_swapchain_destroy(struct d3d12_swapchain *swapchain)
     struct d3d12_swapchain_op *op, *op2;
     DWORD ret;
 
+    dxgi_window_shows_pictures(&swapchain->pictures_window, NULL, swapchain, FALSE);
     EnterCriticalSection(&swapchain->worker_cs);
     swapchain->worker_running = false;
     WakeAllConditionVariable(&swapchain->worker_cv);
@@ -2581,6 +2609,7 @@ static HRESULT d3d12_swapchain_present(struct d3d12_swapchain *swapchain,
         return E_OUTOFMEMORY;
     }
 
+    dxgi_window_shows_pictures(&swapchain->pictures_window, swapchain->window, swapchain, FALSE);
     op->type = D3D12_SWAPCHAIN_OP_PRESENT;
     op->present.sync_interval = sync_interval;
     op->present.vk_image = swapchain->vk_images[swapchain->current_buffer_index];

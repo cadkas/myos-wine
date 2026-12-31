@@ -198,7 +198,12 @@ struct d3d11_swapchain
     UINT source_width, source_height;   /* ~0u: all of it */
     HANDLE surface_handle;
     struct composition_page *surface_page;
+    /* MyOS (0288): its buffers are flipped; the window server knows it for this window */
+    BOOL flips;
+    HWND pictures_window;
 };
+
+void dxgi_window_shows_pictures(HWND *shown, HWND window, const void *swapchain, BOOL clear);
 
 /* The memory behind the handle of such a swap chain; dcomp/tree.c looks into it. */
 struct composition_page
