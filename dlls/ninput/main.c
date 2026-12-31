@@ -165,15 +165,17 @@ static double now_ms(void)
     return counter_ms(t.QuadPart);
 }
 
+/* MyOS (0366): in pixels of the system's dpi as the calling thread sees them; it was 96 always, and on a screen at 150 % the menu of a right click opened at two thirds
+ * of its place.  Measured on Windows 11 (build/apptest/apps/gestunit.c). */
 static double unit(const struct interaction_context *context)
 {
-    return context->himetric ? 1.0 : 96.0 / 2540.0;
+    return context->himetric ? 1.0 : GetDpiForSystem() / 2540.0;
 }
 
 /* pixels of the system's settings (drag, double click) */
 static double pixels(int count)
 {
-    return count * 2540.0 / 96.0;
+    return count * 2540.0 / GetDpiForSystem();
 }
 
 static double far_away(POINTER_INPUT_TYPE type)
@@ -362,7 +364,7 @@ static void settle(struct interaction_context *context)
 static void begin_manipulation(struct interaction_context *context, double dx, double dy)
 {
     struct sample delta = {0}, speed;
-    double d, limit = far_away(context->type);
+    double d, limit = context->type == PT_PEN ? 100.0 : far_away(context->type);        /* MyOS (0366): a pen may move 5 mm, but only one is lost */
 
     context->moving = TRUE;
     context->ahead = context->moves > 1 ? AHEAD * (1.0 - 1.0 / context->moves) : 0.0;
@@ -933,7 +935,7 @@ static void contacts_moved(struct interaction_context *context)
     {
         double limit = far_away(context->type);
 
-        if (context->type == PT_MOUSE ? fabs(dx) >= limit || fabs(dy) >= limit : dx * dx + dy * dy > limit * limit)
+        if (context->type == PT_MOUSE ? fabs(dx) >= limit || fabs(dy) >= limit : dx * dx + dy * dy >= limit * limit)
         {
             context->still = FALSE;
             stop_holding(context, INTERACTION_FLAG_CANCEL);
