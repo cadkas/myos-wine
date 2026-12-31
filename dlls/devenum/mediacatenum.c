@@ -908,6 +908,23 @@ static struct moniker *get_dmo_moniker(EnumMonikerImpl *enum_moniker)
     return NULL;
 }
 
+/* The machine's own cameras (avicap32's, kept beside the codecs) come before those of programs, as Windows names its "pnp" devices before the "sw" ones: who takes the first camera
+ * wants a real one.  With OBS on the machine its virtual camera was the first, and a page that asked for any camera got "could not start". */
+static BOOL own_devices_first(const EnumMonikerImpl *enum_moniker)
+{
+    return IsEqualGUID(&enum_moniker->class, &CLSID_VideoInputDeviceCategory);
+}
+
+static struct moniker *get_codec_moniker(EnumMonikerImpl *enum_moniker)
+{
+    WCHAR buffer[MAX_PATH + 1];
+
+    if (RegEnumKeyW(enum_moniker->cm_key, enum_moniker->cm_index, buffer, ARRAY_SIZE(buffer)))
+        return NULL;
+    enum_moniker->cm_index++;
+    return codec_moniker_create(&enum_moniker->class, buffer);
+}
+
 static HRESULT WINAPI enum_moniker_Next(IEnumMoniker *iface, ULONG celt, IMoniker **rgelt,
         ULONG *pceltFetched)
 {
@@ -926,6 +943,8 @@ static HRESULT WINAPI enum_moniker_Next(IEnumMoniker *iface, ULONG celt, IMonike
 
         /* try DMOs */
         if ((moniker = get_dmo_moniker(This)))
+            ;
+        else if (own_devices_first(This) && (moniker = get_codec_moniker(This)))
             ;
         /* try DirectShow filters */
         else if (!(res = RegEnumKeyW(This->sw_key, This->sw_index, buffer, ARRAY_SIZE(buffer))))
@@ -983,6 +1002,8 @@ static HRESULT WINAPI enum_moniker_Skip(IEnumMoniker *iface, ULONG celt)
             ;
         else if (This->dmo_enum2 && IEnumDMO_Skip(This->dmo_enum2, 1) == S_OK)
             ;
+        else if (own_devices_first(This) && RegEnumKeyW(This->cm_key, This->cm_index, NULL, 0) != ERROR_NO_MORE_ITEMS)
+            This->cm_index++;
         /* try DirectShow filters */
         else if (RegEnumKeyW(This->sw_key, This->sw_index, NULL, 0) != ERROR_NO_MORE_ITEMS)
         {
