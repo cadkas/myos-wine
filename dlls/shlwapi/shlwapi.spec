@@ -852,3 +852,75 @@
 @ varargs wnsprintfW(ptr long wstr)
 @ stdcall wvnsprintfA(ptr long str ptr)
 @ stdcall wvnsprintfW(ptr long wstr ptr)
+
+# MyOS (0274): Windows 11 has these without a name; here they were free and other functions got their numbers
+500 stub -noname ordinal_500
+501 stub -noname ordinal_501
+502 stub -noname ordinal_502
+503 stub -noname ordinal_503
+504 stub -noname ordinal_504
+547 stub -noname ordinal_547
+552 stub -noname ordinal_552
+554 stub -noname ordinal_554
+555 stub -noname ordinal_555
+556 stub -noname ordinal_556
+557 stub -noname ordinal_557
+558 stub -noname ordinal_558
+559 stub -noname ordinal_559
+560 stub -noname ordinal_560
+561 stub -noname ordinal_561
+562 stub -noname ordinal_562
+563 stub -noname ordinal_563
+564 stub -noname ordinal_564
+565 stub -noname ordinal_565
+566 stub -noname ordinal_566
+571 stub -noname ordinal_571
+572 stub -noname ordinal_572
+573 stub -noname ordinal_573
+574 stub -noname ordinal_574
+575 stub -noname ordinal_575
+576 stub -noname ordinal_576
+577 stub -noname ordinal_577
+578 stub -noname ordinal_578
+580 stub -noname ordinal_580
+581 stub -noname ordinal_581
+582 stub -noname ordinal_582
+583 stub -noname ordinal_583
+598 stub -noname ordinal_598
+599 stub -noname ordinal_599
+600 stub -noname ordinal_600
+601 stub -noname ordinal_601
+602 stub -noname ordinal_602
+603 stub -noname ordinal_603
+604 stub -noname ordinal_604
+605 stub -noname ordinal_605
+606 stub -noname ordinal_606
+611 stub -noname ordinal_611
+613 stub -noname ordinal_613
+614 stub -noname ordinal_614
+616 stub -noname ordinal_616
+617 stub -noname ordinal_617
+618 stub -noname ordinal_618
+619 stub -noname ordinal_619
+621 stub -noname ordinal_621
+626 stub -noname ordinal_626
+627 stub -noname ordinal_627
+628 stub -noname ordinal_628
+631 stub -noname ordinal_631
+632 stdcall -noname SHGlobalCounterGetValueById(long) shcore.#130
+633 stdcall -noname SHGlobalCounterIncrementById(long) shcore.#131
+634 stdcall -noname SHGlobalCounterDecrementById(long) shcore.#132
+635 stub -noname ordinal_635
+636 stub -noname ordinal_636
+637 stub -noname ordinal_637
+638 stub -noname ordinal_638
+639 stub -noname ordinal_639
+640 stub -noname ordinal_640
+641 stub -noname ordinal_641
+642 stub -noname ordinal_642
+643 stub -noname ordinal_643
+644 stub -noname ordinal_644
+645 stub -noname ordinal_645
+646 stub -noname ordinal_646
+647 stub -noname ordinal_647
+648 stub -noname ordinal_648

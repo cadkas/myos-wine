@@ -2584,3 +2584,59 @@ void WINAPI RecordFeatureUsage(UINT32 feature_id, UINT32 kind, UINT32 addend, co
 {
     FIXME("(%u, %u, %u, %s) stub!\n", feature_id, kind, addend, wine_dbgstr_a(origin_name));
 }
+
+/* MyOS (0274): counters all programs of a session see; a number that has changed says that something is to be read anew (which extension belongs to which program ...).
+ * Measured on Windows 11: the new value is the answer, the last error stays, no number is refused. */
+static LONG *global_counter(UINT id)
+{
+    static LONG own[1024], *shared;
+
+    if (!shared)
+    {
+        HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(own), L"Local\\ShellGlobalCounters");
+        LONG *view = map ? MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0) : NULL;
+
+        if (InterlockedCompareExchangePointer((void **)&shared, view ? view : own, NULL) && view) UnmapViewOfFile(view);
+        /* the handle stays open: the counters live as long as somebody has them */
+    }
+    return id < ARRAY_SIZE(own) ? &shared[id] : NULL;
+}
+
+/***********************************************************************
+ *           SHGlobalCounterGetValue    [SHCORE.130]
+ */
+LONG WINAPI SHGlobalCounterGetValue(UINT id)
+{
+    DWORD error = GetLastError();
+    LONG *counter = global_counter(id);
+
+    TRACE("(%u)\n", id);
+    SetLastError(error);
+    return counter ? *counter : 0;
+}
+
+/***********************************************************************
+ *           SHGlobalCounterIncrement    [SHCORE.131]
+ */
+LONG WINAPI SHGlobalCounterIncrement(UINT id)
+{
+    DWORD error = GetLastError();
+    LONG *counter = global_counter(id);
+
+    TRACE("(%u)\n", id);
+    SetLastError(error);
+    return counter ? InterlockedIncrement(counter) : 0;
+}
+
+/***********************************************************************
+ *           SHGlobalCounterDecrement    [SHCORE.132]
+ */
+LONG WINAPI SHGlobalCounterDecrement(UINT id)
+{
+    DWORD error = GetLastError();
+    LONG *counter = global_counter(id);
+
+    TRACE("(%u)\n", id);
+    SetLastError(error);
+    return counter ? InterlockedDecrement(counter) : 0;
+}

@@ -18,3 +18,7 @@
 @ stub MiniDumpW
 @ stub RecycleSurrogate
 @ stub SafeRef
+
+# MyOS (0274): Windows 11 has these without a name; here they were free and other functions got their numbers
+6 stub -noname ordinal_6
+7 stub -noname ordinal_7

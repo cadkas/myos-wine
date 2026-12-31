@@ -250,3 +250,16 @@
 @ stdcall UnlockUrlCacheEntryStream(ptr long)
 @ stub UpdateUrlCacheContentPath
 @ stub UrlZonesDetach
+
+# MyOS (0274): Windows 11 has these without a name; here they were free and other functions got their numbers
+346 stub -noname ordinal_346
+401 stub -noname ordinal_401
+402 stub -noname ordinal_402
+403 stub -noname ordinal_403
+410 stub -noname ordinal_410
+411 stub -noname ordinal_411
+413 stub -noname ordinal_413
+420 stub -noname ordinal_420
+421 stub -noname ordinal_421
+422 stub -noname ordinal_422
+423 stub -noname ordinal_423

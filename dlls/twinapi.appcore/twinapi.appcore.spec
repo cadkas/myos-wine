@@ -125,3 +125,24 @@
 @ stdcall RegisterAppStateChangeNotification(ptr ptr ptr)
 @ stdcall UnregisterAppConstrainedChangeNotification(ptr)
 @ stdcall UnregisterAppStateChangeNotification(ptr)
+
+# MyOS (0274): Windows 11 has these without a name; here they were free and other functions got their numbers
+1 stub -noname ordinal_1
+2 stub -noname ordinal_2
+3 stub -noname ordinal_3
+4 stub -noname ordinal_4
+5 stub -noname ordinal_5
+6 stub -noname ordinal_6
+7 stub -noname ordinal_7
+8 stub -noname ordinal_8
+9 stub -noname ordinal_9
+10 stub -noname ordinal_10
+11 stub -noname ordinal_11
+12 stub -noname ordinal_12
+13 stub -noname ordinal_13
+14 stub -noname ordinal_14
+500 stub -noname ordinal_500
+501 stub -noname ordinal_501
+502 stub -noname ordinal_502
+503 stub -noname ordinal_503
+504 stub -noname ordinal_504
