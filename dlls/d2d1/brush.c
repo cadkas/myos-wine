@@ -1185,6 +1185,8 @@ static ULONG STDMETHODCALLTYPE d2d_image_brush_Release(ID2D1ImageBrush *iface)
     {
         if (brush->u.image.image)
             ID2D1Image_Release(brush->u.image.image);
+        if (brush->u.image.tile)
+            ID2D1Bitmap1_Release(&brush->u.image.tile->ID2D1Bitmap1_iface);
         d2d_brush_destroy(brush);
     }
 
@@ -1413,6 +1415,58 @@ static unsigned int d2d_gradient_info(const struct d2d_gradient *gradient)
             | (gradient->interpolation_mode == D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED) << 18;
 }
 
+/* MyOS (0293): the rectangle of the picture an image brush is made of, before it is drawn with; its corner is the origin of the brush. */
+void d2d_brush_prepare(struct d2d_brush *brush, struct d2d_device_context *context)
+{
+    const D2D1_RECT_F *rect;
+    struct d2d_bitmap *tile = NULL, *whole = NULL;
+    float scale;
+    ID2D1Bitmap *bitmap;
+    D2D1_SIZE_F size;
+    HRESULT hr = S_OK;
+    RECT part;
+
+    if (!brush || brush->type != D2D_BRUSH_TYPE_IMAGE)
+        return;
+    rect = &brush->u.image.source_rect;
+    scale = context->drawing_state.unitMode == D2D1_UNIT_MODE_DIPS ? context->desc.dpiX / 96.0f : 1.0f;
+    if (brush->u.image.image && SUCCEEDED(ID2D1Image_QueryInterface(brush->u.image.image, &IID_ID2D1Bitmap, (void **)&bitmap)))
+    {
+        whole = unsafe_impl_from_ID2D1Bitmap(bitmap);
+        scale = whole->dpi_x / 96.0f;
+        size = ID2D1Bitmap_GetSize(bitmap);
+        if (rect->left == 0.0f && rect->top == 0.0f && rect->right == size.width && rect->bottom == size.height)
+            tile = whole;
+        else
+            ID2D1Bitmap_Release(bitmap);
+    }
+    if (!tile && brush->u.image.image && rect->left < rect->right && rect->top < rect->bottom)
+    {
+        if (rect->left < -1e6f || rect->top < -1e6f || rect->right > 1e6f || rect->bottom > 1e6f)
+        {
+            WARN("The rectangle %s of a picture.\n", debug_d2d_rect_f(rect));
+            hr = E_INVALIDARG;
+        }
+        else
+        {
+            part.left = floorf(rect->left * scale + 0.001f);
+            part.top = floorf(rect->top * scale + 0.001f);
+            part.right = max(part.left + 1, (LONG)ceilf(rect->right * scale - 0.001f));
+            part.bottom = max(part.top + 1, (LONG)ceilf(rect->bottom * scale - 0.001f));
+            if (SUCCEEDED(hr = d2d_image_render_part(brush->u.image.image, context, scale, &part, &tile)))
+            {
+                tile->dpi_x = 96.0f * (part.right - part.left) / (rect->right - rect->left);
+                tile->dpi_y = 96.0f * (part.bottom - part.top) / (rect->bottom - rect->top);
+            }
+        }
+        if (FAILED(hr))
+            WARN("Nothing to paint with, hr %#lx.\n", hr);
+    }
+    if (brush->u.image.tile)
+        ID2D1Bitmap1_Release(&brush->u.image.tile->ID2D1Bitmap1_iface);
+    brush->u.image.tile = tile;
+}
+
 BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
 {
     float theta, sin_theta, cos_theta;
@@ -1496,19 +1550,16 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
         case D2D_BRUSH_TYPE_BITMAP:
         case D2D_BRUSH_TYPE_IMAGE:
         {
-            ID2D1Bitmap *image_bitmap = NULL;
-
             if (brush->type == D2D_BRUSH_TYPE_BITMAP)
                 bitmap = brush->u.bitmap.bitmap;
             else
             {
-                if (FAILED(ID2D1Image_QueryInterface(brush->u.image.image, &IID_ID2D1Bitmap, (void **)&image_bitmap)))
+                if (!(bitmap = brush->u.image.tile))        /* MyOS (0293) */
                 {
-                    FIXME("Only image brushes with bitmaps are supported.\n");
-                    return FALSE;
+                    cb->type = D2D_BRUSH_TYPE_SOLID;        /* no colour at all */
+                    cb->opacity = 0.0f;
+                    return TRUE;
                 }
-
-                bitmap = unsafe_impl_from_ID2D1Bitmap(image_bitmap);
                 cb->type = D2D_BRUSH_TYPE_BITMAP;
             }
 
@@ -1537,9 +1588,6 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
             }
 
             cb->u.bitmap.ignore_alpha = bitmap->format.alphaMode == D2D1_ALPHA_MODE_IGNORE;
-
-            if (image_bitmap)
-                ID2D1Bitmap_Release(image_bitmap);
 
             return TRUE;
         }
@@ -1598,21 +1646,9 @@ static void d2d_brush_bind_bitmap(struct d2d_bitmap *bitmap, struct d2d_device_c
 static void d2d_brush_bind_image(struct d2d_brush *brush, struct d2d_device_context *context,
         unsigned int brush_idx)
 {
-    ID2D1Bitmap *image_bitmap;
-    struct d2d_bitmap *bitmap;
-
-    if (FAILED(ID2D1Image_QueryInterface(brush->u.image.image, &IID_ID2D1Bitmap, (void **)&image_bitmap)))
-    {
-        FIXME("Only image brushes with bitmaps are supported.\n");
-        return;
-    }
-
-    bitmap = unsafe_impl_from_ID2D1Bitmap(image_bitmap);
-
-    d2d_brush_bind_bitmap(bitmap, context, brush->u.image.extend_mode_x, brush->u.image.extend_mode_y,
-            brush->u.image.interpolation_mode, brush_idx);
-
-    ID2D1Bitmap_Release(image_bitmap);
+    if (brush->u.image.tile)
+        d2d_brush_bind_bitmap(brush->u.image.tile, context, brush->u.image.extend_mode_x, brush->u.image.extend_mode_y,
+                brush->u.image.interpolation_mode, brush_idx);
 }
 
 void d2d_brush_bind_resources(struct d2d_brush *brush, struct d2d_device_context *context, unsigned int brush_idx)

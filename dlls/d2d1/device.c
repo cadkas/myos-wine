@@ -899,6 +899,9 @@ static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *contex
     struct d2d_ps_cb *cb_data;
     HRESULT hr;
 
+    d2d_brush_prepare(brush, context);              /* MyOS (0293) */
+    d2d_brush_prepare(opacity_brush, context);
+
     ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
 
     if (FAILED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->ps_cb,
@@ -2664,6 +2667,8 @@ static void STDMETHODCALLTYPE d2d_device_context_BeginDraw(ID2D1DeviceContext6 *
 
     context->drawing = TRUE;    /* MyOS (0263) */
     memset(&context->error, 0, sizeof(context->error));
+    if (FAILED(context->target_error))          /* MyOS (0293) */
+        d2d_device_context_set_error(context, context->target_error);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_EndDraw(ID2D1DeviceContext6 *iface,
@@ -3065,11 +3070,19 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_GetImageLocalBounds(ID2D1Dev
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
     ID2D1CommandList *command_list;
     struct d2d_effect *effect;
+    struct d2d_placed_bitmap placed;
     D2D_SIZE_U pixel_size;
     ID2D1Bitmap *bitmap;
     D2D_SIZE_F size;
 
     TRACE("iface %p, image %p, local_bounds %p.\n", iface, image, local_bounds);
+
+    if (d2d_image_get_placed_bitmap(image, context->drawing_state.unitMode == D2D1_UNIT_MODE_DIPS
+            ? context->desc.dpiX / 96.0f : 1.0f, &placed))          /* MyOS (0293) */
+    {
+        d2d_rect_set(local_bounds, 0.0f, 0.0f, placed.size.width, placed.size.height);
+        return S_OK;
+    }
 
     if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1Bitmap, (void **)&bitmap)))
     {
@@ -3309,6 +3322,7 @@ static void STDMETHODCALLTYPE d2d_device_context_SetTarget(ID2D1DeviceContext6 *
 
     TRACE("iface %p, target %p.\n", iface, target);
 
+    context->target_error = S_OK;
     if (!target)
     {
         d2d_device_context_reset_target(context);
@@ -3366,6 +3380,8 @@ static void STDMETHODCALLTYPE d2d_device_context_SetTarget(ID2D1DeviceContext6 *
     else
     {
         WARN("Unsupported target type.\n");
+        context->target_error = D2DERR_INVALID_TARGET;                      /* MyOS (0293): it is said at the end of the drawing */
+        d2d_device_context_set_error(context, D2DERR_INVALID_TARGET);
     }
 }
 
@@ -3593,12 +3609,54 @@ static void d2d_device_context_draw_effect(struct d2d_device_context *context, s
     ID2D1Bitmap1_Release(&bitmap->ID2D1Bitmap1_iface);
 }
 
+/* MyOS (0293): a source of pictures, perhaps turned and scaled */
+static void d2d_device_context_draw_placed_bitmap(struct d2d_device_context *context, const struct d2d_placed_bitmap *placed,
+        const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect, D2D1_INTERPOLATION_MODE interpolation_mode)
+{
+    D2D1_MATRIX_3X2_F m = placed->matrix, back, transform = context->drawing_state.transform;
+    float width, height;
+    D2D1_RECT_F part;
+    D2D1_POINT_2F p;
+
+    if (!placed->bitmap || !d2d_matrix_invert(&back, &m))
+        return;
+    width = placed->bitmap->pixel_size.width;
+    height = placed->bitmap->pixel_size.height;
+    d2d_rect_set(&part, 0.0f, 0.0f, width, height);
+    if (rect)
+    {
+        d2d_point_transform(&p, &back, rect->left, rect->top);
+        d2d_rect_set(&part, p.x, p.y, p.x, p.y);
+        d2d_point_transform(&p, &back, rect->right, rect->bottom);      /* (never slanted) */
+        d2d_rect_expand(&part, &p);
+        part.left = max(part.left, 0.0f);
+        part.top = max(part.top, 0.0f);
+        part.right = min(part.right, width);
+        part.bottom = min(part.bottom, height);
+        m._31 -= rect->left;
+        m._32 -= rect->top;
+    }
+    if (!(part.left < part.right) || !(part.top < part.bottom))
+        return;
+    if (offset)
+    {
+        m._31 += offset->x;
+        m._32 += offset->y;
+    }
+    d2d_matrix_multiply(&m, &transform);
+    context->drawing_state.transform = m;
+    d2d_device_context_draw_bitmap(context, (ID2D1Bitmap *)&placed->bitmap->ID2D1Bitmap1_iface, &part, 1.0f,
+            placed->scaled ? placed->mode : interpolation_mode, &part, NULL, NULL);
+    context->drawing_state.transform = transform;
+}
+
 static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *iface, ID2D1Image *image,
         const D2D1_POINT_2F *target_offset, const D2D1_RECT_F *image_rect, D2D1_INTERPOLATION_MODE interpolation_mode,
         D2D1_COMPOSITE_MODE composite_mode)
 {
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
     ID2D1CommandList *command_list;
+    struct d2d_placed_bitmap placed;
     struct d2d_effect *effect;
     ID2D1Bitmap *bitmap;
 
@@ -3624,6 +3682,13 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *
 
     if (composite_mode != D2D1_COMPOSITE_MODE_SOURCE_OVER)
         FIXME("Unhandled composite mode %#x.\n", composite_mode);
+
+    if (d2d_image_get_placed_bitmap(image, context->drawing_state.unitMode == D2D1_UNIT_MODE_DIPS
+            ? context->desc.dpiX / 96.0f : 1.0f, &placed))
+    {
+        d2d_device_context_draw_placed_bitmap(context, &placed, target_offset, image_rect, interpolation_mode);
+        return;
+    }
 
     if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1Bitmap, (void **)&bitmap)))
     {
@@ -3870,10 +3935,11 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateImageSourceFromWic(ID2
         IWICBitmapSource *wic_bitmap_source, D2D1_IMAGE_SOURCE_LOADING_OPTIONS loading_options,
         D2D1_ALPHA_MODE alpha_mode, ID2D1ImageSourceFromWic **image_source)
 {
-    FIXME("iface %p, wic_bitmap_source %p, loading_options %#x, alpha_mode %u, image_source %p stub!\n",
+    TRACE("iface %p, wic_bitmap_source %p, loading_options %#x, alpha_mode %u, image_source %p.\n",
             iface, wic_bitmap_source, loading_options, alpha_mode, image_source);
 
-    return E_NOTIMPL;
+    return d2d_image_source_create_from_wic(impl_from_ID2D1DeviceContext(iface), wic_bitmap_source, loading_options,
+            alpha_mode, image_source);          /* MyOS (0293) */
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateLookupTable3D(ID2D1DeviceContext6 *iface,
@@ -3890,10 +3956,11 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateImageSourceFromDxgi(ID
         IDXGISurface **surfaces, UINT32 surface_count, DXGI_COLOR_SPACE_TYPE color_space,
         D2D1_IMAGE_SOURCE_FROM_DXGI_OPTIONS options, ID2D1ImageSource **image_source)
 {
-    FIXME("iface %p, surfaces %p, surface_count %u, color_space %u, options %#x, image_source %p stub!\n",
+    TRACE("iface %p, surfaces %p, surface_count %u, color_space %u, options %#x, image_source %p.\n",
             iface, surfaces, surface_count, color_space, options, image_source);
 
-    return E_NOTIMPL;
+    return d2d_image_source_create_from_dxgi(impl_from_ID2D1DeviceContext(iface), surfaces, surface_count, color_space,
+            options, image_source);             /* MyOS (0293) */
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_GetGradientMeshWorldBounds(ID2D1DeviceContext6 *iface,
@@ -3928,9 +3995,9 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateTransformedImageSource
         ID2D1ImageSource *source, const D2D1_TRANSFORMED_IMAGE_SOURCE_PROPERTIES *props,
         ID2D1TransformedImageSource **transformed)
 {
-    FIXME("iface %p, source %p, props %p, transformed %p stub!\n", iface, source, props, transformed);
+    TRACE("iface %p, source %p, props %p, transformed %p.\n", iface, source, props, transformed);
 
-    return E_NOTIMPL;
+    return d2d_transformed_image_source_create(impl_from_ID2D1DeviceContext(iface), source, props, transformed);   /* MyOS (0293) */
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateSpriteBatch(ID2D1DeviceContext6 *iface,

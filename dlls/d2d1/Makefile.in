@@ -19,6 +19,7 @@ SOURCES = \
 	factory.c \
 	geometry.c \
 	hwnd_render_target.c \
+	image_source.c \
 	layer.c \
 	mask.c \
 	mesh.c \

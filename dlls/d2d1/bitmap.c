@@ -732,7 +732,7 @@ HRESULT d2d_bitmap_create_from_wic_bitmap(struct d2d_device_context *context, IW
     const D2D1_PIXEL_FORMAT *d2d_format;
     D2D1_BITMAP_PROPERTIES1 bitmap_desc;
     WICPixelFormatGUID wic_format;
-    unsigned int bpp, data_size;
+    unsigned int bpp = 0, data_size;
     D2D1_SIZE_U size;
     unsigned int i;
     WICRect rect;
@@ -740,18 +740,34 @@ HRESULT d2d_bitmap_create_from_wic_bitmap(struct d2d_device_context *context, IW
     HRESULT hr;
     void *data;
 
+    /* MyOS (0293): D2D1_ALPHA_MODE_UNKNOWN: straight alpha, which has to be asked for by a mode and is taken as it is */
     static const struct
     {
         const WICPixelFormatGUID *wic;
         D2D1_PIXEL_FORMAT d2d;
+        unsigned int bpp;
     }
     format_lookup[] =
     {
-        {&GUID_WICPixelFormat32bppPBGRA, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}},
-        {&GUID_WICPixelFormat32bppPRGBA, {DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}},
-        {&GUID_WICPixelFormat32bppBGR,   {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}},
-        {&GUID_WICPixelFormat32bppRGB,   {DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}},
+        {&GUID_WICPixelFormat32bppPBGRA,        {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 4},
+        {&GUID_WICPixelFormat32bppPRGBA,        {DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 4},
+        {&GUID_WICPixelFormat32bppBGR,          {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}, 4},
+        {&GUID_WICPixelFormat32bppRGB,          {DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}, 4},
+        {&GUID_WICPixelFormat32bppBGRA,         {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_UNKNOWN}, 4},
+        {&GUID_WICPixelFormat32bppRGBA,         {DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_UNKNOWN}, 4},
+        {&GUID_WICPixelFormat32bppRGBA1010102,  {DXGI_FORMAT_R10G10B10A2_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 4},
+        {&GUID_WICPixelFormat8bppAlpha,         {DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_STRAIGHT}, 1},
+        {&GUID_WICPixelFormat64bppRGBA,         {DXGI_FORMAT_R16G16B16A16_UNORM, D2D1_ALPHA_MODE_UNKNOWN}, 8},
+        {&GUID_WICPixelFormat64bppPRGBA,        {DXGI_FORMAT_R16G16B16A16_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 8},
+        {&GUID_WICPixelFormat64bppRGB,          {DXGI_FORMAT_R16G16B16A16_UNORM, D2D1_ALPHA_MODE_IGNORE}, 8},
+        {&GUID_WICPixelFormat64bppRGBAHalf,     {DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_UNKNOWN}, 8},
+        {&GUID_WICPixelFormat64bppPRGBAHalf,    {DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_PREMULTIPLIED}, 8},
+        {&GUID_WICPixelFormat64bppRGBHalf,      {DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_IGNORE}, 8},
+        {&GUID_WICPixelFormat128bppRGBAFloat,   {DXGI_FORMAT_R32G32B32A32_FLOAT, D2D1_ALPHA_MODE_UNKNOWN}, 16},
+        {&GUID_WICPixelFormat128bppPRGBAFloat,  {DXGI_FORMAT_R32G32B32A32_FLOAT, D2D1_ALPHA_MODE_PREMULTIPLIED}, 16},
+        {&GUID_WICPixelFormat128bppRGBFloat,    {DXGI_FORMAT_R32G32B32A32_FLOAT, D2D1_ALPHA_MODE_IGNORE}, 16},
     };
+    D2D1_ALPHA_MODE alpha, native;
 
     if (FAILED(hr = IWICBitmapSource_GetSize(bitmap_source, &size.width, &size.height)))
     {
@@ -784,6 +800,7 @@ HRESULT d2d_bitmap_create_from_wic_bitmap(struct d2d_device_context *context, IW
         if (IsEqualGUID(&wic_format, format_lookup[i].wic))
         {
             d2d_format = &format_lookup[i].d2d;
+            bpp = format_lookup[i].bpp;
             break;
         }
     }
@@ -794,21 +811,26 @@ HRESULT d2d_bitmap_create_from_wic_bitmap(struct d2d_device_context *context, IW
         return D2DERR_UNSUPPORTED_PIXEL_FORMAT;
     }
 
+    alpha = bitmap_desc.pixelFormat.alphaMode;
+    native = d2d_format->alphaMode;
+    if (alpha == D2D1_ALPHA_MODE_UNKNOWN)
+        alpha = native;
+    if (native == D2D1_ALPHA_MODE_STRAIGHT ? alpha == D2D1_ALPHA_MODE_IGNORE
+            : alpha == D2D1_ALPHA_MODE_UNKNOWN || alpha == D2D1_ALPHA_MODE_STRAIGHT
+            || (native == D2D1_ALPHA_MODE_IGNORE && alpha != native))
+    {
+        WARN("Format %s and alpha mode %#x.\n", debugstr_guid(&wic_format), bitmap_desc.pixelFormat.alphaMode);
+        return D2DERR_UNSUPPORTED_PIXEL_FORMAT;
+    }
+    bitmap_desc.pixelFormat.alphaMode = alpha;
     if (bitmap_desc.pixelFormat.format == DXGI_FORMAT_UNKNOWN)
         bitmap_desc.pixelFormat.format = d2d_format->format;
-    if (bitmap_desc.pixelFormat.alphaMode == D2D1_ALPHA_MODE_UNKNOWN)
-        bitmap_desc.pixelFormat.alphaMode = d2d_format->alphaMode;
-
-    switch (bitmap_desc.pixelFormat.format)
+    else if (bitmap_desc.pixelFormat.format != d2d_format->format
+            && !(bitmap_desc.pixelFormat.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB && d2d_format->format == DXGI_FORMAT_B8G8R8A8_UNORM)
+            && !(bitmap_desc.pixelFormat.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && d2d_format->format == DXGI_FORMAT_R8G8B8A8_UNORM))
     {
-        case DXGI_FORMAT_B8G8R8A8_UNORM:
-        case DXGI_FORMAT_R8G8B8A8_UNORM:
-            bpp = 4;
-            break;
-
-        default:
-            FIXME("Unhandled format %#x.\n", bitmap_desc.pixelFormat.format);
-            return D2DERR_UNSUPPORTED_PIXEL_FORMAT;
+        WARN("Format %s as %#x.\n", debugstr_guid(&wic_format), bitmap_desc.pixelFormat.format);
+        return E_INVALIDARG;
     }
 
     pitch = ((bpp * size.width) + 15) & ~15;

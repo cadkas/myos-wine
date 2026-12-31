@@ -243,6 +243,7 @@ struct d2d_device_context
             [D2D_SAMPLER_EXTEND_MODE_COUNT];
 
     struct d2d_error_state error;
+    HRESULT target_error;               /* MyOS (0293): the last SetTarget() was given something else */
     D2D1_DRAWING_STATE_DESCRIPTION1 drawing_state;
     IDWriteRenderingParams *text_rendering_params;
     IDWriteRenderingParams *default_text_rendering_params;
@@ -415,6 +416,7 @@ struct d2d_brush
             D2D1_EXTEND_MODE extend_mode_y;
             D2D1_INTERPOLATION_MODE interpolation_mode;
             D2D1_RECT_F source_rect;
+            struct d2d_bitmap *tile;    /* MyOS (0293): what of the picture lies in the rectangle */
         } image;
     } u;
 };
@@ -436,6 +438,7 @@ HRESULT d2d_image_brush_create(ID2D1Factory *factory, ID2D1Image *image,
 void d2d_brush_bind_resources(struct d2d_brush *brush, struct d2d_device_context *context,
         unsigned int brush_idx);
 BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb);
+void d2d_brush_prepare(struct d2d_brush *brush, struct d2d_device_context *context);
 struct d2d_brush *unsafe_impl_from_ID2D1Brush(ID2D1Brush *iface);
 
 struct d2d_stroke_style
@@ -962,6 +965,28 @@ HRESULT d2d_effect_render(struct d2d_effect *effect, struct d2d_device_context *
         struct d2d_bitmap **bitmap, int *left, int *top);
 HRESULT d2d_effect_get_extent(struct d2d_effect *effect, struct d2d_device_context *context, float scale, unsigned int depth,
         D2D1_RECT_F *r);
+/* MyOS (0293): a rectangle (pixels) of any picture as a bitmap of this size, transparent where there is nothing */
+HRESULT d2d_image_render_part(ID2D1Image *image, struct d2d_device_context *context, float scale, const RECT *part,
+        struct d2d_bitmap **bitmap);
+HRESULT d2d_bitmap_create_from_planes(struct d2d_device_context *context, struct d2d_bitmap **planes, unsigned int count,
+        DXGI_COLOR_SPACE_TYPE color_space, struct d2d_bitmap **bitmap);
+
+/* MyOS (0293): image_source.c */
+struct d2d_placed_bitmap
+{
+    struct d2d_bitmap *bitmap;          /* borrowed from the picture; NULL: there is nothing to see */
+    D2D1_MATRIX_3X2_F matrix;           /* from its pixels to units */
+    D2D1_SIZE_F size;                   /* of the picture, in units */
+    D2D1_INTERPOLATION_MODE mode;
+    BOOL scaled;                        /* it is drawn with this mode */
+};
+BOOL d2d_image_get_placed_bitmap(ID2D1Image *image, float scale, struct d2d_placed_bitmap *placed);
+HRESULT d2d_image_source_create_from_wic(struct d2d_device_context *context, IWICBitmapSource *wic,
+        D2D1_IMAGE_SOURCE_LOADING_OPTIONS options, D2D1_ALPHA_MODE alpha_mode, ID2D1ImageSourceFromWic **out);
+HRESULT d2d_image_source_create_from_dxgi(struct d2d_device_context *context, IDXGISurface **surfaces, UINT32 count,
+        DXGI_COLOR_SPACE_TYPE color_space, D2D1_IMAGE_SOURCE_FROM_DXGI_OPTIONS options, ID2D1ImageSource **out);
+HRESULT d2d_transformed_image_source_create(struct d2d_device_context *context, ID2D1ImageSource *source,
+        const D2D1_TRANSFORMED_IMAGE_SOURCE_PROPERTIES *properties, ID2D1TransformedImageSource **out);
 HRESULT d2d_effect_create(struct d2d_device_context *context, const CLSID *effect_id,
         ID2D1Effect **effect);
 void d2d_effect_init_properties(struct d2d_effect *effect, struct d2d_effect_properties *properties);

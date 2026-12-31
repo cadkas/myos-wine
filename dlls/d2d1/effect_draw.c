@@ -611,6 +611,57 @@ static HRESULT d2d_draw_directional_blur(struct d2d_effect_draw *draw, struct d2
     return hr;
 }
 
+/* IN is given back; BACK is the other direction of M */
+static HRESULT d2d_picture_transform(struct d2d_picture *in, const D2D1_MATRIX_3X2_F *m, const D2D1_MATRIX_3X2_F *back,
+        const RECT *need, BOOL nearest, BOOL hard, struct d2d_picture *out)
+{
+    D2D1_RECT_F box, f;
+    HRESULT hr;
+    int x, y;
+    RECT r;
+
+    if (m->_11 == 1.0f && m->_22 == 1.0f && !m->_12 && !m->_21 && m->_31 == floorf(m->_31) && m->_32 == floorf(m->_32))
+    {
+        in->left += (int)m->_31;
+        in->right += (int)m->_31;
+        in->top += (int)m->_32;
+        in->bottom += (int)m->_32;
+        *out = *in;
+        return S_OK;
+    }
+
+    f.left = in->left;
+    f.top = in->top;
+    f.right = in->right;
+    f.bottom = in->bottom;
+    d2d_transform_box(m, &f, &box);
+    d2d_rect_to_pixels(&r, &box);
+    if (!nearest && !hard && in->left < in->right && in->top < in->bottom)
+        InflateRect(&r, ceilf(fabsf(m->_11) + fabsf(m->_21)), ceilf(fabsf(m->_12) + fabsf(m->_22)));
+    if (!IntersectRect(&r, &r, need) || in->left >= in->right || in->top >= in->bottom)
+        SetRectEmpty(&r);
+    if (SUCCEEDED(hr = d2d_picture_init(out, &r)))
+    {
+        for (y = r.top; y < r.bottom; ++y)
+        {
+            for (x = r.left; x < r.right; ++x)
+            {
+                D2D1_POINT_2F p;
+
+                d2d_point_transform(&p, back, x + 0.5f, y + 0.5f);
+                if ((nearest || hard) && (p.x < in->left || p.x >= in->right || p.y < in->top || p.y >= in->bottom))
+                    continue;
+                if (nearest)
+                    memcpy(d2d_picture_at(out, x, y), d2d_picture_at(in, floorf(p.x), floorf(p.y)), 4 * sizeof(float));
+                else
+                    d2d_picture_sample(in, p.x - 0.5f, p.y - 0.5f, hard, d2d_picture_at(out, x, y));
+            }
+        }
+    }
+    d2d_picture_free(in);
+    return hr;
+}
+
 static HRESULT d2d_draw_transform(struct d2d_effect_draw *draw, struct d2d_effect *effect, const RECT *need,
         const D2D1_MATRIX_3X2_F *transform, BOOL nearest, BOOL hard, struct d2d_picture *out)
 {
@@ -618,7 +669,6 @@ static HRESULT d2d_draw_transform(struct d2d_effect_draw *draw, struct d2d_effec
     D2D1_RECT_F box, f;
     struct d2d_picture in;
     RECT all, r;
-    int x, y;
     HRESULT hr;
 
     m._31 *= draw->scale;
@@ -638,46 +688,7 @@ static HRESULT d2d_draw_transform(struct d2d_effect_draw *draw, struct d2d_effec
     if (FAILED(hr = d2d_draw_input(draw, effect, 0, &all, &in)))
         return hr;
 
-    if (m._11 == 1.0f && m._22 == 1.0f && !m._12 && !m._21 && m._31 == floorf(m._31) && m._32 == floorf(m._32))
-    {
-        in.left += (int)m._31;
-        in.right += (int)m._31;
-        in.top += (int)m._32;
-        in.bottom += (int)m._32;
-        *out = in;
-        return S_OK;
-    }
-
-    f.left = in.left;
-    f.top = in.top;
-    f.right = in.right;
-    f.bottom = in.bottom;
-    d2d_transform_box(&m, &f, &box);
-    d2d_rect_to_pixels(&r, &box);
-    if (!nearest && !hard && in.left < in.right && in.top < in.bottom)
-        InflateRect(&r, ceilf(fabsf(m._11) + fabsf(m._21)), ceilf(fabsf(m._12) + fabsf(m._22)));
-    if (!IntersectRect(&r, &r, need) || in.left >= in.right || in.top >= in.bottom)
-        SetRectEmpty(&r);
-    if (SUCCEEDED(hr = d2d_picture_init(out, &r)))
-    {
-        for (y = r.top; y < r.bottom; ++y)
-        {
-            for (x = r.left; x < r.right; ++x)
-            {
-                D2D1_POINT_2F p;
-
-                d2d_point_transform(&p, &back, x + 0.5f, y + 0.5f);
-                if ((nearest || hard) && (p.x < in.left || p.x >= in.right || p.y < in.top || p.y >= in.bottom))
-                    continue;
-                if (nearest)
-                    memcpy(d2d_picture_at(out, x, y), d2d_picture_at(&in, floorf(p.x), floorf(p.y)), 4 * sizeof(float));
-                else
-                    d2d_picture_sample(&in, p.x - 0.5f, p.y - 0.5f, hard, d2d_picture_at(out, x, y));
-            }
-        }
-    }
-    d2d_picture_free(&in);
-    return hr;
+    return d2d_picture_transform(&in, &m, &back, need, nearest, hard, out);
 }
 
 /* row vector times matrix, the last row is added */
@@ -2477,9 +2488,43 @@ static HRESULT d2d_draw_effect(struct d2d_effect_draw *draw, struct d2d_effect *
     return S_OK;
 }
 
+/* MyOS (0293): a dot of such a picture is a unit, not a pixel as with bitmaps */
+static HRESULT d2d_draw_placed_bitmap(struct d2d_effect_draw *draw, const struct d2d_placed_bitmap *placed, const RECT *need,
+        struct d2d_picture *out)
+{
+    D2D1_MATRIX_3X2_F m = placed->matrix, scale = {{{draw->scale, 0.0f, 0.0f, draw->scale, 0.0f, 0.0f}}}, back;
+    struct d2d_picture in;
+    D2D1_RECT_F f, box;
+    HRESULT hr;
+    RECT all;
+
+    d2d_matrix_multiply(&m, &scale);
+    if (!placed->bitmap || !d2d_matrix_invert(&back, &m))
+    {
+        SetRectEmpty(&all);
+        return d2d_picture_init(out, &all);
+    }
+    if (m._11 == 1.0f && m._22 == 1.0f && !m._12 && !m._21)
+        return d2d_draw_bitmap(draw, placed->bitmap, need, out);
+    f.left = need->left;
+    f.top = need->top;
+    f.right = need->right;
+    f.bottom = need->bottom;
+    d2d_transform_box(&back, &f, &box);
+    d2d_rect_to_pixels(&all, &box);
+    InflateRect(&all, 2, 2);
+    if (FAILED(hr = d2d_draw_bitmap(draw, placed->bitmap, &all, &in)))
+    {
+        d2d_picture_free(&in);
+        return hr;
+    }
+    return d2d_picture_transform(&in, &m, &back, need, placed->mode == D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, TRUE, out);
+}
+
 static HRESULT d2d_draw_image(struct d2d_effect_draw *draw, ID2D1Image *image, const RECT *need, struct d2d_picture *out)
 {
     ID2D1CommandList *command_list;
+    struct d2d_placed_bitmap placed;
     struct d2d_effect *effect;
     ID2D1Bitmap *bitmap;
     HRESULT hr;
@@ -2492,6 +2537,10 @@ static HRESULT d2d_draw_image(struct d2d_effect_draw *draw, ID2D1Image *image, c
         ++draw->depth;
         hr = d2d_draw_effect(draw, effect, need, out);
         --draw->depth;
+    }
+    else if (d2d_image_get_placed_bitmap(image, draw->scale, &placed))
+    {
+        hr = d2d_draw_placed_bitmap(draw, &placed, need, out);
     }
     else if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1Bitmap, (void **)&bitmap)))
     {
@@ -2513,45 +2562,33 @@ static HRESULT d2d_draw_image(struct d2d_effect_draw *draw, ID2D1Image *image, c
     return hr;
 }
 
-/* What of an effect lies in NEED (pixels) as a bitmap; its corner lies at LEFT, TOP.  No bitmap when there is nothing. */
-HRESULT d2d_effect_render(struct d2d_effect *effect, struct d2d_device_context *context, float scale, const RECT *need,
-        struct d2d_bitmap **bitmap, int *left, int *top)
+/* a picture as a bitmap of the size of PART (which covers it) */
+static HRESULT d2d_picture_to_bitmap(const struct d2d_picture *p, struct d2d_device_context *context, float scale, const RECT *part,
+        struct d2d_bitmap **bitmap)
 {
-    struct d2d_effect_draw draw = {context, scale, 0};
+    int width = p->right - p->left, x, y;
     D2D1_BITMAP_PROPERTIES1 desc;
-    struct d2d_picture p;
     D2D1_SIZE_U size;
-    BYTE *bits, *b;
     const float *q;
-    size_t i, n;
+    BYTE *bits, *b;
     HRESULT hr;
 
-    *bitmap = NULL;
-    if (FAILED(hr = d2d_draw_image(&draw, &effect->ID2D1Image_iface, need, &p)))
-        return hr;
-    size.width = p.right - p.left;
-    size.height = p.bottom - p.top;
-    if (!size.width || !size.height)
-    {
-        d2d_picture_free(&p);
-        return S_OK;
-    }
-    n = d2d_picture_count(&p);
-    if (!(bits = malloc(n * 4)))
-    {
-        d2d_picture_free(&p);
+    size.width = part->right - part->left;
+    size.height = part->bottom - part->top;
+    if (!(bits = calloc((size_t)size.width * size.height, 4)))
         return E_OUTOFMEMORY;
-    }
-    for (i = 0, q = p.pixels, b = bits; i < n; ++i, q += 4, b += 4)
+    for (y = p->top; y < p->bottom; ++y)
     {
-        b[0] = max(0.0f, min(1.0f, q[2])) * 255.0f + 0.5f;
-        b[1] = max(0.0f, min(1.0f, q[1])) * 255.0f + 0.5f;
-        b[2] = max(0.0f, min(1.0f, q[0])) * 255.0f + 0.5f;
-        b[3] = max(0.0f, min(1.0f, q[3])) * 255.0f + 0.5f;
+        q = p->pixels + (size_t)(y - p->top) * width * 4;
+        b = bits + ((size_t)(y - part->top) * size.width + (p->left - part->left)) * 4;
+        for (x = 0; x < width; ++x, q += 4, b += 4)
+        {
+            b[0] = max(0.0f, min(1.0f, q[2])) * 255.0f + 0.5f;
+            b[1] = max(0.0f, min(1.0f, q[1])) * 255.0f + 0.5f;
+            b[2] = max(0.0f, min(1.0f, q[0])) * 255.0f + 0.5f;
+            b[3] = max(0.0f, min(1.0f, q[3])) * 255.0f + 0.5f;
+        }
     }
-    *left = p.left;
-    *top = p.top;
-    d2d_picture_free(&p);
 
     memset(&desc, 0, sizeof(desc));
     desc.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -2559,6 +2596,115 @@ HRESULT d2d_effect_render(struct d2d_effect *effect, struct d2d_device_context *
     desc.dpiX = desc.dpiY = 96.0f * scale;
     hr = d2d_bitmap_create(context, size, bits, size.width * 4, &desc, bitmap);
     free(bits);
+    return hr;
+}
+
+/* What of an effect lies in NEED (pixels) as a bitmap; its corner lies at LEFT, TOP.  No bitmap when there is nothing. */
+HRESULT d2d_effect_render(struct d2d_effect *effect, struct d2d_device_context *context, float scale, const RECT *need,
+        struct d2d_bitmap **bitmap, int *left, int *top)
+{
+    struct d2d_effect_draw draw = {context, scale, 0};
+    struct d2d_picture p;
+    HRESULT hr;
+    RECT all;
+
+    *bitmap = NULL;
+    if (FAILED(hr = d2d_draw_image(&draw, &effect->ID2D1Image_iface, need, &p)))
+        return hr;
+    SetRect(&all, p.left, p.top, p.right, p.bottom);
+    if (!IsRectEmpty(&all))
+        hr = d2d_picture_to_bitmap(&p, context, scale, &all, bitmap);
+    *left = p.left;
+    *top = p.top;
+    d2d_picture_free(&p);
+    return hr;
+}
+
+/* MyOS (0293): for brushes */
+HRESULT d2d_image_render_part(ID2D1Image *image, struct d2d_device_context *context, float scale, const RECT *part,
+        struct d2d_bitmap **bitmap)
+{
+    struct d2d_effect_draw draw = {context, scale, 0};
+    struct d2d_picture p;
+    HRESULT hr;
+
+    *bitmap = NULL;
+    if ((UINT64)(part->right - part->left) * (part->bottom - part->top) > 1u << 26)
+        return D2DERR_MAX_TEXTURE_SIZE_EXCEEDED;
+    if (SUCCEEDED(hr = d2d_draw_image(&draw, image, part, &p)))
+        hr = d2d_picture_to_bitmap(&p, context, scale, part, bitmap);
+    d2d_picture_free(&p);
+    return hr;
+}
+
+/* MyOS (0293): brightness and two colours, as cameras and films give them */
+HRESULT d2d_bitmap_create_from_planes(struct d2d_device_context *context, struct d2d_bitmap **planes, unsigned int count,
+        DXGI_COLOR_SPACE_TYPE color_space, struct d2d_bitmap **bitmap)
+{
+    float kr = 0.2126f, kb = 0.0722f, y0 = 0.0f, ys = 1.0f, cs = 1.0f, l, u, v, r, g, b;
+    struct d2d_effect_draw draw = {context, 1.0f, 0};
+    struct d2d_picture p[3] = {{0}};
+    unsigned int i, x, y, shift_x, shift_y;
+    HRESULT hr = S_OK;
+    float *q, *c;
+    RECT all;
+
+    *bitmap = NULL;
+    switch (color_space)
+    {
+        case DXGI_COLOR_SPACE_YCBCR_FULL_G22_NONE_P709_X601:
+        case DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601:
+            kr = 0.299f;
+            kb = 0.114f;
+            break;
+        case DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601:
+            kr = 0.299f;
+            kb = 0.114f;
+            /* fall through */
+        case DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709:
+            y0 = 16.0f / 255.0f;
+            ys = 255.0f / 219.0f;
+            cs = 255.0f / 224.0f;
+            break;
+        case DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709:
+            break;
+        default:
+            FIXME("Colour space %#x.\n", color_space);
+            return E_INVALIDARG;
+    }
+    for (i = 0; i < count && SUCCEEDED(hr); ++i)
+    {
+        SetRect(&all, 0, 0, planes[i]->pixel_size.width, planes[i]->pixel_size.height);
+        hr = d2d_draw_bitmap(&draw, planes[i], &all, &p[i]);
+    }
+    if (SUCCEEDED(hr) && p[1].right && p[1].bottom)
+    {
+        shift_x = max(1, p[0].right / p[1].right);
+        shift_y = max(1, p[0].bottom / p[1].bottom);
+        for (y = 0, q = p[0].pixels; y < p[0].bottom; ++y)
+        {
+            for (x = 0; x < p[0].right; ++x, q += 4)
+            {
+                c = d2d_picture_at(&p[1], min(x / shift_x, p[1].right - 1), min(y / shift_y, p[1].bottom - 1));
+                l = (q[0] - y0) * ys;
+                u = (c[0] - 128.0f / 255.0f) * cs;
+                if (count > 2)
+                    c = d2d_picture_at(&p[2], min(x / shift_x, p[2].right - 1), min(y / shift_y, p[2].bottom - 1)) - 1;
+                v = (c[1] - 128.0f / 255.0f) * cs;
+                r = l + 2.0f * (1.0f - kr) * v;
+                b = l + 2.0f * (1.0f - kb) * u;
+                g = (l - kr * r - kb * b) / (1.0f - kr - kb);
+                q[0] = r;
+                q[1] = g;
+                q[2] = b;
+                q[3] = 1.0f;
+            }
+        }
+        SetRect(&all, 0, 0, p[0].right, p[0].bottom);
+        hr = d2d_picture_to_bitmap(&p[0], context, 1.0f, &all, bitmap);
+    }
+    for (i = 0; i < count; ++i)
+        d2d_picture_free(&p[i]);
     return hr;
 }
 
@@ -2655,12 +2801,21 @@ HRESULT d2d_effect_get_extent(struct d2d_effect *effect, struct d2d_device_conte
 static HRESULT d2d_image_get_extent(ID2D1Image *image, struct d2d_device_context *context, float scale, unsigned int depth,
         D2D1_RECT_F *r)
 {
+    struct d2d_placed_bitmap placed;
     struct d2d_effect *effect;
     ID2D1Bitmap *bitmap;
     D2D1_SIZE_U size;
 
     if ((effect = d2d_effect_from_image(image)))
         return d2d_effect_get_extent(effect, context, scale, depth, r);
+    if (d2d_image_get_placed_bitmap(image, scale, &placed))     /* MyOS (0293) */
+    {
+        r->left = min(0.0f, placed.size.width);
+        r->top = min(0.0f, placed.size.height);
+        r->right = max(0.0f, placed.size.width);
+        r->bottom = max(0.0f, placed.size.height);
+        return S_OK;
+    }
     if (FAILED(ID2D1Image_QueryInterface(image, &IID_ID2D1Bitmap, (void **)&bitmap)))
         return ID2D1DeviceContext6_GetImageLocalBounds(&context->ID2D1DeviceContext6_iface, image, r);
     /* Its resolution does not count in an effect. */
