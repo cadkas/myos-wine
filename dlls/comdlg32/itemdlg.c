@@ -632,7 +632,7 @@ static HRESULT on_default_action(FileDialogImpl *This)
 {
     IShellFolder *psf_parent, *psf_desktop;
     LPITEMIDLIST *pidla;
-    LPITEMIDLIST current_folder;
+    LPITEMIDLIST current_folder, there;
     LPWSTR fn_iter, files = NULL, tmp_files, filter = NULL;
     UINT file_count = 0, len, i;
     int open_action;
@@ -691,6 +691,9 @@ static HRESULT on_default_action(FileDialogImpl *This)
         psf_parent = NULL;
 
         COMDLG32_GetCanonicalPath(current_folder, fn_iter, canon_filename);
+
+        if(This->dlg_type == ITEMDLG_TYPE_OPEN && !(This->options & FOS_PICKFOLDERS))
+            COMDLG32_ShownName(canon_filename, This->current_filter);
 
         if(!COMDLG32_FollowLink(canon_filename, This->dlg_type == ITEMDLG_TYPE_OPEN, !(This->options & FOS_NODEREFERENCELINKS)))
         {
@@ -780,7 +783,13 @@ static HRESULT on_default_action(FileDialogImpl *This)
         break;
 
     case ONOPEN_BROWSE:
-        hr = IExplorerBrowser_BrowseToObject(This->peb, (IUnknown*)psf_parent, SBSP_DEFBROWSER);
+        /* MyOS (0361): not into the folder that is open already (the program was told of a change of folders after every name that is not there) */
+        if(SUCCEEDED(SHGetIDListFromObject((IUnknown*)psf_parent, &there)))
+        {
+            nowhere = ILIsEqual(there, current_folder);
+            ILFree(there);
+        }
+        hr = nowhere ? S_OK : IExplorerBrowser_BrowseToObject(This->peb, (IUnknown*)psf_parent, SBSP_DEFBROWSER);
         if(FAILED(hr))
             ERR("Failed to browse to directory: %08lx\n", hr);
 

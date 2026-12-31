@@ -607,8 +607,7 @@ static BOOL COMDLG32_GetDisplayNameOf(LPCITEMIDLIST pidl, LPWSTR pwszPath) {
  *
  * Helper function to get the canonical path.
  */
-void COMDLG32_GetCanonicalPath(PCIDLIST_ABSOLUTE pidlAbsCurrent,
-                               LPWSTR lpstrFile, LPWSTR lpstrPathAndFile)
+static void canonical_path(PCIDLIST_ABSOLUTE pidlAbsCurrent, const WCHAR *lpstrFile, LPWSTR lpstrPathAndFile)
 {
   WCHAR lpstrTemp[MAX_PATH];
 
@@ -640,6 +639,31 @@ void COMDLG32_GetCanonicalPath(PCIDLIST_ABSOLUTE pidlAbsCurrent,
   PathCanonicalizeW(lpstrTemp, lpstrPathAndFile );
   lstrcpyW(lpstrPathAndFile, lpstrTemp);
   TRACE("canon=%s\n", debugstr_w(lpstrPathAndFile));
+}
+
+/* MyOS (0361): people type more than paths: blanks around the name, addresses (file:///C:/...), variables (%TEMP%).  All of that opens the file on Windows 11,
+ * slashes instead of backslashes do not (measured: build/apptest/apps/dlgtyped.c).  A file that really has such a name comes first. */
+void COMDLG32_GetCanonicalPath(PCIDLIST_ABSOLUTE pidlAbsCurrent,
+                               LPWSTR lpstrFile, LPWSTR lpstrPathAndFile)
+{
+  WCHAR typed[MAX_PATH], meant[MAX_PATH];
+  DWORD len;
+
+  canonical_path(pidlAbsCurrent, lpstrFile, lpstrPathAndFile);
+  if (lstrlenW(lpstrFile) >= MAX_PATH || GetFileAttributesW(lpstrPathAndFile) != INVALID_FILE_ATTRIBUTES)
+    return;
+  while (*lpstrFile == ' ' || *lpstrFile == '\t') lpstrFile++;
+  lstrcpyW(typed, lpstrFile);
+  for (len = lstrlenW(typed); len && (typed[len - 1] == ' ' || typed[len - 1] == '\t'); ) typed[--len] = 0;
+  if (!len) return;
+  len = MAX_PATH;
+  if (!wcsnicmp(typed, L"file:", 5))
+  {
+    if (FAILED(PathCreateFromUrlW(typed, meant, &len, 0))) return;
+  }
+  else if (!wcschr(typed, '%') || !(len = ExpandEnvironmentStringsW(typed, meant, MAX_PATH)) || len > MAX_PATH)
+    lstrcpyW(meant, typed);
+  canonical_path(pidlAbsCurrent, meant, lpstrPathAndFile);
 }
 
 /***********************************************************************
@@ -2578,6 +2602,39 @@ BOOL COMDLG32_LinkTarget( const WCHAR *file, WCHAR *target, DWORD *attr )
 }
 
 /***********************************************************************
+ *      COMDLG32_ShownName
+ *
+ * MyOS (0361): the list shows files of known types without their extension, and so people type them: "Letter" is Letter.docx when that is the only one of
+ * this name in the list.  filter: what the list shows now ("*.png;*.jpg"), NULL = everything.
+ */
+void COMDLG32_ShownName( WCHAR *path, const WCHAR *filter )
+{
+    WCHAR found[MAX_PATH] = {0}, *name = PathFindFileNameW( path ), *end = path + lstrlenW( path );
+    WIN32_FIND_DATAW data;
+    unsigned int count = 0;
+    HANDLE find;
+
+    if (!*name || end - path + 3 > MAX_PATH || wcspbrk( name, L"*?" ) || GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES) return;
+    lstrcpyW( end, L".*" );
+    find = FindFirstFileW( path, &data );
+    *end = 0;
+    if (find == INVALID_HANDLE_VALUE) return;
+    do
+    {
+        const WCHAR *ext = PathFindExtensionW( data.cFileName );
+
+        if (ext - data.cFileName != end - name || wcsnicmp( data.cFileName, name, end - name )) continue;
+        if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN)) continue;
+        if (filter && *filter && !PathMatchSpecW( data.cFileName, filter )) continue;
+        if (!*ext || RegGetValueW( HKEY_CLASSES_ROOT, ext, NULL, RRF_RT_REG_SZ, NULL, NULL, NULL )) continue;       /* of an unknown type: shown with it */
+        if (!count++) lstrcpynW( found, ext, ARRAY_SIZE(found) );
+    }
+    while (FindNextFileW( find, &data ));
+    FindClose( find );
+    if (count == 1 && end - path + lstrlenW( found ) < MAX_PATH) lstrcpyW( end, found );
+}
+
+/***********************************************************************
  *      COMDLG32_FollowLink
  *
  * MyOS (0270): somebody chose or typed this file (a whole path, room for MAX_PATH characters).  The list shows shortcuts without their extension, so
@@ -2650,6 +2707,9 @@ BOOL FILEDLG95_OnOpen(HWND hwnd)
 
   COMDLG32_GetCanonicalPath(fodInfos->ShellInfos.pidlAbsCurrent, lpstrFileList, lpstrPathAndFile);
   free(lpstrFileList);
+
+  if (!(fodInfos->DlgInfos.dwDlgProp & FODPROP_SAVEDLG))
+      COMDLG32_ShownName( lpstrPathAndFile, fodInfos->ShellInfos.lpstrCurrentFilter );
 
   if (!COMDLG32_FollowLink( lpstrPathAndFile, !(fodInfos->DlgInfos.dwDlgProp & FODPROP_SAVEDLG),
                             !(fodInfos->ofnInfos->Flags & OFN_NODEREFERENCELINKS) ))

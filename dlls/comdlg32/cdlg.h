@@ -177,6 +177,7 @@ void COMDLG32_GetCanonicalPath(PCIDLIST_ABSOLUTE pidlAbsCurrent, LPWSTR lpstrFil
 /* MyOS (0270): shortcuts */
 BOOL COMDLG32_LinkTarget( const WCHAR *file, WCHAR *target, DWORD *attr );
 BOOL COMDLG32_FollowLink( WCHAR *path, BOOL add_ext, BOOL follow );
+void COMDLG32_ShownName( WCHAR *path, const WCHAR *filter );
 int FILEDLG95_ValidatePathAction(LPWSTR lpstrPathAndFile, IShellFolder **ppsf,
                                  HWND hwnd, DWORD flags, BOOL isSaveDlg, int defAction);
 int COMDLG32_SplitFileNames(LPWSTR lpstrEdit, UINT nStrLen, LPWSTR *lpstrFileList, UINT *sizeUsed);
