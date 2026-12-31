@@ -85,8 +85,17 @@ struct transform_entry
     BOOL attributes_initialized;
 };
 
+/* MyOS (0358): What a program with a callback asks for is done in the order it was asked for, although the queue has several threads: a request that overtakes the new position before it
+ * would find the end of the old one.  The reader has a line for what the program wants, each stream one for its answers: one after the other for a stream, two streams at the same time,
+ * and OnFlush comes when all of them are through.  Measured on Windows 11 with build/apptest/apps/mfreader.cpp. */
+struct command_line
+{
+    struct list commands;               /* the first one is being worked on */
+};
+
 struct media_stream
 {
+    struct command_line answers;
     IMFMediaStream *stream;
     IMFMediaType *current;
     struct list transforms;
@@ -107,6 +116,7 @@ enum source_reader_async_op
     SOURCE_READER_ASYNC_READ,
     SOURCE_READER_ASYNC_SEEK,
     SOURCE_READER_ASYNC_FLUSH,
+    SOURCE_READER_ASYNC_FLUSHED,
     SOURCE_READER_ASYNC_SAMPLE_READY,
 };
 
@@ -114,6 +124,8 @@ struct source_reader_async_command
 {
     IUnknown IUnknown_iface;
     LONG refcount;
+    struct list entry;
+    struct command_line *line;
     enum source_reader_async_op op;
     union
     {
@@ -133,7 +145,7 @@ struct source_reader_async_command
         } flush;
         struct
         {
-            unsigned int stream_index;
+            struct stream_response *response;
         } sample;
         struct
         {
@@ -170,6 +182,10 @@ struct source_reader
     DWORD stream_count;
     unsigned int flags;
     DWORD queue;
+    struct command_line commands;
+    unsigned int flushing_streams;      /* so many still have answers from before the flush */
+    unsigned int starts;                /* so many times the source was told to start, and has not said yet that it did: it throws away all requests when it comes to that */
+    HRESULT error;                      /* of the source, or of a request nobody can fulfil: nothing comes after it, as on Windows */
     enum media_source_state source_state;
     struct media_stream *streams;
     struct list responses;
@@ -205,6 +221,8 @@ static struct source_reader_async_command *impl_from_async_command_IUnknown(IUnk
 }
 
 static void source_reader_release_responses(struct source_reader *reader, struct media_stream *stream);
+static void source_reader_release_response(struct stream_response *response);
+static struct stream_response *media_stream_detach_response(struct source_reader *reader, struct stream_response *response);
 
 static ULONG source_reader_addref(struct source_reader *reader)
 {
@@ -291,12 +309,14 @@ static ULONG WINAPI source_reader_async_command_AddRef(IUnknown *iface)
 static ULONG WINAPI source_reader_async_command_Release(IUnknown *iface)
 {
     struct source_reader_async_command *command = impl_from_async_command_IUnknown(iface);
-    ULONG refcount = InterlockedIncrement(&command->refcount);
+    ULONG refcount = InterlockedDecrement(&command->refcount);
 
     if (!refcount)
     {
         if (command->op == SOURCE_READER_ASYNC_SEEK)
             PropVariantClear(&command->u.seek.position);
+        if (command->op == SOURCE_READER_ASYNC_SAMPLE_READY && command->u.sample.response)
+            source_reader_release_response(command->u.sample.response);
         free(command);
     }
 
@@ -318,11 +338,72 @@ static HRESULT source_reader_create_async_op(enum source_reader_async_op op, str
         return E_OUTOFMEMORY;
 
     command->IUnknown_iface.lpVtbl = &source_reader_async_command_vtbl;
+    command->refcount = 1;
     command->op = op;
 
     *ret = command;
 
     return S_OK;
+}
+
+/* The next one of a line goes to work. (reader->cs is held) */
+static HRESULT source_reader_run_line(struct source_reader *reader, struct command_line *line)
+{
+    struct source_reader_async_command *command;
+    HRESULT hr = S_OK;
+
+    while (!list_empty(&line->commands))
+    {
+        command = LIST_ENTRY(list_head(&line->commands), struct source_reader_async_command, entry);
+        if (SUCCEEDED(hr = MFPutWorkItem(reader->queue, &reader->async_commands_callback, &command->IUnknown_iface)))
+            break;
+        ERR("Failed to submit a command, hr %#lx.\n", hr);
+        list_remove(&command->entry);
+        IUnknown_Release(&command->IUnknown_iface);
+    }
+
+    return hr;
+}
+
+/* Takes the reference of the caller. */
+static HRESULT source_reader_put_command(struct source_reader *reader, struct command_line *line,
+        struct source_reader_async_command *command)
+{
+    HRESULT hr = S_OK;
+    BOOL first;
+
+    EnterCriticalSection(&reader->cs);
+    first = list_empty(&line->commands);
+    command->line = line;
+    list_add_tail(&line->commands, &command->entry);
+    if (first)
+        hr = source_reader_run_line(reader, line);
+    LeaveCriticalSection(&reader->cs);
+
+    return hr;
+}
+
+static void source_reader_command_done(struct source_reader *reader, struct source_reader_async_command *command)
+{
+    EnterCriticalSection(&reader->cs);
+    list_remove(&command->entry);
+    source_reader_run_line(reader, command->line);
+    LeaveCriticalSection(&reader->cs);
+    IUnknown_Release(&command->IUnknown_iface);
+}
+
+/* Takes the response: it belongs to one request from now on, nobody else can fetch it. */
+static void source_reader_answer(struct source_reader *reader, struct media_stream *stream, struct stream_response *response)
+{
+    struct source_reader_async_command *command;
+
+    if (FAILED(source_reader_create_async_op(SOURCE_READER_ASYNC_SAMPLE_READY, &command)))
+    {
+        source_reader_release_response(response);
+        return;
+    }
+    command->u.sample.response = response;
+    source_reader_put_command(reader, &stream->answers, command);
 }
 
 static HRESULT media_event_get_object(IMFMediaEvent *event, REFIID riid, void **obj)
@@ -407,23 +488,13 @@ static HRESULT WINAPI source_reader_callback_GetParameters(IMFAsyncCallback *ifa
 
 static void source_reader_response_ready(struct source_reader *reader, struct stream_response *response)
 {
-    struct source_reader_async_command *command;
     struct media_stream *stream = &reader->streams[response->stream_index];
-    HRESULT hr;
 
     if (!stream->requests)
         return;
 
     if (reader->async_callback)
-    {
-        if (SUCCEEDED(source_reader_create_async_op(SOURCE_READER_ASYNC_SAMPLE_READY, &command)))
-        {
-            command->u.sample.stream_index = stream->index;
-            if (FAILED(hr = MFPutWorkItem(reader->queue, &reader->async_commands_callback, &command->IUnknown_iface)))
-                WARN("Failed to submit async result, hr %#lx.\n", hr);
-            IUnknown_Release(&command->IUnknown_iface);
-        }
-    }
+        source_reader_answer(reader, stream, media_stream_detach_response(reader, response));
     else
         WakeAllConditionVariable(&reader->sample_event);
 
@@ -504,6 +575,9 @@ static HRESULT source_reader_request_sample(struct source_reader *reader, struct
 {
     HRESULT hr = S_OK;
 
+    if (reader->starts)
+        return S_OK;
+
     /* A source drops all requests when its position changes, pending ones are sent on MEStreamSeeked. */
     if (stream->stream && !(stream->flags & (STREAM_FLAG_SAMPLE_REQUESTED | STREAM_FLAG_SEEKING)))
     {
@@ -577,9 +651,53 @@ static HRESULT source_reader_new_stream_handler(struct source_reader *reader, IM
     return hr;
 }
 
+static void source_reader_send_requests(struct source_reader *reader)
+{
+    unsigned int i;
+    HRESULT hr;
+
+    for (i = 0; i < reader->stream_count; ++i)
+    {
+        struct media_stream *stream = &reader->streams[i];
+
+        if (!stream->requests || SUCCEEDED(hr = source_reader_request_sample(reader, stream)))
+            continue;
+        if (!reader->async_callback)
+            WakeAllConditionVariable(&reader->sample_event);
+        else while (stream->requests)
+            source_reader_queue_response(reader, stream, hr, MF_SOURCE_READERF_ERROR, 0, NULL);
+    }
+}
+
+static void source_reader_source_error(struct source_reader *reader, HRESULT error)
+{
+    unsigned int i;
+
+    EnterCriticalSection(&reader->cs);
+
+    /* (whoever has given the reader back does not want to hear of the end of its source) */
+    if (reader->public_refcount)
+    {
+        if (SUCCEEDED(reader->error))
+            reader->error = error;
+        for (i = 0; i < reader->stream_count && reader->async_callback; ++i)
+        {
+            while (reader->streams[i].requests)
+                source_reader_queue_response(reader, &reader->streams[i], error, MF_SOURCE_READERF_ERROR, 0, NULL);
+        }
+    }
+
+    LeaveCriticalSection(&reader->cs);
+
+    WakeAllConditionVariable(&reader->sample_event);
+}
+
 static HRESULT source_reader_source_state_handler(struct source_reader *reader, MediaEventType event_type)
 {
     EnterCriticalSection(&reader->cs);
+
+    if ((event_type == MESourceStarted || event_type == MESourceSeeked) && reader->starts && !--reader->starts)
+        source_reader_send_requests(reader);
 
     switch (event_type)
     {
@@ -613,7 +731,7 @@ static HRESULT WINAPI source_reader_source_events_callback_Invoke(IMFAsyncCallba
     MediaEventType event_type;
     IMFMediaSource *source;
     IMFMediaEvent *event;
-    HRESULT hr;
+    HRESULT hr, status;
 
     TRACE("%p, %p.\n", iface, result);
 
@@ -636,6 +754,11 @@ static HRESULT WINAPI source_reader_source_events_callback_Invoke(IMFAsyncCallba
         case MESourceStopped:
         case MESourceSeeked:
             hr = source_reader_source_state_handler(reader, event_type);
+            break;
+        case MEError:
+            if (FAILED(IMFMediaEvent_GetStatus(event, &status)) || SUCCEEDED(status))
+                status = E_FAIL;
+            source_reader_source_error(reader, status);
             break;
         case MEBufferingStarted:
         case MEBufferingStopped:
@@ -1405,7 +1528,7 @@ static HRESULT source_reader_get_stream_selection(const struct source_reader *re
 
 static HRESULT source_reader_start_source(struct source_reader *reader)
 {
-    BOOL selected, selection_changed = FALSE;
+    BOOL selected, selection_changed = FALSE, started = reader->source_state == SOURCE_STATE_STARTED || reader->starts;
     PROPVARIANT position;
     HRESULT hr = S_OK;
     unsigned int i;
@@ -1419,7 +1542,7 @@ static HRESULT source_reader_start_source(struct source_reader *reader)
             reader->streams[i].flags &= ~STREAM_FLAG_SELECTED;
     }
 
-    if (reader->source_state == SOURCE_STATE_STARTED)
+    if (started)
     {
         for (i = 0; i < reader->stream_count; ++i)
         {
@@ -1431,13 +1554,14 @@ static HRESULT source_reader_start_source(struct source_reader *reader)
     }
 
     position.hVal.QuadPart = 0;
-    if (reader->source_state != SOURCE_STATE_STARTED || selection_changed)
+    if (!started || selection_changed)
     {
-        position.vt = reader->source_state == SOURCE_STATE_STARTED ? VT_EMPTY : VT_I8;
+        position.vt = started ? VT_EMPTY : VT_I8;
 
         /* Update cached stream selection if descriptor was accepted. */
         if (SUCCEEDED(hr = IMFMediaSource_Start(reader->source, reader->descriptor, &GUID_NULL, &position)))
         {
+            reader->starts++;
             for (i = 0; i < reader->stream_count; ++i)
             {
                 if (reader->streams[i].flags & STREAM_FLAG_SELECTED)
@@ -1607,6 +1731,7 @@ static void source_reader_begin_seek(struct source_reader *reader)
     BOOL selected;
 
     reader->flags |= SOURCE_READER_SEEKING;
+    reader->starts++;
 
     for (i = 0; i < reader->stream_count; ++i)
     {
@@ -1663,15 +1788,14 @@ static HRESULT source_reader_flush(struct source_reader *reader, unsigned int in
 static HRESULT WINAPI source_reader_async_commands_callback_Invoke(IMFAsyncCallback *iface, IMFAsyncResult *result)
 {
     struct source_reader *reader = impl_from_async_commands_callback_IMFAsyncCallback(iface);
-    struct media_stream *stream, stub_stream = { .requests = 1 };
-    struct source_reader_async_command *command;
-    struct stream_response *response;
-    DWORD stream_index, stream_flags;
-    BOOL report_sample = FALSE;
-    IMFSample *sample = NULL;
-    LONGLONG timestamp = 0;
-    HRESULT hr, status;
+    struct source_reader_async_command *command, *flushed;
+    struct stream_response *response, answer;
+    struct media_stream *stream;
+    DWORD stream_index;
+    unsigned int i;
     IUnknown *state;
+    HRESULT hr;
+    BOOL last;
 
     if (FAILED(hr = IMFAsyncResult_GetState(result, &state)))
         return hr;
@@ -1688,30 +1812,39 @@ static HRESULT WINAPI source_reader_async_commands_callback_Invoke(IMFAsyncCallb
                 if (SUCCEEDED(hr = source_reader_get_stream_read_index(reader, command->u.read.stream_index, &stream_index)))
                 {
                     stream = &reader->streams[stream_index];
+                    memset(&answer, 0, sizeof(answer));
 
-                    if (!(report_sample = source_reader_get_read_result(reader, stream, command->u.read.flags, &status,
-                            &stream_index, &stream_flags, &timestamp, &sample)))
+                    if (source_reader_get_read_result(reader, stream, command->u.read.flags, &answer.status,
+                            &answer.stream_index, &answer.stream_flags, &answer.timestamp, &answer.sample))
                     {
-                        stream->requests++;
-                        source_reader_request_sample(reader, stream);
-                        /* FIXME: set error stream/reader state on request failure */
+                        if ((response = malloc(sizeof(*response))))
+                        {
+                            *response = answer;
+                            source_reader_answer(reader, stream, response);
+                        }
+                        else if (answer.sample)
+                            IMFSample_Release(answer.sample);
                     }
-                }
-                else
-                {
-                    stub_stream.index = command->u.read.stream_index;
-                    source_reader_queue_response(reader, &stub_stream, hr, MF_SOURCE_READERF_ERROR, 0, NULL);
+                    else
+                    {
+                        HRESULT failed;
+
+                        stream->requests++;
+                        /* FIXME: set error stream/reader state on request failure */
+                        if (FAILED(failed = source_reader_request_sample(reader, stream)))
+                            source_reader_queue_response(reader, stream, failed, MF_SOURCE_READERF_ERROR, 0, NULL);
+                    }
                 }
             }
 
+            if (FAILED(hr))
+                reader->error = hr;
+
             LeaveCriticalSection(&reader->cs);
 
-            if (report_sample)
-                IMFSourceReaderCallback_OnReadSample(reader->async_callback, status, stream_index, stream_flags,
-                        timestamp, sample);
-
-            if (sample)
-                IMFSample_Release(sample);
+            if (FAILED(hr))
+                IMFSourceReaderCallback_OnReadSample(reader->async_callback, hr, command->u.read.stream_index,
+                        MF_SOURCE_READERF_ERROR, 0, NULL);
 
             break;
 
@@ -1729,31 +1862,39 @@ static HRESULT WINAPI source_reader_async_commands_callback_Invoke(IMFAsyncCallb
 
         case SOURCE_READER_ASYNC_SAMPLE_READY:
 
-            EnterCriticalSection(&reader->cs);
-            stream = &reader->streams[command->u.sample.stream_index];
-            response = media_stream_pop_response(reader, stream);
-            LeaveCriticalSection(&reader->cs);
-
-            if (response)
-            {
-                IMFSourceReaderCallback_OnReadSample(reader->async_callback, response->status, response->stream_index,
-                        response->stream_flags, response->timestamp, response->sample);
-                source_reader_release_response(response);
-            }
+            response = command->u.sample.response;
+            IMFSourceReaderCallback_OnReadSample(reader->async_callback, response->status, response->stream_index,
+                    response->stream_flags, response->timestamp, response->sample);
 
             break;
         case SOURCE_READER_ASYNC_FLUSH:
             EnterCriticalSection(&reader->cs);
             source_reader_flush(reader, command->u.flush.stream_index);
-            reader->flags &= ~SOURCE_READER_FLUSHING;
+            reader->flushing_streams = 1;
+            for (i = 0; i < reader->stream_count; ++i)
+            {
+                if (FAILED(source_reader_create_async_op(SOURCE_READER_ASYNC_FLUSHED, &flushed)))
+                    continue;
+                flushed->u.flush.stream_index = command->u.flush.stream_index;
+                reader->flushing_streams++;
+                source_reader_put_command(reader, &reader->streams[i].answers, flushed);
+            }
+            LeaveCriticalSection(&reader->cs);
+            /* fall through */
+        case SOURCE_READER_ASYNC_FLUSHED:
+            EnterCriticalSection(&reader->cs);
+            if ((last = !--reader->flushing_streams))
+                reader->flags &= ~SOURCE_READER_FLUSHING;
             LeaveCriticalSection(&reader->cs);
 
-            IMFSourceReaderCallback_OnFlush(reader->async_callback, command->u.flush.stream_index);
+            if (last)
+                IMFSourceReaderCallback_OnFlush(reader->async_callback, command->u.flush.stream_index);
             break;
         default:
             ;
     }
 
+    source_reader_command_done(reader, command);
     IUnknown_Release(state);
 
     return S_OK;
@@ -1857,7 +1998,7 @@ static ULONG WINAPI src_reader_Release(IMFSourceReaderEx *iface)
             }
         }
 
-        MFUnlockWorkQueue(reader->queue);
+        /* The queue of all readers stays: whoever gives it back last would wait for the callbacks that are running, and hold the lock they need to ask for more. */
         source_reader_release(reader);
     }
 
@@ -2489,6 +2630,13 @@ static HRESULT WINAPI src_reader_SetCurrentPosition(IMFSourceReaderEx *iface, RE
             break;
         }
     }
+    LIST_FOR_EACH_ENTRY(command, &reader->commands.commands, struct source_reader_async_command, entry)
+    {
+        if (command->op == SOURCE_READER_ASYNC_READ)
+            hr = MF_E_INVALIDREQUEST;
+    }
+    if (FAILED(reader->error))
+        hr = reader->error;
 
     if (SUCCEEDED(hr))
     {
@@ -2504,8 +2652,7 @@ static HRESULT WINAPI src_reader_SetCurrentPosition(IMFSourceReaderEx *iface, RE
                 command->u.seek.format = *format;
                 PropVariantCopy(&command->u.seek.position, position);
 
-                hr = MFPutWorkItem(reader->queue, &reader->async_commands_callback, &command->IUnknown_iface);
-                IUnknown_Release(&command->IUnknown_iface);
+                hr = source_reader_put_command(reader, &reader->commands, command);
             }
         }
         else
@@ -2560,9 +2707,10 @@ static HRESULT source_reader_read_sample(struct source_reader *reader, DWORD ind
                 while (!source_reader_got_response_for_stream(reader, stream) && stream->state != STREAM_STATE_EOS)
                 {
                     stream->requests++;
-                    if (FAILED(hr = source_reader_request_sample(reader, stream)))
+                    if (FAILED(hr = reader->error) || FAILED(hr = source_reader_request_sample(reader, stream)))
                         WARN("Failed to request a sample, hr %#lx.\n", hr);
-                    if (stream->stream && !(stream->flags & (STREAM_FLAG_SAMPLE_REQUESTED | STREAM_FLAG_SEEKING)))
+                    if (FAILED(reader->error) || (stream->stream && !reader->starts
+                            && !(stream->flags & (STREAM_FLAG_SAMPLE_REQUESTED | STREAM_FLAG_SEEKING))))
                     {
                         *stream_flags = MF_SOURCE_READERF_ERROR;
                         *timestamp = 0;
@@ -2599,15 +2747,14 @@ static HRESULT source_reader_read_sample_async(struct source_reader *reader, uns
 
     if (reader->flags & SOURCE_READER_FLUSHING)
         hr = MF_E_NOTACCEPTING;
-    else
+    else if (SUCCEEDED(hr = reader->error))
     {
         if (SUCCEEDED(hr = source_reader_create_async_op(SOURCE_READER_ASYNC_READ, &command)))
         {
             command->u.read.stream_index = index;
             command->u.read.flags = flags;
 
-            hr = MFPutWorkItem(reader->queue, &reader->async_commands_callback, &command->IUnknown_iface);
-            IUnknown_Release(&command->IUnknown_iface);
+            hr = source_reader_put_command(reader, &reader->commands, command);
         }
     }
 
@@ -2624,7 +2771,8 @@ static HRESULT WINAPI src_reader_ReadSample(IMFSourceReaderEx *iface, DWORD inde
 
     EnterCriticalSection(&reader->cs);
 
-    while (reader->flags & SOURCE_READER_SEEKING)
+    /* (With a callback nobody waits here: the request comes behind the new position, and goes out when the source is there.) */
+    while (!reader->async_callback && reader->flags & SOURCE_READER_SEEKING)
     {
         SleepConditionVariableCS(&reader->state_event, &reader->cs, INFINITE);
     }
@@ -2670,10 +2818,7 @@ static HRESULT source_reader_flush_async(struct source_reader *reader, unsigned 
 
     command->u.flush.stream_index = stream_index;
 
-    hr = MFPutWorkItem(reader->queue, &reader->async_commands_callback, &command->IUnknown_iface);
-    IUnknown_Release(&command->IUnknown_iface);
-
-    return hr;
+    return source_reader_put_command(reader, &reader->commands, command);
 }
 
 static HRESULT WINAPI src_reader_Flush(IMFSourceReaderEx *iface, DWORD index)
@@ -2952,6 +3097,7 @@ static HRESULT create_source_reader_from_source(IMFMediaSource *source, IMFAttri
     object->public_refcount = 1;
     object->refcount = 1;
     list_init(&object->responses);
+    list_init(&object->commands.commands);
     if (shutdown_on_release)
         object->flags |= SOURCE_READER_SHUTDOWN_ON_RELEASE;
     object->source = source;
@@ -2982,6 +3128,7 @@ static HRESULT create_source_reader_from_source(IMFMediaSource *source, IMFAttri
         BOOL selected;
 
         list_init(&object->streams[i].transforms);
+        list_init(&object->streams[i].answers.commands);
 
         if (FAILED(hr = MFCreateMediaType(&object->streams[i].current)))
             break;

@@ -704,6 +704,8 @@ static HRESULT media_source_read(struct media_source *source)
     if (FAILED(hr = demuxer_read_sample(source->winedmo_demuxer, &index, &sample)) && hr != MF_E_END_OF_STREAM)
     {
         WARN("Failed to read stream %u data, hr %#lx\n", index, hr);
+        /* MyOS (0358): whoever waits for the sample would wait for ever */
+        IMFMediaEventQueue_QueueEventParamVar(source->queue, MEError, &GUID_NULL, hr, NULL);
         return hr;
     }
 
@@ -1812,7 +1814,7 @@ static HRESULT media_source_async_create(struct media_source *source, IMFAsyncRe
             &stream_count, source->mime_type, &source->winedmo_demuxer)))
     {
         WARN("Failed to create demuxer, status %#lx\n", status);
-        hr = HRESULT_FROM_NT(status);
+        hr = status == STATUS_NO_MEMORY ? E_OUTOFMEMORY : MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
         goto done;
     }
 
@@ -1845,7 +1847,7 @@ static HRESULT media_source_async_create(struct media_source *source, IMFAsyncRe
     media_source_init_descriptors(source);
 
 done:
-    IMFAsyncResult_SetStatus(result, hr);
+    IMFAsyncResult_SetStatus((IMFAsyncResult *)state, hr);
     return MFInvokeCallback((IMFAsyncResult *)state);
 }
 
