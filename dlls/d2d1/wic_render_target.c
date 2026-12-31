@@ -149,35 +149,43 @@ static const struct d2d_device_context_ops d2d_wic_render_target_ops =
     d2d_wic_render_target_present,
 };
 
+/* MyOS (0323): each kind of picture has one format of Direct2D, and what is said of it has to agree (measured on Windows 11 with build/apptest/apps/d2dwic.cpp).  The one with
+ * opacity only is what WinUI draws the masks of texts into. */
 static HRESULT d2d_wic_resolve_pixel_format(D2D1_PIXEL_FORMAT *pixel_format,
-        const WICPixelFormatGUID *wic_format)
+        const WICPixelFormatGUID *wic_format, unsigned int *bpp)
 {
     static const struct
     {
         const WICPixelFormatGUID *wic_format;
         D2D1_PIXEL_FORMAT pixel_format;
+        unsigned int bpp;
     }
     formats[] =
     {
-        { &GUID_WICPixelFormat32bppBGR, { DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE } },
-        { &GUID_WICPixelFormat32bppRGB, { DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_IGNORE } },
-        { &GUID_WICPixelFormat32bppPBGRA, { DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED } },
-        { &GUID_WICPixelFormat32bppPRGBA, { DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED } },
+        { &GUID_WICPixelFormat8bppAlpha, { DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_STRAIGHT }, 1 },
+        { &GUID_WICPixelFormat32bppBGR, { DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE }, 4 },
+        { &GUID_WICPixelFormat32bppRGB, { DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_IGNORE }, 4 },
+        { &GUID_WICPixelFormat32bppPBGRA, { DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED }, 4 },
+        { &GUID_WICPixelFormat32bppPRGBA, { DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED }, 4 },
+        { &GUID_WICPixelFormat64bppPRGBA, { DXGI_FORMAT_R16G16B16A16_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED }, 8 },
+        { &GUID_WICPixelFormat64bppPRGBAHalf, { DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_PREMULTIPLIED }, 8 },
+        { &GUID_WICPixelFormat128bppPRGBAFloat, { DXGI_FORMAT_R32G32B32A32_FLOAT, D2D1_ALPHA_MODE_PREMULTIPLIED }, 16 },
     };
 
-    if (pixel_format->format != DXGI_FORMAT_UNKNOWN && pixel_format->alphaMode != D2D1_ALPHA_MODE_UNKNOWN)
-        return S_OK;
-
-    for (int i = 0; i < ARRAY_SIZE(formats); ++i)
+    for (unsigned int i = 0; i < ARRAY_SIZE(formats); ++i)
     {
-        if (IsEqualGUID(formats[i].wic_format, wic_format))
-        {
-            if (pixel_format->format == DXGI_FORMAT_UNKNOWN)
-                pixel_format->format = formats[i].pixel_format.format;
-            if (pixel_format->alphaMode == D2D1_ALPHA_MODE_UNKNOWN)
-                pixel_format->alphaMode = formats[i].pixel_format.alphaMode;
-            return S_OK;
-        }
+        if (!IsEqualGUID(formats[i].wic_format, wic_format))
+            continue;
+
+        if (pixel_format->format == DXGI_FORMAT_UNKNOWN)
+            pixel_format->format = formats[i].pixel_format.format;
+        if (pixel_format->alphaMode == D2D1_ALPHA_MODE_UNKNOWN)
+            pixel_format->alphaMode = formats[i].pixel_format.alphaMode;
+        if (pixel_format->format != formats[i].pixel_format.format || (pixel_format->alphaMode != formats[i].pixel_format.alphaMode
+                && !(pixel_format->format == DXGI_FORMAT_A8_UNORM && pixel_format->alphaMode == D2D1_ALPHA_MODE_PREMULTIPLIED)))
+            return E_INVALIDARG;
+        *bpp = formats[i].bpp;
+        return S_OK;
     }
 
     return D2DERR_UNSUPPORTED_PIXEL_FORMAT;
@@ -209,7 +217,7 @@ HRESULT d2d_wic_render_target_init(struct d2d_wic_render_target *render_target, 
     }
 
     rt_desc = *desc;
-    if (FAILED(hr = d2d_wic_resolve_pixel_format(&rt_desc.pixelFormat, &bitmap_format)))
+    if (FAILED(hr = d2d_wic_resolve_pixel_format(&rt_desc.pixelFormat, &bitmap_format, &render_target->bpp)))
     {
         WARN("Unsupported WIC bitmap format %s.\n", debugstr_guid(&bitmap_format));
         return hr;
@@ -220,18 +228,6 @@ HRESULT d2d_wic_render_target_init(struct d2d_wic_render_target *render_target, 
     texture_desc.MipLevels = 1;
     texture_desc.ArraySize = 1;
     texture_desc.Format = rt_desc.pixelFormat.format;
-
-    switch (texture_desc.Format)
-    {
-        case DXGI_FORMAT_B8G8R8A8_UNORM:
-        case DXGI_FORMAT_R8G8B8A8_UNORM:
-            render_target->bpp = 4;
-            break;
-
-        default:
-            FIXME("Unhandled format %#x.\n", texture_desc.Format);
-            return D2DERR_UNSUPPORTED_PIXEL_FORMAT;
-    }
 
     texture_desc.SampleDesc.Count = 1;
     texture_desc.SampleDesc.Quality = 0;
