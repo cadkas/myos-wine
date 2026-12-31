@@ -57,6 +57,8 @@ struct mp3_decoder
 
     IMediaBuffer *buffer;
     REFERENCE_TIME timestamp;
+    REFERENCE_TIME next_input; /* where the next input is expected to begin */
+    BOOL has_input_time;
 
     BOOL draining;
 };
@@ -434,6 +436,7 @@ static HRESULT WINAPI MediaObject_Flush(IMediaObject *iface)
         IMediaBuffer_Release(dmo->buffer);
     dmo->buffer = NULL;
     dmo->timestamp = 0;
+    dmo->has_input_time = FALSE;
 
     /* mpg123 doesn't give us a way to flush, so just close and reopen the feed. */
     mpg123_close(dmo->mh);
@@ -493,6 +496,18 @@ static HRESULT WINAPI MediaObject_ProcessInput(IMediaObject *iface, DWORD index,
 
     IMediaBuffer_AddRef(buffer);
     This->buffer = buffer;
+
+    /* The output counts on from the time of the first input, small deviations of the following ones come from
+     * rounding or from data the decoder keeps for the next frame. */
+    if (flags & DMO_INPUT_DATA_BUFFERF_TIME)
+    {
+        if (!This->has_input_time)
+            This->timestamp = timestamp;
+        else if (timestamp - This->next_input > 1000000 || This->next_input - timestamp > 1000000)
+            This->timestamp += timestamp - This->next_input;
+        This->has_input_time = TRUE;
+        This->next_input = timestamp + (flags & DMO_INPUT_DATA_BUFFERF_TIMELENGTH ? timelength : 0);
+    }
 
     hr = IMediaBuffer_GetBufferAndLength(buffer, &data, &len);
     if (FAILED(hr))
