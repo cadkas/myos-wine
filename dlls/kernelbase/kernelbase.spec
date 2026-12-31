@@ -915,7 +915,7 @@
 @ stdcall IsDBCSLeadByteEx(long long)
 @ stdcall IsDebuggerPresent()
 @ stdcall IsDeveloperModeEnabled(ptr)
-# @ stub IsDeveloperModePolicyApplied
+@ stdcall IsDeveloperModePolicyApplied(ptr)
 # @ stub IsEnclaveTypeSupported
 # @ stub IsGlobalizationUserSettingsKeyRedirected
 @ stdcall IsInternetESCEnabled()
@@ -924,8 +924,8 @@
 # @ stub IsProcessCritical
 @ stdcall IsProcessInJob(long long ptr)
 @ stdcall IsProcessorFeaturePresent(long)
-# @ stub IsSideloadingEnabled
-# @ stub IsSideloadingPolicyApplied
+@ stdcall IsSideloadingEnabled(ptr)
+@ stdcall IsSideloadingPolicyApplied(ptr)
 # @ stub IsSyncForegroundPolicyRefresh
 @ stdcall IsThreadAFiber()
 @ stdcall IsThreadpoolTimerSet(ptr) ntdll.TpIsTimerSet
@@ -1662,7 +1662,7 @@
 @ stdcall SystemTimeToTzSpecificLocalTime(ptr ptr ptr)
 @ stub SystemTimeToTzSpecificLocalTimeEx
 @ stdcall TerminateProcess(long long)
-# @ stub TerminateProcessOnMemoryExhaustion
+@ stdcall TerminateProcessOnMemoryExhaustion(long)
 @ stdcall TerminateThread(long long)
 @ stdcall TlsAlloc()
 @ stdcall TlsFree(long)

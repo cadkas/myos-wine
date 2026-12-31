@@ -2962,6 +2962,56 @@ HRESULT WINAPI IsDeveloperModeEnabled( BOOL *enabled )
 
 
 /***********************************************************************
+ *         IsSideloadingEnabled   (kernelbase.@)
+ *
+ * MyOS (0273): the answers of a Windows 11 that no policy looks after
+ */
+HRESULT WINAPI IsSideloadingEnabled( BOOL *enabled )
+{
+    TRACE( "%p\n", enabled );
+    if (!enabled) return E_INVALIDARG;
+    *enabled = TRUE;
+    return S_OK;
+}
+
+
+/***********************************************************************
+ *         IsDeveloperModePolicyApplied   (kernelbase.@)
+ */
+HRESULT WINAPI IsDeveloperModePolicyApplied( BOOL *enabled )
+{
+    TRACE( "%p\n", enabled );
+    if (!enabled) return E_INVALIDARG;
+    *enabled = FALSE;
+    return S_OK;
+}
+
+
+/***********************************************************************
+ *         IsSideloadingPolicyApplied   (kernelbase.@)
+ */
+HRESULT WINAPI IsSideloadingPolicyApplied( BOOL *enabled )
+{
+    TRACE( "%p\n", enabled );
+    if (!enabled) return E_INVALIDARG;
+    *enabled = FALSE;
+    return S_OK;
+}
+
+
+/***********************************************************************
+ *         TerminateProcessOnMemoryExhaustion   (kernelbase.@)
+ *
+ * MyOS (0273): on Windows 11 the process is gone with this code whatever the size; no handler is asked.
+ */
+void WINAPI TerminateProcessOnMemoryExhaustion( SIZE_T size )
+{
+    ERR( "%Iu bytes were not to be had\n", size );
+    TerminateProcess( GetCurrentProcess(), 0xc00001ad /* STATUS_FATAL_MEMORY_EXHAUSTION */ );
+}
+
+
+/***********************************************************************
  *         GetSystemMetadataPathForPackage   (kernelbase.@)
  */
 LONG WINAPI GetSystemMetadataPathForPackage( const WCHAR *name, UINT32 *length, WCHAR *path )
