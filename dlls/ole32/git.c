@@ -55,6 +55,10 @@ typedef struct StdGITEntry
   DWORD cookie;
   IID iid;         /* IID of the interface */
   IStream* stream; /* Holds the marshalled interface */
+  /* MyOS (0315, measured: build/apptest/apps/gitab.cpp): Windows holds the object itself and marshals only for another apartment */
+  IUnknown *object;
+  DWORD thread;    /* the one of its apartment, 0 for the MTA */
+  BOOL agile;      /* every apartment gets the object itself */
 
   struct list entry;
 } StdGITEntry;
@@ -148,6 +152,29 @@ StdGlobalInterfaceTable_Release(IGlobalInterfaceTable* iface)
   return 1;
 }
 
+/* the apartment we are in: its thread, 0 for the MTA */
+static DWORD current_apartment(void)
+{
+  APTTYPEQUALIFIER qualifier;
+  APTTYPE type;
+
+  if (CoGetApartmentType(&type, &qualifier) == S_OK && (type == APTTYPE_STA || type == APTTYPE_MAINSTA))
+    return GetCurrentThreadId();
+  return 0;
+}
+
+static void free_entry(StdGITEntry *entry)
+{
+  if (entry->stream)
+  {
+    HRESULT hr = CoReleaseMarshalData(entry->stream);
+    if (hr != S_OK) WARN("Failed to release marshal data, hr = %#lx\n", hr);
+    IStream_Release(entry->stream);
+  }
+  IUnknown_Release(entry->object);
+  free(entry);
+}
+
 /***
  * Now implement the actual IGlobalInterfaceTable interface
  */
@@ -158,42 +185,41 @@ StdGlobalInterfaceTable_RegisterInterfaceInGlobal(
                REFIID riid, DWORD* pdwCookie)
 {
   StdGlobalInterfaceTableImpl* const This = impl_from_IGlobalInterfaceTable(iface);
-  IStream* stream = NULL;
-  HRESULT hres;
   StdGITEntry* entry;
   LARGE_INTEGER zero;
+  IUnknown *agile;
 
   TRACE("iface=%p, pUnk=%p, riid=%s, pdwCookie=0x%p\n", iface, pUnk, debugstr_guid(riid), pdwCookie);
 
   if (pUnk == NULL) return E_INVALIDARG;
-  
-  /* marshal the interface */
-  TRACE("About to marshal the interface\n");
 
-  hres = CreateStreamOnHGlobal(0, TRUE, &stream);
-  if (hres != S_OK) return hres;
-  hres = CoMarshalInterface(stream, riid, pUnk, MSHCTX_INPROC, NULL, MSHLFLAGS_TABLESTRONG);
-  if (hres != S_OK)
+  if (!(entry = calloc(1, sizeof(*entry)))) return E_OUTOFMEMORY;
+  entry->object = pUnk;
+  IUnknown_AddRef(pUnk);
+  entry->thread = current_apartment();
+
+  if (IUnknown_QueryInterface(pUnk, &IID_IAgileObject, (void **)&agile) == S_OK)
   {
-    IStream_Release(stream);
-    return hres;
+    entry->agile = TRUE;
+    IUnknown_Release(agile);
   }
-
-  zero.QuadPart = 0;
-  IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL);
-
-  entry = malloc(sizeof(*entry));
-  if (!entry)
+  /* we can only do it in this apartment, so not later; that it cannot be done is no error before somebody else asks */
+  else if (CreateStreamOnHGlobal(0, TRUE, &entry->stream) == S_OK)
   {
-      CoReleaseMarshalData(stream);
-      IStream_Release(stream);
-      return E_OUTOFMEMORY;
+    zero.QuadPart = 0;
+    if (CoMarshalInterface(entry->stream, riid, pUnk, MSHCTX_INPROC, NULL, MSHLFLAGS_TABLESTRONG) == S_OK)
+      IStream_Seek(entry->stream, zero, STREAM_SEEK_SET, NULL);
+    else
+    {
+      WARN("no way to another apartment for %s\n", debugstr_guid(riid));
+      IStream_Release(entry->stream);
+      entry->stream = NULL;
+    }
   }
 
   EnterCriticalSection(&git_section);
   
   entry->iid = *riid;
-  entry->stream = stream;
   entry->cookie = This->nextCookie;
   This->nextCookie++; /* inc the cookie count */
 
@@ -215,7 +241,6 @@ StdGlobalInterfaceTable_RevokeInterfaceFromGlobal(
 {
   StdGlobalInterfaceTableImpl* This = impl_from_IGlobalInterfaceTable(iface);
   StdGITEntry* entry;
-  HRESULT hr;
 
   TRACE("%p, %#lx.\n", iface, dwCookie);
 
@@ -232,16 +257,7 @@ StdGlobalInterfaceTable_RevokeInterfaceFromGlobal(
 
   LeaveCriticalSection(&git_section);
   
-  /* Free the stream */
-  hr = CoReleaseMarshalData(entry->stream);
-  if (hr != S_OK)
-  {
-    WARN("Failed to release marshal data, hr = %#lx\n", hr);
-    return hr;
-  }
-  IStream_Release(entry->stream);
-
-  free(entry);
+  free_entry(entry);
   return S_OK;
 }
 
@@ -252,10 +268,13 @@ StdGlobalInterfaceTable_GetInterfaceFromGlobal(
 {
   StdGlobalInterfaceTableImpl* This = impl_from_IGlobalInterfaceTable(iface);
   StdGITEntry* entry;
+  IUnknown *object = NULL;
   HRESULT hres;
   IStream *stream;
 
   TRACE("%#lx, %s, %p.\n", dwCookie, debugstr_guid(riid), ppv);
+
+  *ppv = NULL;
 
   EnterCriticalSection(&git_section);
 
@@ -268,9 +287,23 @@ StdGlobalInterfaceTable_GetInterfaceFromGlobal(
 
   TRACE("entry=%p\n", entry);
 
-  hres = IStream_Clone(entry->stream, &stream);
+  if (entry->agile || entry->thread == current_apartment())
+  {
+    object = entry->object;
+    IUnknown_AddRef(object);
+    hres = S_OK;
+  }
+  else
+    hres = entry->stream ? IStream_Clone(entry->stream, &stream) : E_UNEXPECTED;
 
   LeaveCriticalSection(&git_section);
+
+  if (object)
+  {
+    hres = IUnknown_QueryInterface(object, riid, ppv);
+    IUnknown_Release(object);
+    return hres;
+  }
 
   if (hres != S_OK) {
     WARN("Failed to clone stream with error %#lx.\n", hres);
@@ -336,8 +369,12 @@ void release_std_git(void)
     {
         list_remove(&entry->entry);
 
-        CoReleaseMarshalData(entry->stream);
-        IStream_Release(entry->stream);
+        /* the objects themselves are left alone: their libraries may be gone */
+        if (entry->stream)
+        {
+            CoReleaseMarshalData(entry->stream);
+            IStream_Release(entry->stream);
+        }
         free(entry);
     }
 

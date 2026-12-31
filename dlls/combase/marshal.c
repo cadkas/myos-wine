@@ -921,7 +921,7 @@ HRESULT marshal_object(struct apartment *apt, STDOBJREF *stdobjref, REFIID riid,
                         debugstr_guid(riid), hr);
             }else {
                 WARN("couldn't get IPSFactory buffer for interface %s\n", debugstr_guid(riid));
-                hr = E_NOINTERFACE;
+                hr = REGDB_E_IIDNOTREG; /* MyOS (0315): not E_NOINTERFACE */
             }
 
         }
