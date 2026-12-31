@@ -27,10 +27,14 @@ WINE_DEFAULT_DEBUG_CHANNEL(enumeration);
 struct device_information
 {
     IDeviceInformation IDeviceInformation_iface;
+    IDeviceInformation2 IDeviceInformation2_iface;
     LONG ref;
 
     IMap_HSTRING_IInspectable *properties;
     HSTRING id;
+    HSTRING name;
+    boolean enabled;
+    DeviceInformationKind kind;
 };
 
 static inline struct device_information *impl_from_IDeviceInformation( IDeviceInformation *iface )
@@ -49,6 +53,12 @@ static HRESULT WINAPI device_information_QueryInterface( IDeviceInformation *ifa
     {
         IUnknown_AddRef( iface );
         *out = iface;
+        return S_OK;
+    }
+    if (IsEqualGUID( iid, &IID_IDeviceInformation2 ))
+    {
+        IUnknown_AddRef( iface );
+        *out = &impl_from_IDeviceInformation( iface )->IDeviceInformation2_iface;
         return S_OK;
     }
 
@@ -76,6 +86,7 @@ static ULONG WINAPI device_information_Release( IDeviceInformation *iface )
     {
         if (impl->properties) IMap_HSTRING_IInspectable_Release( impl->properties );
         WindowsDeleteString( impl->id );
+        WindowsDeleteString( impl->name );
         free( impl );
     }
 
@@ -110,26 +121,31 @@ static HRESULT WINAPI device_information_get_Id( IDeviceInformation *iface, HSTR
 
 static HRESULT WINAPI device_information_get_Name( IDeviceInformation *iface, HSTRING *name )
 {
-    FIXME( "iface %p, name %p stub!\n", iface, name );
-    return E_NOTIMPL;
+    struct device_information *impl = impl_from_IDeviceInformation( iface );
+    TRACE( "iface %p, name %p\n", iface, name );
+    return WindowsDuplicateString( impl->name, name );
 }
 
 static HRESULT WINAPI device_information_get_IsEnabled( IDeviceInformation *iface, boolean *value )
 {
-    FIXME( "iface %p, value %p stub!\n", iface, value );
-    return E_NOTIMPL;
+    struct device_information *impl = impl_from_IDeviceInformation( iface );
+    TRACE( "iface %p, value %p\n", iface, value );
+    *value = impl->enabled;
+    return S_OK;
 }
 
 static HRESULT WINAPI device_information_IsDefault( IDeviceInformation *iface, boolean *value )
 {
-    FIXME( "iface %p, value %p stub!\n", iface, value );
-    return E_NOTIMPL;
+    TRACE( "iface %p, value %p\n", iface, value );
+    *value = FALSE;     /* Windows 11 says so of the default loudspeaker, too */
+    return S_OK;
 }
 
 static HRESULT WINAPI device_information_get_EnclosureLocation( IDeviceInformation *iface, IEnclosureLocation **location )
 {
-    FIXME( "iface %p, location %p stub!\n", iface, location );
-    return E_NOTIMPL;
+    TRACE( "iface %p, location %p\n", iface, location );
+    *location = NULL;   /* nobody knows where it sits */
+    return S_OK;
 }
 
 static HRESULT WINAPI device_information_get_Properties( IDeviceInformation *iface, IMapView_HSTRING_IInspectable **properties )
@@ -178,6 +194,115 @@ static const struct IDeviceInformationVtbl device_information_vtbl =
     device_information_Update,
     device_information_GetThumbnailAsync,
     device_information_GetGlyphThumbnailAsync,
+};
+
+DEFINE_IINSPECTABLE( device_information2, IDeviceInformation2, struct device_information, IDeviceInformation_iface );
+
+static HRESULT WINAPI device_information2_get_Kind( IDeviceInformation2 *iface, DeviceInformationKind *value )
+{
+    struct device_information *impl = impl_from_IDeviceInformation2( iface );
+    TRACE( "iface %p, value %p\n", iface, value );
+    *value = impl->kind;
+    return S_OK;
+}
+
+/* A device that is there without having been paired: nothing here pairs devices for programs yet. */
+static HRESULT WINAPI pairing_QueryInterface( IDeviceInformationPairing *iface, REFIID iid, void **out )
+{
+    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
+        IsEqualGUID( iid, &IID_IDeviceInformationPairing ))
+    {
+        *out = iface;
+        return S_OK;
+    }
+    FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI pairing_AddRef( IDeviceInformationPairing *iface )
+{
+    return 2;
+}
+
+static ULONG WINAPI pairing_Release( IDeviceInformationPairing *iface )
+{
+    return 1;
+}
+
+static HRESULT WINAPI pairing_GetIids( IDeviceInformationPairing *iface, ULONG *iid_count, IID **iids )
+{
+    *iid_count = 0;
+    *iids = NULL;
+    return S_OK;
+}
+
+static HRESULT WINAPI pairing_GetRuntimeClassName( IDeviceInformationPairing *iface, HSTRING *class_name )
+{
+    static const WCHAR name[] = L"Windows.Devices.Enumeration.DeviceInformationPairing";
+    return WindowsCreateString( name, ARRAY_SIZE( name ) - 1, class_name );
+}
+
+static HRESULT WINAPI pairing_GetTrustLevel( IDeviceInformationPairing *iface, TrustLevel *trust_level )
+{
+    *trust_level = BaseTrust;
+    return S_OK;
+}
+
+static HRESULT WINAPI pairing_get_no( IDeviceInformationPairing *iface, boolean *value )
+{
+    *value = FALSE;
+    return S_OK;
+}
+
+static HRESULT WINAPI pairing_PairAsync( IDeviceInformationPairing *iface, IInspectable **operation )
+{
+    FIXME( "iface %p, operation %p stub!\n", iface, operation );
+    *operation = NULL;
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI pairing_PairWithProtectionLevelAsync( IDeviceInformationPairing *iface, INT32 level, IInspectable **operation )
+{
+    FIXME( "iface %p, level %d, operation %p stub!\n", iface, level, operation );
+    *operation = NULL;
+    return E_NOTIMPL;
+}
+
+static const struct IDeviceInformationPairingVtbl pairing_vtbl =
+{
+    pairing_QueryInterface,
+    pairing_AddRef,
+    pairing_Release,
+    pairing_GetIids,
+    pairing_GetRuntimeClassName,
+    pairing_GetTrustLevel,
+    pairing_get_no,
+    pairing_get_no,
+    pairing_PairAsync,
+    pairing_PairWithProtectionLevelAsync,
+};
+
+static HRESULT WINAPI device_information2_get_Pairing( IDeviceInformation2 *iface, IDeviceInformationPairing **value )
+{
+    static IDeviceInformationPairing pairing = { &pairing_vtbl };
+    TRACE( "iface %p, value %p\n", iface, value );
+    *value = &pairing;
+    return S_OK;
+}
+
+static const struct IDeviceInformation2Vtbl device_information2_vtbl =
+{
+    device_information2_QueryInterface,
+    device_information2_AddRef,
+    device_information2_Release,
+    /* IInspectable */
+    device_information2_GetIids,
+    device_information2_GetRuntimeClassName,
+    device_information2_GetTrustLevel,
+    /* IDeviceInformation2 */
+    device_information2_get_Kind,
+    device_information2_get_Pairing,
 };
 
 static const char *debugstr_DEVPROPKEY( const DEVPROPKEY *key )
@@ -263,6 +388,12 @@ static HRESULT create_device_properties( const DEVPROPERTY *props, ULONG len, IM
             hr = IPropertyValueStatics_CreateString( propval_statics, str, &val );
             break;
         }
+        case DEVPROP_TYPE_BINARY:
+            hr = IPropertyValueStatics_CreateUInt8Array( propval_statics, prop->BufferSize, prop->Buffer, &val );
+            break;
+        case DEVPROP_TYPE_EMPTY:        /* asked for, but the device has none: Windows has the name in the list without a value */
+            val = NULL;
+            break;
         default:
             FIXME("Unsupported DEVPROPTYPE: %#lx\n", prop->Type );
             continue;
@@ -289,7 +420,7 @@ static HRESULT create_device_properties( const DEVPROPERTY *props, ULONG len, IM
             hr = IMap_HSTRING_IInspectable_Insert( *map, canonical_name, val, &replaced );
             WindowsDeleteString( canonical_name );
         }
-        IInspectable_Release( val );
+        if (val) IInspectable_Release( val );
     }
 
 done:
@@ -326,18 +457,59 @@ static const char *debugstr_DEV_OBJECT( const DEV_OBJECT *obj )
                              obj->pProperties );
 }
 
-HRESULT device_information_create( const DEV_OBJECT *obj, IDeviceInformation **info )
+static const DEVPROPERTY *find_property( const DEV_OBJECT *obj, const DEVPROPKEY *key )
 {
+    for (ULONG i = 0; i < obj->cPropertyCount; i++)
+        if (IsEqualDevPropKey( obj->pProperties[i].CompKey.Key, *key )) return &obj->pProperties[i];
+    return NULL;
+}
+
+/* asked = the properties the program wants; those the device does not have are in the list without a value */
+HRESULT device_information_create( const DEV_OBJECT *obj, const DEVPROPCOMPKEY *asked, ULONG asked_len, DeviceInformationKind kind, IDeviceInformation **info )
+{
+    static const DEVPROPKEY name_key = {{0xb725f130,0x47ef,0x101a,{0xa5,0xf1,0x02,0x60,0x8c,0x9e,0xeb,0xac}},10};
+    static const DEVPROPKEY enabled_key = {{0x026e516e,0xb814,0x414b,{0x83,0xcd,0x85,0x6d,0x6f,0xef,0x48,0x22}},3};
+    static const DEVPROPKEY default_key = {{0x78c34fc8,0x104a,0x4aca,{0x9e,0xa4,0x52,0x4d,0x52,0x99,0x6e,0x57}},86};
     struct device_information *impl;
+    DEVPROPERTY *props, empty = {0};
+    const DEVPROPERTY *prop;
+    DEVPROP_BOOLEAN no = DEVPROP_FALSE;
+    ULONG count = 0;
     HRESULT hr;
 
     TRACE( "obj %s, info %p\n", debugstr_DEV_OBJECT( obj ), info );
 
     if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
-    impl->IDeviceInformation_iface.lpVtbl = &device_information_vtbl;
-    impl->ref = 1;
-    if (FAILED(hr = create_device_properties( obj->pProperties, obj->cPropertyCount, &impl->properties )))
+    if (!(props = calloc( asked_len + 1, sizeof(*props) )))
     {
+        free( impl );
+        return E_OUTOFMEMORY;
+    }
+    for (ULONG i = 0; i < asked_len; i++)
+    {
+        if ((prop = find_property( obj, &asked[i].Key )) && prop->Type == DEVPROP_TYPE_EMPTY) prop = NULL;
+        if (prop) props[count] = *prop;
+        else props[count] = empty;
+        props[count].CompKey = asked[i];
+        if (!prop && IsEqualDevPropKey( asked[i].Key, default_key ))
+        {
+            props[count].Type = DEVPROP_TYPE_BOOLEAN;
+            props[count].BufferSize = sizeof(no);
+            props[count].Buffer = &no;
+        }
+        count++;
+    }
+    impl->IDeviceInformation_iface.lpVtbl = &device_information_vtbl;
+    impl->IDeviceInformation2_iface.lpVtbl = &device_information2_vtbl;
+    impl->ref = 1;
+    impl->kind = kind;
+    if ((prop = find_property( obj, &enabled_key )) && prop->Type == DEVPROP_TYPE_BOOLEAN) impl->enabled = !!*(DEVPROP_BOOLEAN *)prop->Buffer;
+    if ((prop = find_property( obj, &name_key )) && prop->Type == DEVPROP_TYPE_STRING) WindowsCreateString( prop->Buffer, wcslen( prop->Buffer ), &impl->name );
+    hr = asked_len ? create_device_properties( props, count, &impl->properties ) : create_device_properties( obj->pProperties, obj->cPropertyCount, &impl->properties );
+    free( props );
+    if (FAILED(hr))
+    {
+        WindowsDeleteString( impl->name );
         free( impl );
         return hr;
     }
@@ -345,6 +517,7 @@ HRESULT device_information_create( const DEV_OBJECT *obj, IDeviceInformation **i
     if (FAILED(hr = WindowsCreateString( obj->pszObjectId, wcslen( obj->pszObjectId ), &impl->id )))
     {
         IMap_HSTRING_IInspectable_Release( impl->properties );
+        WindowsDeleteString( impl->name );
         free( impl );
         return hr;
     }

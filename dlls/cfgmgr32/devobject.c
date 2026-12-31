@@ -595,7 +595,8 @@ struct device_query_context
     ULONG flags;
     ULONG prop_keys_len;
     DEVPROPCOMPKEY *prop_keys;
-    BOOL filters;
+    DEVPROP_FILTER_EXPRESSION *filters;
+    ULONG filters_len;
 
     CRITICAL_SECTION cs;
     PDEV_QUERY_RESULT_CALLBACK callback;
@@ -710,6 +711,8 @@ static void device_query_context_release( struct device_query_context *ctx )
     if (!InterlockedDecrement( &ctx->ref ))
     {
         free( ctx->prop_keys );
+        for (ULONG i = 0; i < ctx->filters_len; i++) free( ctx->filters[i].Property.Buffer );
+        free( ctx->filters );
         ctx->cs.DebugInfo->Spare[0] = 0;
         DeleteCriticalSection( &ctx->cs );
         if (ctx->closed) CloseHandle( ctx->closed );
@@ -907,9 +910,8 @@ static void CALLBACK device_query_enum_objects_async( TP_CALLBACK_INSTANCE *inst
     LSTATUS err = ERROR_SUCCESS;
     BOOL success;
 
-    if (!ctx->filters)
-        err = enum_dev_objects( ctx->type, ctx->prop_keys, ctx->prop_keys_len, !!(ctx->flags & DevQueryFlagAllProperties),
-                               0, NULL, device_query_context_add_object, ctx );
+    err = enum_dev_objects( ctx->type, ctx->prop_keys, ctx->prop_keys_len, !!(ctx->flags & DevQueryFlagAllProperties),
+                            ctx->filters, ctx->filters + ctx->filters_len, device_query_context_add_object, ctx );
 
     EnterCriticalSection( &ctx->cs );
     if (ctx->state == DevQueryStateClosed)
@@ -1000,8 +1002,6 @@ HRESULT WINAPI DevCreateObjectQueryEx( DEV_OBJECT_TYPE type, ULONG flags, ULONG 
         || (props_len && (flags & DevQueryFlagAllProperties))
         || (filters && !devprop_filters_validate( filters, filters + filters_len )))
         return E_INVALIDARG;
-    if (filters)
-        FIXME( "Query filters are not supported!\n" );
     if (params)
         FIXME( "Query parameters are not supported!\n" );
 
@@ -1009,7 +1009,25 @@ HRESULT WINAPI DevCreateObjectQueryEx( DEV_OBJECT_TYPE type, ULONG flags, ULONG 
     if (FAILED( hr ))
         return hr;
 
-    ctx->filters = !!filters;
+    if (filters && !(ctx->filters = calloc( filters_len, sizeof(*filters) )))
+    {
+        device_query_context_release( ctx );
+        return E_OUTOFMEMORY;
+    }
+    for (ULONG i = 0; i < filters_len; i++)     /* the caller's may be gone when they are looked at */
+    {
+        ctx->filters[i] = filters[i];
+        ctx->filters[i].Property.CompKey.LocaleName = NULL;
+        ctx->filters[i].Property.Buffer = NULL;
+        ctx->filters_len = i + 1;
+        if (!filters[i].Property.Buffer) continue;
+        if (!(ctx->filters[i].Property.Buffer = malloc( filters[i].Property.BufferSize )))
+        {
+            device_query_context_release( ctx );
+            return E_OUTOFMEMORY;
+        }
+        memcpy( ctx->filters[i].Property.Buffer, filters[i].Property.Buffer, filters[i].Property.BufferSize );
+    }
     device_query_context_addref( ctx );
     if (!TrySubmitThreadpoolCallback( device_query_enum_objects_async, ctx, NULL ))
         hr = HRESULT_FROM_WIN32( GetLastError() );

@@ -66,7 +66,7 @@ extern HRESULT async_operation_inspectable_create( const GUID *iid, IUnknown *in
 extern HRESULT async_action_create( IUnknown *invoker, async_operation_callback callback, IAsyncAction **out );
 
 extern HRESULT vector_create( const struct vector_iids *iids, void **out );
-extern HRESULT device_information_create( const DEV_OBJECT *obj, IDeviceInformation **info );
+extern HRESULT device_information_create( const DEV_OBJECT *obj, const DEVPROPCOMPKEY *asked, ULONG asked_len, DeviceInformationKind kind, IDeviceInformation **info );
 
 #define DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from, iface_mem, expr )             \
     static inline impl_type *impl_from( iface_type *iface )                                        \

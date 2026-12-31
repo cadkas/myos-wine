@@ -32,10 +32,46 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(enumeration);
 
+/* what a program finds in the list of properties of each device without asking for it (measured on Windows 11) */
+#define DEVICE_DEFAULT_PROPS \
+    { {{{0xb725f130,0x47ef,0x101a,{0xa5,0xf1,0x02,0x60,0x8c,0x9e,0xeb,0xac}},10}, DEVPROP_STORE_SYSTEM, NULL },     /* System.ItemNameDisplay */ \
+      {{{0x78c34fc8,0x104a,0x4aca,{0x9e,0xa4,0x52,0x4d,0x52,0x99,0x6e,0x57}},256}, DEVPROP_STORE_SYSTEM, NULL },    /* System.Devices.DeviceInstanceId */ \
+      {{{0x78c34fc8,0x104a,0x4aca,{0x9e,0xa4,0x52,0x4d,0x52,0x99,0x6e,0x57}},57}, DEVPROP_STORE_SYSTEM, NULL },     /* System.Devices.Icon */ \
+      {{{0x51236583,0x0c4a,0x4fe8,{0xb8,0x1f,0x16,0x6a,0xec,0x13,0xf5,0x10}},123}, DEVPROP_STORE_SYSTEM, NULL },    /* System.Devices.GlyphIcon */ \
+      {{{0x026e516e,0xb814,0x414b,{0x83,0xcd,0x85,0x6d,0x6f,0xef,0x48,0x22}},3}, DEVPROP_STORE_SYSTEM, NULL },      /* System.Devices.InterfaceEnabled */ \
+      {{{0x78c34fc8,0x104a,0x4aca,{0x9e,0xa4,0x52,0x4d,0x52,0x99,0x6e,0x57}},86}, DEVPROP_STORE_SYSTEM, NULL },     /* System.Devices.IsDefault */ \
+      {{{0x540b947e,0x8b40,0x45bc,{0xa8,0xa2,0x6a,0x0b,0x89,0x4c,0xbd,0xa2}},9}, DEVPROP_STORE_SYSTEM, NULL },      /* System.Devices.PhysicalDeviceLocation */ \
+      {{{0x8c7ed206,0x3f8a,0x4827,{0xb3,0xab,0xae,0x9e,0x1f,0xae,0xfc,0x6c}},2}, DEVPROP_STORE_SYSTEM, NULL } }     /* System.Devices.ContainerId */
+
+/* how each kind of device is searched for (measured) */
+static const WCHAR *const device_class_filter[] =
+{
+    L"",
+    L"System.Devices.InterfaceClassGuid:=\"{2eef81be-33fa-4800-9670-1cd474972c3f}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True",
+    L"System.Devices.InterfaceClassGuid:=\"{e6327cad-dcec-4949-ae8a-991e976a79d2}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True",
+    L"(System.Devices.InterfaceClassGuid:=\"{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}\" AND System.Storage.Portable:=System.StructuredQueryType.Boolean#True AND "
+        L"NOT System.Storage.SystemCritical:=System.StructuredQueryType.Boolean#True) OR (System.Devices.InterfaceClassGuid:=\"{6AC27878-A6FA-4155-BA85-F98F491D4F33}\" AND "
+        L"NOT System.Shell.OmitFromView:=\"True\") AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True",
+    L"System.Devices.InterfaceClassGuid:=\"{e5323777-f976-4f5b-9b55-b94699c46e44}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True AND "
+        L"(System.Devices.WinPhone8CameraFlags:=[] OR System.Devices.WinPhone8CameraFlags:<4096)",
+    L"System.Devices.InterfaceClassGuid:=\"{6bdd1fc6-810f-11d0-bec7-08002be2092f}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True AND "
+        L"System.Devices.WiaDeviceType:=1",
+    L"System.Devices.InterfaceClassGuid:=\"{BFA794E4-F964-4FDB-90F6-51056BFE4B44}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True",
+};
+
+static HRESULT create_class_filter( DeviceClass class, HSTRING *filter )
+{
+    *filter = NULL;
+    if ((UINT)class >= ARRAY_SIZE( device_class_filter )) return E_INVALIDARG;
+    return WindowsCreateString( device_class_filter[class], wcslen( device_class_filter[class] ), filter );
+}
+
 struct devquery_params
 {
     IUnknown IUnknown_iface;
     DEV_OBJECT_TYPE type;
+    DeviceInformationKind kind;
+    HSTRING id;             /* only the device of this name */
     struct aqs_expr *expr;
     DEVPROPCOMPKEY *prop_keys;
     ULONG prop_keys_len;
@@ -82,6 +118,7 @@ static ULONG WINAPI devquery_params_Release( IUnknown *iface )
     {
         free_aqs_expr( impl->expr );
         free( impl->prop_keys );
+        WindowsDeleteString( impl->id );
         free( impl );
     }
     return ref;
@@ -95,7 +132,20 @@ static const IUnknownVtbl devquery_params_vtbl =
     devquery_params_Release,
 };
 
-static HRESULT devquery_params_create( DEV_OBJECT_TYPE type, struct aqs_expr *expr, DEVPROPCOMPKEY *prop_keys, ULONG prop_keys_len, IUnknown **out )
+static const DEV_OBJECT_TYPE kind_type[] =
+{
+    DevObjectTypeUnknown,
+    DevObjectTypeDeviceInterfaceDisplay,
+    DevObjectTypeDeviceContainerDisplay,
+    DevObjectTypeDevice,
+    DevObjectTypeDeviceInterfaceClass,
+    DevObjectTypeAEP,
+    DevObjectTypeAEPContainer,
+    DevObjectTypeAEPService,
+    DevObjectTypeDevicePanel,
+};
+
+static HRESULT devquery_params_create( DeviceInformationKind kind, struct aqs_expr *expr, DEVPROPCOMPKEY *prop_keys, ULONG prop_keys_len, IUnknown **out )
 {
     struct devquery_params *impl;
 
@@ -104,7 +154,9 @@ static HRESULT devquery_params_create( DEV_OBJECT_TYPE type, struct aqs_expr *ex
 
     impl->IUnknown_iface.lpVtbl = &devquery_params_vtbl;
     impl->ref = 1;
-    impl->type = type;
+    impl->kind = kind;
+    if ((UINT)kind < ARRAY_SIZE( kind_type )) impl->type = kind_type[kind];
+    else FIXME( "Unknown DeviceInformationKind value: %u\n", kind );
     impl->expr = expr;
     impl->prop_keys = prop_keys;
     impl->prop_keys_len = prop_keys_len;
@@ -118,6 +170,8 @@ struct device_watcher
     struct weak_reference_source weak_reference_source;
 
     struct list added_handlers;
+    struct list updated_handlers;   /* nothing changes or goes yet; a program that listens must not fail */
+    struct list removed_handlers;
     struct list enumerated_handlers;
     struct list stopped_handlers;
     IUnknown *query_params;
@@ -177,6 +231,8 @@ static ULONG WINAPI device_watcher_Release( IDeviceWatcher *iface )
     if (!ref)
     {
         typed_event_handlers_clear( &impl->added_handlers );
+        typed_event_handlers_clear( &impl->updated_handlers );
+        typed_event_handlers_clear( &impl->removed_handlers );
         typed_event_handlers_clear( &impl->enumerated_handlers );
         typed_event_handlers_clear( &impl->stopped_handlers );
         IUnknown_Release( impl->query_params );
@@ -225,27 +281,31 @@ static HRESULT WINAPI device_watcher_remove_Added( IDeviceWatcher *iface, EventR
 static HRESULT WINAPI device_watcher_add_Updated( IDeviceWatcher *iface, ITypedEventHandler_DeviceWatcher_DeviceInformationUpdate *handler,
                                                   EventRegistrationToken *token )
 {
-    FIXME( "iface %p, handler %p, token %p stub!\n", iface, handler, token );
-    return S_OK;
+    struct device_watcher *impl = impl_from_IDeviceWatcher( iface );
+    TRACE( "iface %p, handler %p, token %p\n", iface, handler, token );
+    return typed_event_handlers_append( &impl->updated_handlers, (ITypedEventHandler_IInspectable_IInspectable *)handler, token );
 }
 
 static HRESULT WINAPI device_watcher_remove_Updated( IDeviceWatcher *iface, EventRegistrationToken token )
 {
-    FIXME( "iface %p, token %#I64x stub!\n", iface, token.value );
-    return E_NOTIMPL;
+    struct device_watcher *impl = impl_from_IDeviceWatcher( iface );
+    TRACE( "iface %p, token %#I64x.\n", iface, token.value );
+    return typed_event_handlers_remove( &impl->updated_handlers, &token );
 }
 
 static HRESULT WINAPI device_watcher_add_Removed( IDeviceWatcher *iface, ITypedEventHandler_DeviceWatcher_DeviceInformationUpdate *handler,
                                                   EventRegistrationToken *token )
 {
-    FIXME( "iface %p, handler %p, token %p stub!\n", iface, handler, token );
-    return E_NOTIMPL;
+    struct device_watcher *impl = impl_from_IDeviceWatcher( iface );
+    TRACE( "iface %p, handler %p, token %p\n", iface, handler, token );
+    return typed_event_handlers_append( &impl->removed_handlers, (ITypedEventHandler_IInspectable_IInspectable *)handler, token );
 }
 
 static HRESULT WINAPI device_watcher_remove_Removed( IDeviceWatcher *iface, EventRegistrationToken token )
 {
-    FIXME( "iface %p, token %#I64x stub!\n", iface, token.value );
-    return E_NOTIMPL;
+    struct device_watcher *impl = impl_from_IDeviceWatcher( iface );
+    TRACE( "iface %p, token %#I64x.\n", iface, token.value );
+    return typed_event_handlers_remove( &impl->removed_handlers, &token );
 }
 
 static HRESULT WINAPI device_watcher_add_EnumerationCompleted( IDeviceWatcher *iface, ITypedEventHandler_DeviceWatcher_IInspectable *handler,
@@ -352,8 +412,9 @@ static void WINAPI device_object_query_callback( HDEVQUERY query, void *data,
         break;
     case DevQueryResultAdd:
     {
+        const struct devquery_params *asked = impl_from_IUnknown( watcher->query_params );
         IDeviceInformation *info;
-        if (FAILED(hr = device_information_create( &action_data->Data.DeviceObject, &info )))
+        if (FAILED(hr = device_information_create( &action_data->Data.DeviceObject, asked->prop_keys, asked->prop_keys_len, asked->kind, &info )))
             break;
         typed_event_handlers_notify( &watcher->added_handlers, (IInspectable *)iface, (IInspectable *)info );
         IDeviceInformation_Release( info );
@@ -375,6 +436,8 @@ static HRESULT WINAPI device_watcher_Start( IDeviceWatcher *iface )
     TRACE( "iface %p\n", iface );
 
     if (impl->aqs_all_whitespace) return E_INVALIDARG;
+    if (list_empty( &impl->added_handlers ) && list_empty( &impl->updated_handlers ) && list_empty( &impl->removed_handlers ) &&
+        list_empty( &impl->enumerated_handlers ) && list_empty( &impl->stopped_handlers )) return E_ILLEGAL_METHOD_CALL;      /* nobody listens (measured) */
 
     EnterCriticalSection( &impl->cs );
     switch (impl->status)
@@ -546,22 +609,7 @@ static HRESULT WINAPI devpropcompkeys_append_names( DEVPROPCOMPKEY **ret_keys, U
 
 static HRESULT device_watcher_create( HSTRING filter, IIterable_HSTRING *additional_props, DeviceInformationKind kind, IDeviceWatcher **out )
 {
-    static const DEV_OBJECT_TYPE kind_type[] = {
-        DevObjectTypeUnknown,
-        DevObjectTypeDeviceInterfaceDisplay,
-        DevObjectTypeDeviceContainerDisplay,
-        DevObjectTypeDevice,
-        DevObjectTypeDeviceInterfaceClass,
-        DevObjectTypeAEP,
-        DevObjectTypeAEPContainer,
-        DevObjectTypeAEPService,
-        DevObjectTypeDevicePanel,
-    };
-    const DEVPROPCOMPKEY device_iface_default_props[] = {
-        { DEVPKEY_DeviceInterface_Enabled, DEVPROP_STORE_SYSTEM, NULL },
-        { DEVPKEY_Device_InstanceId, DEVPROP_STORE_SYSTEM, NULL },
-    };
-    DEV_OBJECT_TYPE type = DevObjectTypeUnknown;
+    static const DEVPROPCOMPKEY device_iface_default_props[] = DEVICE_DEFAULT_PROPS;
     DEVPROPCOMPKEY *prop_keys = NULL;
     struct aqs_expr *expr = NULL;
     struct device_watcher *impl;
@@ -579,19 +627,16 @@ static HRESULT device_watcher_create( HSTRING filter, IIterable_HSTRING *additio
     /* If the filter string is all whitespaces, we return E_INVALIDARG in IDeviceWatcher_Start, not here. */
     if (FAILED(hr = aqs_parse_query( WindowsGetStringRawBuffer( filter, NULL ), &expr, &impl->aqs_all_whitespace )) && !impl->aqs_all_whitespace) goto failed;
 
-    if (kind < ARRAY_SIZE( kind_type ))
-    {
-        type = kind_type[kind];
-        if (kind == DeviceInformationKind_DeviceInterface)
-            if (FAILED(hr = devpropcompkeys_init( &prop_keys, &prop_keys_len, device_iface_default_props, ARRAY_SIZE( device_iface_default_props ) )))
-                goto failed;
-    }
-    else FIXME( "Unknown DeviceInformationKind value: %u\n", kind );
+    if (kind == DeviceInformationKind_DeviceInterface)
+        if (FAILED(hr = devpropcompkeys_init( &prop_keys, &prop_keys_len, device_iface_default_props, ARRAY_SIZE( device_iface_default_props ) )))
+            goto failed;
 
     if (additional_props && FAILED(hr = devpropcompkeys_append_names( &prop_keys, &prop_keys_len, additional_props ))) goto failed;
-    if (FAILED(hr = devquery_params_create( type, expr, prop_keys, prop_keys_len, &impl->query_params ))) goto failed;
+    if (FAILED(hr = devquery_params_create( kind, expr, prop_keys, prop_keys_len, &impl->query_params ))) goto failed;
 
     list_init( &impl->added_handlers );
+    list_init( &impl->updated_handlers );
+    list_init( &impl->removed_handlers );
     list_init( &impl->enumerated_handlers );
     list_init( &impl->stopped_handlers );
 
@@ -710,19 +755,78 @@ static const struct IActivationFactoryVtbl activation_factory_vtbl =
 
 DEFINE_IINSPECTABLE( device_statics, IDeviceInformationStatics, struct device_information_statics, IActivationFactory_iface );
 
+static HRESULT find_all_async( IUnknown *invoker, IUnknown *param, PROPVARIANT *result, BOOL called_async );
+
+static HRESULT find_one_async( IUnknown *invoker, IUnknown *param, PROPVARIANT *result, BOOL called_async )
+{
+    struct devquery_params *params;
+    const DEV_OBJECT *objects;
+    IDeviceInformation *info = NULL;
+    HRESULT hr;
+    ULONG len;
+
+    TRACE( "invoker %p, param %p, result %p, called_async %d\n", invoker, param, result, called_async );
+
+    if (!called_async) return STATUS_PENDING;
+
+    params = impl_from_IUnknown( param );
+    if (FAILED(hr = DevGetObjects( params->type, DevQueryFlagNone, params->prop_keys_len, params->prop_keys, 0, NULL, &len, &objects ))) return hr;
+    hr = HRESULT_FROM_WIN32( ERROR_FILE_NOT_FOUND );
+    for (ULONG i = 0; i < len; i++)
+    {
+        if (wcsicmp( objects[i].pszObjectId, WindowsGetStringRawBuffer( params->id, NULL ) )) continue;
+        hr = device_information_create( &objects[i], params->prop_keys, params->prop_keys_len, params->kind, &info );
+        break;
+    }
+    DevFreeObjects( len, objects );
+    if (FAILED(hr)) return hr;
+
+    result->vt = VT_UNKNOWN;
+    result->punkVal = (IUnknown *)info;
+    return hr;
+}
+
+static HRESULT create_query( IUnknown *invoker, HSTRING id, HSTRING filter, IIterable_HSTRING *additional_properties, DeviceInformationKind kind, BOOL one, void **op )
+{
+    static const DEVPROPCOMPKEY device_iface_default_props[] = DEVICE_DEFAULT_PROPS;
+    DEVPROPCOMPKEY *prop_keys = NULL;
+    struct aqs_expr *expr = NULL;
+    ULONG prop_keys_len = 0;
+    IUnknown *params;
+    HRESULT hr;
+
+    if (!op) return E_POINTER;
+    *op = NULL;
+    if (one && WindowsIsStringEmpty( id )) return E_POINTER;
+    if (FAILED(hr = devpropcompkeys_init( &prop_keys, &prop_keys_len, device_iface_default_props, ARRAY_SIZE( device_iface_default_props ) ))) return hr;
+    if (additional_properties && FAILED(hr = devpropcompkeys_append_names( &prop_keys, &prop_keys_len, additional_properties ))) goto failed;
+    if (!one && FAILED(hr = aqs_parse_query( WindowsGetStringRawBuffer( filter, NULL ), &expr, NULL ))) goto failed;
+    if (FAILED(hr = devquery_params_create( kind, expr, prop_keys, prop_keys_len, &params ))) goto failed;
+    if (one) hr = WindowsDuplicateString( id, &impl_from_IUnknown( params )->id );
+    if (SUCCEEDED(hr)) hr = async_operation_inspectable_create( one ? &IID_IAsyncOperation_DeviceInformation : &IID_IAsyncOperation_DeviceInformationCollection, invoker, params,
+                                                                one ? find_one_async : find_all_async, (IAsyncOperation_IInspectable **)op );
+    IUnknown_Release( params );
+    return hr;
+
+failed:
+    free( prop_keys );
+    free_aqs_expr( expr );
+    return hr;
+}
+
 static HRESULT WINAPI device_statics_CreateFromIdAsync( IDeviceInformationStatics *iface, HSTRING id,
                                                         IAsyncOperation_DeviceInformation **op )
 {
-    FIXME( "iface %p, id %s, op %p stub!\n", iface, debugstr_hstring(id), op );
-    return E_NOTIMPL;
+    TRACE( "iface %p, id %s, op %p\n", iface, debugstr_hstring(id), op );
+    return create_query( (IUnknown *)iface, id, NULL, NULL, DeviceInformationKind_DeviceInterface, TRUE, (void **)op );
 }
 
 static HRESULT WINAPI device_statics_CreateFromIdAsyncAdditionalProperties( IDeviceInformationStatics *iface, HSTRING id,
                                                                             IIterable_HSTRING *additional_properties,
                                                                             IAsyncOperation_DeviceInformation **op )
 {
-    FIXME( "iface %p, id %s, additional_properties %p, op %p stub!\n", iface, debugstr_hstring(id), additional_properties, op );
-    return E_NOTIMPL;
+    TRACE( "iface %p, id %s, additional_properties %p, op %p\n", iface, debugstr_hstring(id), additional_properties, op );
+    return create_query( (IUnknown *)iface, id, NULL, additional_properties, DeviceInformationKind_DeviceInterface, TRUE, (void **)op );
 }
 
 static HRESULT find_all_async( IUnknown *invoker, IUnknown *param, PROPVARIANT *result, BOOL called_async )
@@ -762,7 +866,7 @@ static HRESULT find_all_async( IUnknown *invoker, IUnknown *param, PROPVARIANT *
     for (i = 0; i < len && SUCCEEDED(hr); i++)
     {
         IDeviceInformation *info;
-        if (SUCCEEDED(hr = device_information_create( &objects[i], &info )))
+        if (SUCCEEDED(hr = device_information_create( &objects[i], params->prop_keys, params->prop_keys_len, params->kind, &info )))
         {
             hr = IVector_IInspectable_Append( vector, (IInspectable *)info );
             IDeviceInformation_Release( info );
@@ -788,8 +892,14 @@ static HRESULT WINAPI device_statics_FindAllAsync( IDeviceInformationStatics *if
 static HRESULT WINAPI device_statics_FindAllAsyncDeviceClass( IDeviceInformationStatics *iface, DeviceClass class,
                                                               IAsyncOperation_DeviceInformationCollection **op )
 {
-    FIXME( "iface %p, class %d, op %p stub!\n", iface, class, op );
-    return E_NOTIMPL;
+    HSTRING filter;
+    HRESULT hr;
+
+    TRACE( "iface %p, class %d, op %p\n", iface, class, op );
+    if (FAILED(hr = create_class_filter( class, &filter ))) return hr;
+    hr = IDeviceInformationStatics_FindAllAsyncAqsFilterAndAdditionalProperties( iface, filter, NULL, op );
+    WindowsDeleteString( filter );
+    return hr;
 }
 
 static HRESULT WINAPI device_statics_FindAllAsyncAqsFilter( IDeviceInformationStatics *iface, HSTRING filter,
@@ -803,32 +913,8 @@ static HRESULT WINAPI device_statics_FindAllAsyncAqsFilterAndAdditionalPropertie
                                                                                    IIterable_HSTRING *additional_properties,
                                                                                    IAsyncOperation_DeviceInformationCollection **op )
 {
-    const DEVPROPCOMPKEY device_iface_default_props[] = {
-        { DEVPKEY_DeviceInterface_Enabled, DEVPROP_STORE_SYSTEM, NULL },
-        { DEVPKEY_Device_InstanceId, DEVPROP_STORE_SYSTEM, NULL },
-    };
-    DEVPROPCOMPKEY *prop_keys = NULL;
-    struct aqs_expr *expr = NULL;
-    ULONG prop_keys_len = 0;
-    IUnknown *params;
-    HRESULT hr;
-
     TRACE( "iface %p, aqs %s, additional_properties %p, op %p\n", iface, debugstr_hstring(filter), additional_properties, op );
-
-    if (FAILED(hr = devpropcompkeys_init( &prop_keys, &prop_keys_len, device_iface_default_props, ARRAY_SIZE( device_iface_default_props ) ))) goto failed;
-    if (additional_properties && FAILED(hr = devpropcompkeys_append_names( &prop_keys, &prop_keys_len, additional_properties ))) goto failed;
-    if (FAILED(hr = aqs_parse_query(WindowsGetStringRawBuffer( filter, NULL ), &expr, NULL ))) goto failed;
-    if (FAILED(hr = devquery_params_create( DevObjectTypeDeviceInterfaceDisplay, expr, prop_keys, prop_keys_len, &params ))) goto failed;
-
-    hr = async_operation_inspectable_create( &IID_IAsyncOperation_DeviceInformationCollection, (IUnknown *)iface, params, find_all_async,
-                                             (IAsyncOperation_IInspectable **)op );
-    IUnknown_Release( params );
-    return hr;
-
-failed:
-    free( prop_keys );
-    free_aqs_expr( expr );
-    return hr;
+    return create_query( (IUnknown *)iface, NULL, filter, additional_properties, DeviceInformationKind_DeviceInterface, FALSE, (void **)op );
 }
 
 static HRESULT WINAPI device_statics_CreateWatcher( IDeviceInformationStatics *iface, IDeviceWatcher **watcher )
@@ -839,8 +925,14 @@ static HRESULT WINAPI device_statics_CreateWatcher( IDeviceInformationStatics *i
 
 static HRESULT WINAPI device_statics_CreateWatcherDeviceClass( IDeviceInformationStatics *iface, DeviceClass class, IDeviceWatcher **watcher )
 {
-    FIXME( "iface %p, class %d, watcher %p stub!\n", iface, class, watcher );
-    return E_NOTIMPL;
+    HSTRING filter;
+    HRESULT hr;
+
+    TRACE( "iface %p, class %d, watcher %p\n", iface, class, watcher );
+    if (FAILED(hr = create_class_filter( class, &filter ))) return hr;
+    hr = IDeviceInformationStatics_CreateWatcherAqsFilterAndAdditionalProperties( iface, filter, NULL, watcher );
+    WindowsDeleteString( filter );
+    return hr;
 }
 
 static HRESULT WINAPI device_statics_CreateWatcherAqsFilter( IDeviceInformationStatics *iface, HSTRING filter, IDeviceWatcher **watcher )
@@ -883,26 +975,26 @@ DEFINE_IINSPECTABLE( device_statics2, IDeviceInformationStatics2, struct device_
 static HRESULT WINAPI device_statics2_GetAqsFilterFromDeviceClass( IDeviceInformationStatics2 *iface, DeviceClass device_class,
                                                                    HSTRING *filter )
 {
-    FIXME( "iface %p, device_class %u, filter %p stub!\n", iface, device_class, filter );
-    return E_NOTIMPL;
+    TRACE( "iface %p, device_class %u, filter %p\n", iface, device_class, filter );
+    return create_class_filter( device_class, filter );
 }
 
 static HRESULT WINAPI device_statics2_CreateFromIdAsync( IDeviceInformationStatics2 *iface, HSTRING device_id,
                                                          IIterable_HSTRING *additional_properties, DeviceInformationKind kind,
                                                          IAsyncOperation_DeviceInformation **async_operation )
 {
-    FIXME( "iface %p, device_id %s, additional_properties %p, kind %u, async_operation %p stub!\n",
+    TRACE( "iface %p, device_id %s, additional_properties %p, kind %u, async_operation %p\n",
             iface, debugstr_hstring( device_id ), additional_properties, kind, async_operation );
-    return E_NOTIMPL;
+    return create_query( (IUnknown *)iface, device_id, NULL, additional_properties, kind, TRUE, (void **)async_operation );
 }
 
 static HRESULT WINAPI device_statics2_FindAllAsync( IDeviceInformationStatics2 *iface, HSTRING filter,
                                                     IIterable_HSTRING *additional_properties, DeviceInformationKind kind,
                                                     IAsyncOperation_DeviceInformationCollection **async_operation )
 {
-    FIXME( "iface %p, filter %s, additional_properties %p, kind %u, async_operation %p stub!\n",
+    TRACE( "iface %p, filter %s, additional_properties %p, kind %u, async_operation %p\n",
             iface, debugstr_hstring( filter ), additional_properties, kind, async_operation );
-    return E_NOTIMPL;
+    return create_query( (IUnknown *)iface, NULL, filter, additional_properties, kind, FALSE, (void **)async_operation );
 }
 
 static const char *debugstr_DeviceInformationKind( DeviceInformationKind kind )

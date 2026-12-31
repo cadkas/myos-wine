@@ -166,6 +166,7 @@ static HRESULT get_default_device_id(EDataFlow direction, AudioDeviceRole role, 
     static const size_t GUID_STR_LEN = 38; /* == strlen("{00000000-0000-0000-0000-000000000000}") */
 
     *device_id_hstr = NULL;
+    if (role != AudioDeviceRole_Default && role != AudioDeviceRole_Communications) return E_INVALIDARG;
 
     hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL,
             CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator, (void**)&devenum);
@@ -261,22 +262,29 @@ static HRESULT WINAPI media_device_statics_GetTrustLevel(IMediaDeviceStatics *if
 static HRESULT WINAPI media_device_statics_GetAudioCaptureSelector(IMediaDeviceStatics *iface,
         HSTRING *value)
 {
-    FIXME("iface %p, value %p stub!\n", iface, value);
-    return E_NOTIMPL;
+    static const WCHAR selector[] = L"System.Devices.InterfaceClassGuid:=\"{2eef81be-33fa-4800-9670-1cd474972c3f}\" AND "
+            L"System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True";
+    TRACE("iface %p, value %p\n", iface, value);
+    return WindowsCreateString(selector, ARRAY_SIZE(selector) - 1, value);
 }
 
 static HRESULT WINAPI media_device_statics_GetAudioRenderSelector(IMediaDeviceStatics *iface,
         HSTRING *value)
 {
-    FIXME("iface %p, value %p stub!\n", iface, value);
-    return E_NOTIMPL;
+    static const WCHAR selector[] = L"System.Devices.InterfaceClassGuid:=\"{e6327cad-dcec-4949-ae8a-991e976a79d2}\" AND "
+            L"System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True";
+    TRACE("iface %p, value %p\n", iface, value);
+    return WindowsCreateString(selector, ARRAY_SIZE(selector) - 1, value);
 }
 
 static HRESULT WINAPI media_device_statics_GetVideoCaptureSelector(IMediaDeviceStatics *iface,
         HSTRING *value)
 {
-    FIXME("iface %p, value %p stub!\n", iface, value);
-    return E_NOTIMPL;
+    static const WCHAR selector[] = L"System.Devices.InterfaceClassGuid:=\"{e5323777-f976-4f5b-9b55-b94699c46e44}\" AND "
+            L"System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True"
+            L" AND (System.Devices.WinPhone8CameraFlags:=[] OR System.Devices.WinPhone8CameraFlags:<4096)";
+    TRACE("iface %p, value %p\n", iface, value);
+    return WindowsCreateString(selector, ARRAY_SIZE(selector) - 1, value);
 }
 
 static HRESULT WINAPI media_device_statics_GetDefaultAudioCaptureId(IMediaDeviceStatics *iface,

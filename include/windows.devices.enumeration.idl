@@ -35,6 +35,8 @@ namespace Windows.Devices.Enumeration {
     typedef enum DeviceAccessStatus DeviceAccessStatus;
 
     interface IDeviceInformation;
+    interface IDeviceInformation2;
+    interface IDeviceInformationPairing;
     interface IDeviceInformationStatics;
     interface IDeviceInformationStatics2;
     interface IDeviceInformationUpdate;
@@ -42,6 +44,7 @@ namespace Windows.Devices.Enumeration {
 
     runtimeclass DeviceInformation;
     runtimeclass DeviceInformationCollection;
+    runtimeclass DeviceInformationPairing;
     runtimeclass DeviceInformationUpdate;
     runtimeclass DeviceThumbnail;
     runtimeclass DeviceWatcher;
@@ -143,6 +146,28 @@ namespace Windows.Devices.Enumeration {
         HRESULT Update([in] Windows.Devices.Enumeration.DeviceInformationUpdate *info);
         HRESULT GetThumbnailAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Devices.Enumeration.DeviceThumbnail *> **operation);
         HRESULT GetGlyphThumbnailAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Devices.Enumeration.DeviceThumbnail *> **operation);
+    }
+
+    [
+        exclusiveto(Windows.Devices.Enumeration.DeviceInformation),
+        uuid(f156a638-7997-48d9-a10c-269d46533f48)
+    ]
+    interface IDeviceInformation2 : IInspectable
+    {
+        [propget] HRESULT Kind([out, retval] Windows.Devices.Enumeration.DeviceInformationKind *value);
+        [propget] HRESULT Pairing([out, retval] Windows.Devices.Enumeration.DeviceInformationPairing **value);
+    }
+
+    [
+        exclusiveto(Windows.Devices.Enumeration.DeviceInformationPairing),
+        uuid(2c4769f5-f684-40d5-8469-e8dbaab70485)
+    ]
+    interface IDeviceInformationPairing : IInspectable
+    {
+        [propget] HRESULT IsPaired([out, retval] boolean *value);
+        [propget] HRESULT CanPair([out, retval] boolean *value);
+        HRESULT PairAsync([out, retval] IInspectable **operation);      /* IAsyncOperation<DevicePairingResult> */
+        HRESULT PairWithProtectionLevelAsync([in] INT32 level, [out, retval] IInspectable **operation);
     }
 
     [
@@ -310,7 +335,7 @@ namespace Windows.Devices.Enumeration {
     runtimeclass DeviceInformation
     {
         [default] interface Windows.Devices.Enumeration.IDeviceInformation;
-        /* [contract(Windows.Foundation.UniversalApiContract, 1.0)] interface Windows.Devices.Enumeration.IDeviceInformation2; */
+        [contract(Windows.Foundation.UniversalApiContract, 1.0)] interface Windows.Devices.Enumeration.IDeviceInformation2;
     }
 
     [
@@ -321,6 +346,15 @@ namespace Windows.Devices.Enumeration {
     {
         [default] interface Windows.Foundation.Collections.IVectorView<Windows.Devices.Enumeration.DeviceInformation *>;
         interface Windows.Foundation.Collections.IIterable<Windows.Devices.Enumeration.DeviceInformation *>;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+    ]
+    runtimeclass DeviceInformationPairing
+    {
+        [default] interface Windows.Devices.Enumeration.IDeviceInformationPairing;
     }
 
     [

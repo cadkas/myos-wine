@@ -343,6 +343,35 @@ static LSTATUS get_class_property_keys( const GUID *class, DEVPROPKEY *buffer, U
     return err;
 }
 
+/* MyOS (0318): on Windows each sound device is a device of the PnP manager (SWD\\MMDEVAPI\\{0.0.0.00000000}.{...}) with an interface of its own.  mmdevapi keeps
+ * them in the registry only, readable for everybody and written when the devices change; the interfaces are made from there. */
+static const WCHAR endpoint_prefixW[] = L"##?#SWD#MMDEVAPI#{0.0.";
+static const WCHAR endpointsW[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\";
+static const struct { const WCHAR *flow, *class; } endpoint_flows[] =
+{
+    { L"Render",  L"{e6327cad-dcec-4949-ae8a-991e976a79d2}" },
+    { L"Capture", L"{2eef81be-33fa-4800-9670-1cd474972c3f}" },
+};
+
+static BOOL is_endpoint( const struct device_interface *iface )
+{
+    return !wcsnicmp( iface->name, endpoint_prefixW, ARRAY_SIZE(endpoint_prefixW) - 1 );
+}
+
+static LSTATUS open_endpoint_key( const struct device_interface *iface, HKEY *hkey )
+{
+    const WCHAR *guid = wcschr( iface->name + ARRAY_SIZE(endpoint_prefixW), '{' );
+    WCHAR path[MAX_PATH];
+
+    for (UINT i = 0; guid && i < ARRAY_SIZE(endpoint_flows); i++)
+    {
+        if (wcsicmp( iface->class, endpoint_flows[i].class )) continue;
+        swprintf( path, ARRAY_SIZE(path), L"%s%s\\%.38s", endpointsW, endpoint_flows[i].flow, guid );
+        return RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_READ | KEY_WOW64_64KEY, hkey );
+    }
+    return ERROR_FILE_NOT_FOUND;
+}
+
 LSTATUS init_device_interface( struct device_interface *iface, const WCHAR *name )
 {
     WCHAR *tmp;
@@ -362,6 +391,7 @@ LSTATUS init_device_interface( struct device_interface *iface, const WCHAR *name
 LSTATUS open_device_interface_key( const struct device_interface *iface, REGSAM access, BOOL open, HKEY *hkey )
 {
     WCHAR path[MAX_PATH];
+    if (open && is_endpoint( iface )) return open_endpoint_key( iface, hkey );
     swprintf( path, ARRAY_SIZE(path), L"%s\\%s", iface->class, iface->name );
     return open_device_classes_key( HKEY_LOCAL_MACHINE, path, access, open, hkey );
 }
@@ -370,6 +400,9 @@ static DEVPROP_BOOLEAN device_interface_enabled( HKEY hkey, const struct device_
 {
     DWORD linked, linked_size = sizeof(linked);
     WCHAR control[MAX_PATH];
+
+    if (is_endpoint( iface ))       /* DeviceState: 1 = it works */
+        return !RegGetValueW( hkey, NULL, L"DeviceState", RRF_RT_DWORD, NULL, &linked, &linked_size ) && linked == 1 ? DEVPROP_TRUE : DEVPROP_FALSE;
 
     swprintf( control, ARRAY_SIZE(control), L"%s\\Control", iface->refstr );
     if (RegGetValueW( hkey, control, L"Linked", RRF_RT_DWORD, NULL, &linked, &linked_size )) return DEVPROP_FALSE;
@@ -407,13 +440,54 @@ static LSTATUS enum_class_device_interfaces( HKEY root, struct device_interface 
     return err;
 }
 
+static LSTATUS enum_endpoint_interfaces( const WCHAR *class, const WCHAR *instance_id, BOOL all, enum_objects_cb callback, void *context )
+{
+    LSTATUS err = ERROR_SUCCESS;
+
+    for (UINT flow = 0; !err && flow < ARRAY_SIZE(endpoint_flows); flow++)
+    {
+        struct device_interface iface = {0};
+        WCHAR path[MAX_PATH], guid[MAX_PATH];
+        HKEY root, hkey;
+
+        if (class && wcsicmp( class, endpoint_flows[flow].class )) continue;
+        swprintf( path, ARRAY_SIZE(path), L"%s%s", endpointsW, endpoint_flows[flow].flow );
+        if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_READ | KEY_WOW64_64KEY, &root )) continue;
+        wcscpy( iface.class, endpoint_flows[flow].class );
+        guid_from_string( iface.class, &iface.class_guid );
+        wcscpy( iface.refstr, L"#" );
+
+        for (UINT i = 0; !err && !RegEnumKeyW( root, i, guid, ARRAY_SIZE(guid) ); i++)
+        {
+            if (wcslen( guid ) != 38) continue;
+            if (instance_id)
+            {
+                swprintf( path, ARRAY_SIZE(path), L"SWD\\MMDEVAPI\\{0.0.%u.00000000}.%s", flow, guid );
+                if (wcsicmp( path, instance_id )) continue;
+            }
+            swprintf( iface.name, ARRAY_SIZE(iface.name), L"%s%u.00000000}.%s#%s", endpoint_prefixW, flow, guid, iface.class );
+            if (RegOpenKeyExW( root, guid, 0, KEY_READ | KEY_WOW64_64KEY, &hkey )) continue;
+            if (all || device_interface_enabled( hkey, &iface ))
+            {
+                UINT len = swprintf( path, ARRAY_SIZE(path), L"\\\\?\\%s", iface.name + 4 );
+                err = callback( hkey, &iface, path, len + 1, context );
+            }
+            RegCloseKey( hkey );
+        }
+        RegCloseKey( root );
+    }
+
+    return err;
+}
+
 LSTATUS enum_device_interfaces( BOOL all, enum_objects_cb callback, void *context )
 {
     struct device_interface iface;
     LSTATUS err = ERROR_SUCCESS;
     HKEY root, class_key;
 
-    if ((root = cache_root_key( HKEY_LOCAL_MACHINE, device_classesW, NULL )) == (HKEY)-1) return ERROR_FILE_NOT_FOUND;
+    if ((err = enum_endpoint_interfaces( NULL, NULL, all, callback, context ))) return err;
+    if ((root = cache_root_key( HKEY_LOCAL_MACHINE, device_classesW, NULL )) == (HKEY)-1) return ERROR_SUCCESS;
 
     for (UINT i = 0; !err && !(err = RegEnumKeyW( root, i, iface.class, ARRAY_SIZE(iface.class) )); i++)
     {
@@ -436,9 +510,14 @@ static LSTATUS enum_device_interface_list( GUID *class, DEVINSTID_W instance_id,
     if (instance_id && !*instance_id) instance_id = NULL;
 
     guid_string( class, iface.class, ARRAY_SIZE(iface.class) );
-    if ((err = open_device_classes_key( HKEY_LOCAL_MACHINE, iface.class, KEY_ENUMERATE_SUB_KEYS, TRUE, &class_key ))) return err;
-    err = enum_class_device_interfaces( class_key, &iface, instance_id, all, callback, context );
-    RegCloseKey( class_key );
+    if ((err = enum_endpoint_interfaces( iface.class, instance_id, all, callback, context ))) return err;
+    if (!(err = open_device_classes_key( HKEY_LOCAL_MACHINE, iface.class, KEY_ENUMERATE_SUB_KEYS, TRUE, &class_key )))
+    {
+        err = enum_class_device_interfaces( class_key, &iface, instance_id, all, callback, context );
+        RegCloseKey( class_key );
+    }
+    else if (!wcsicmp( iface.class, endpoint_flows[0].class ) || !wcsicmp( iface.class, endpoint_flows[1].class )) err = ERROR_SUCCESS;
+    else return err;
 
     if (!err) callback( NULL, NULL, L"", 1, context );
     return err;
@@ -450,6 +529,29 @@ static const struct property_desc device_interface_properties[] =
     { &DEVPKEY_DeviceInterface_FriendlyName,                DEVPROP_TYPE_STRING,        L"FriendlyName" },
 };
 
+static LSTATUS query_endpoint_property( HKEY hkey, const struct device_interface *iface, struct property *prop )
+{
+    static const GUID computer = {0x00000000,0x0000,0x0000,{0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff}};
+
+    if (!memcmp( &DEVPKEY_Device_InstanceId, &prop->key, sizeof(prop->key) ))
+    {
+        WCHAR id[MAX_PATH], *p;
+        wcscpy( id, iface->name + 4 );
+        for (p = wcschr( id, '#' ); p; p = wcschr( p, '#' )) *p = '\\';
+        if ((p = wcsrchr( id, '\\' ))) *p = 0;
+        return return_property( prop, DEVPROP_TYPE_STRING, id, (wcslen( id ) + 1) * sizeof(WCHAR) );
+    }
+    if (!memcmp( &DEVPKEY_DeviceInterface_FriendlyName, &prop->key, sizeof(prop->key) ) || !memcmp( &DEVPKEY_NAME, &prop->key, sizeof(prop->key) ))
+    {
+        WCHAR name[MAX_PATH];
+        DWORD size = sizeof(name);
+        if (RegGetValueW( hkey, L"Properties", L"{a45c254e-df1c-4efd-8020-67d146a850e0},14", RRF_RT_REG_SZ, NULL, name, &size )) return ERROR_NOT_FOUND;
+        return return_property( prop, DEVPROP_TYPE_STRING, name, (wcslen( name ) + 1) * sizeof(WCHAR) );
+    }
+    if (!memcmp( &DEVPKEY_Device_ContainerId, &prop->key, sizeof(prop->key) )) return return_property( prop, DEVPROP_TYPE_GUID, &computer, sizeof(computer) );
+    return ERROR_NOT_FOUND;
+}
+
 LSTATUS query_device_interface_property( HKEY hkey, const struct device_interface *iface, struct property *prop )
 {
     WCHAR prefix[MAX_PATH];
@@ -457,9 +559,10 @@ LSTATUS query_device_interface_property( HKEY hkey, const struct device_interfac
     if (!memcmp( &DEVPKEY_DeviceInterface_Enabled, &prop->key, sizeof(prop->key) ))
         return return_property_bool( prop, device_interface_enabled( hkey, iface ) );
     if (!memcmp( &DEVPKEY_Device_InstanceId, &prop->key, sizeof(prop->key) ))
-        return query_named_property( hkey, L"DeviceInstance", DEVPROP_TYPE_STRING, prop );
+        return is_endpoint( iface ) ? query_endpoint_property( hkey, iface, prop ) : query_named_property( hkey, L"DeviceInstance", DEVPROP_TYPE_STRING, prop );
     if (!memcmp( &DEVPKEY_DeviceInterface_ClassGuid, &prop->key, sizeof(prop->key) ))
         return return_property( prop, DEVPROP_TYPE_GUID, &iface->class_guid, sizeof(iface->class_guid) );
+    if (is_endpoint( iface )) return query_endpoint_property( hkey, iface, prop );
 
     swprintf( prefix, ARRAY_SIZE(prefix), L"%s\\Properties\\", iface->refstr );
     for (UINT i = 0; i < ARRAY_SIZE(device_interface_properties); i++)
@@ -501,6 +604,18 @@ LSTATUS enum_device_interface_property_keys( HKEY hkey, const struct device_inte
     else buffer[count - 1] = DEVPKEY_Device_InstanceId;
     if (capacity < ++count || !buffer) err = ERROR_MORE_DATA;
     else buffer[count - 1] = DEVPKEY_DeviceInterface_ClassGuid;
+
+    if (is_endpoint( iface ))
+    {
+        const DEVPROPKEY more[] = { DEVPKEY_DeviceInterface_FriendlyName, DEVPKEY_NAME, DEVPKEY_Device_ContainerId };
+        for (UINT i = 0; i < ARRAY_SIZE(more); i++)
+        {
+            if (capacity < ++count || !buffer) err = ERROR_MORE_DATA;
+            else buffer[count - 1] = more[i];
+        }
+        *size = count;
+        return err;
+    }
 
     for (UINT i = 0; i < ARRAY_SIZE(device_interface_properties); i++)
     {
