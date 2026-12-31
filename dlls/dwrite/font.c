@@ -8216,11 +8216,43 @@ static HRESULT WINAPI dwritefontsetbuilder_AddFontFaceReference(IDWriteFontSetBu
     return hr;
 }
 
+/* MyOS (0303).  A set that holds the machine's fonts goes on knowing their other names (fontcollection_add_replacements). */
 static HRESULT WINAPI dwritefontsetbuilder_AddFontSet(IDWriteFontSetBuilder2 *iface, IDWriteFontSet *fontset)
 {
-    FIXME("%p, %p.\n", iface, fontset);
+    struct dwrite_fontset_builder *builder = impl_from_IDWriteFontSetBuilder2(iface);
+    IDWriteFontFaceReference *reference;
+    unsigned int i, count;
+    HRESULT hr = S_OK;
 
-    return E_NOTIMPL;
+    TRACE("%p, %p.\n", iface, fontset);
+
+    if (!fontset)
+        return E_INVALIDARG;
+
+    if (fontset->lpVtbl == (IDWriteFontSetVtbl *)&fontsetvtbl)
+    {
+        struct dwrite_fontset *set = unsafe_impl_from_IDWriteFontSet(fontset);
+
+        if (!dwrite_array_reserve((void **)&builder->entries, &builder->capacity, builder->count + set->count,
+                sizeof(*builder->entries)))
+            return E_OUTOFMEMORY;
+        for (i = 0; i < set->count; ++i)
+            builder->entries[builder->count++] = addref_fontset_entry(set->entries[i]);
+        builder->is_system |= set->is_system;
+        return S_OK;
+    }
+
+    count = IDWriteFontSet_GetFontCount(fontset);
+    for (i = 0; i < count && SUCCEEDED(hr); ++i)
+    {
+        if (SUCCEEDED(hr = IDWriteFontSet_GetFontFaceReference(fontset, i, &reference)))
+        {
+            hr = IDWriteFontSetBuilder2_AddFontFaceReference(iface, reference);
+            IDWriteFontFaceReference_Release(reference);
+        }
+    }
+
+    return hr;
 }
 
 static HRESULT WINAPI dwritefontsetbuilder_CreateFontSet(IDWriteFontSetBuilder2 *iface, IDWriteFontSet **fontset)
