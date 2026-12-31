@@ -102,6 +102,48 @@ coclass wg_wmv_decoder {}
 coclass wg_h264_decoder {}
 
 [
+    helpstring("MJPEG Decoder MFT"),
+    threading(both),
+    uuid(cb17e772-e1cc-4633-8450-5617af577905)
+]
+coclass MJPEGDecoderMFT {}
+
+[
+    helpstring("A-law Wrapper MFT"),
+    threading(both),
+    uuid(36cb6e0c-78c1-42b2-9943-846262f31786)
+]
+coclass ALawDecoderMFT {}
+
+[
+    helpstring("G711 Wrapper MFT"),
+    threading(both),
+    uuid(92b66080-5e2d-449e-90c4-c41f268e5514)
+]
+coclass G711DecoderMFT {}
+
+[
+    helpstring("ADPCM ACM Wrapper MFT"),
+    threading(both),
+    uuid(ca34fe0a-5722-43ad-af23-05f7650257dd)
+]
+coclass ADPCMDecoderMFT {}
+
+[
+    helpstring("IMA ADPCM ACM Wrapper MFT"),
+    threading(both),
+    uuid(a16e1bff-a80d-48ad-aecd-a35c005685fe)
+]
+coclass IMAADPCMDecoderMFT {}
+
+[
+    helpstring("Microsoft MPEG Audio Decoder MFT"),
+    threading(both),
+    uuid(70707b39-b2ca-4015-abea-f8447d22d88b)
+]
+coclass MPEGAudioDecoderMFT {}
+
+[
     threading(both),
     uuid(6c34de69-4670-46cd-8cb4-1f2fa1dffb65)
 ]

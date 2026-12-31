@@ -103,6 +103,21 @@ static HRESULT video_format_from_media_type(IMFMediaType *media_type, MFVIDEOFOR
             *format_size = mpeg_size;
         }
     }
+    else if (IsEqualGUID(&subtype, &MFVideoFormat_H264) || IsEqualGUID(&subtype, &MFVideoFormat_H264_ES))
+    {
+        MFVIDEOFORMAT *h264;
+        UINT32 len;
+
+        /* the parameter sets tell whether this film can be decoded at all */
+        if ((*format)->dwSize == sizeof(**format) && SUCCEEDED(IMFMediaType_GetBlobSize(media_type, &MF_MT_MPEG_SEQUENCE_HEADER, &len))
+                && len && (h264 = CoTaskMemRealloc(*format, sizeof(**format) + len)))
+        {
+            IMFMediaType_GetBlob(media_type, &MF_MT_MPEG_SEQUENCE_HEADER, (UINT8 *)(h264 + 1), len, NULL);
+            h264->dwSize = sizeof(*h264) + len;
+            *format = h264;
+            *format_size = h264->dwSize;
+        }
+    }
 
     return hr;
 }
@@ -1106,15 +1121,54 @@ static const REGFILTER2 reg_decodebin_parser =
     .rgPins2 = reg_decodebin_parser_pins,
 };
 
+static const GUID CLSID_MJPEGDecoderMFT = {0xcb17e772,0xe1cc,0x4633,{0x84,0x50,0x56,0x17,0xaf,0x57,0x79,0x05}};
+static const GUID CLSID_ALawDecoderMFT = {0x36cb6e0c,0x78c1,0x42b2,{0x99,0x43,0x84,0x62,0x62,0xf3,0x17,0x86}};
+static const GUID CLSID_G711DecoderMFT = {0x92b66080,0x5e2d,0x449e,{0x90,0xc4,0xc4,0x1f,0x26,0x8e,0x55,0x14}};
+static const GUID CLSID_ADPCMDecoderMFT = {0xca34fe0a,0x5722,0x43ad,{0xaf,0x23,0x05,0xf7,0x65,0x02,0x57,0xdd}};
+static const GUID CLSID_IMAADPCMDecoderMFT = {0xa16e1bff,0xa80d,0x48ad,{0xae,0xcd,0xa3,0x5c,0x00,0x56,0x85,0xfe}};
+static const GUID CLSID_MPEGAudioDecoderMFT = {0x70707b39,0xb2ca,0x4015,{0xab,0xea,0xf8,0x44,0x7d,0x22,0xd8,0x8b}};
+
+/* decoders of Media Foundation that have no library of their own */
+static const struct
+{
+    const GUID *clsid, *category;
+    const WCHAR *name;
+    MFT_REGISTER_TYPE_INFO inputs[2];
+    UINT32 input_count;
+    MFT_REGISTER_TYPE_INFO outputs[2];
+}
+decoder_mfts[] =
+{
+#define AUDIO(tag) {MFMediaType_Audio, {tag,0x0000,0x0010,{0x80,0x00,0x00,0xaa,0x00,0x38,0x9b,0x71}}}
+    {&CLSID_MJPEGDecoderMFT, &MFT_CATEGORY_VIDEO_DECODER, L"MJPEG Decoder MFT",
+            {{MFMediaType_Video, MFVideoFormat_MJPG}}, 1, {{MFMediaType_Video, MFVideoFormat_NV12}, {MFMediaType_Video, MFVideoFormat_YUY2}}},
+    {&CLSID_ALawDecoderMFT, &MFT_CATEGORY_AUDIO_DECODER, L"A-law Wrapper MFT",
+            {AUDIO(WAVE_FORMAT_ALAW)}, 1, {AUDIO(WAVE_FORMAT_PCM), AUDIO(WAVE_FORMAT_IEEE_FLOAT)}},
+    {&CLSID_G711DecoderMFT, &MFT_CATEGORY_AUDIO_DECODER, L"G711 Wrapper MFT",
+            {AUDIO(WAVE_FORMAT_MULAW), AUDIO(WAVE_FORMAT_ALAW)}, 2, {AUDIO(WAVE_FORMAT_PCM), AUDIO(WAVE_FORMAT_IEEE_FLOAT)}},
+    {&CLSID_ADPCMDecoderMFT, &MFT_CATEGORY_AUDIO_DECODER, L"ADPCM ACM Wrapper MFT",
+            {AUDIO(WAVE_FORMAT_ADPCM)}, 1, {AUDIO(WAVE_FORMAT_PCM), AUDIO(WAVE_FORMAT_IEEE_FLOAT)}},
+    {&CLSID_IMAADPCMDecoderMFT, &MFT_CATEGORY_AUDIO_DECODER, L"IMA ADPCM ACM Wrapper MFT",
+            {AUDIO(WAVE_FORMAT_IMA_ADPCM)}, 1, {AUDIO(WAVE_FORMAT_PCM), AUDIO(WAVE_FORMAT_IEEE_FLOAT)}},
+    {&CLSID_MPEGAudioDecoderMFT, &MFT_CATEGORY_AUDIO_DECODER, L"Microsoft MPEG Audio Decoder MFT",
+            {AUDIO(WAVE_FORMAT_MPEG)}, 1, {AUDIO(WAVE_FORMAT_PCM), AUDIO(WAVE_FORMAT_IEEE_FLOAT)}},
+#undef AUDIO
+};
+
 HRESULT WINAPI DllRegisterServer(void)
 {
     IFilterMapper2 *mapper;
     HRESULT hr;
+    UINT i;
 
     TRACE(".\n");
 
     if (FAILED(hr = __wine_register_resources()))
         return hr;
+    for (i = 0; i < ARRAY_SIZE(decoder_mfts); i++)
+        if (FAILED(hr = MFTRegister(*decoder_mfts[i].clsid, *decoder_mfts[i].category, (WCHAR *)decoder_mfts[i].name, MFT_ENUM_FLAG_SYNCMFT,
+                decoder_mfts[i].input_count, (MFT_REGISTER_TYPE_INFO *)decoder_mfts[i].inputs, 2, (MFT_REGISTER_TYPE_INFO *)decoder_mfts[i].outputs, NULL)))
+            return hr;
 
     if (FAILED(hr = CoCreateInstance(&CLSID_FilterMapper2, NULL, CLSCTX_INPROC_SERVER,
             &IID_IFilterMapper2, (void **)&mapper)))
@@ -1132,11 +1186,14 @@ HRESULT WINAPI DllUnregisterServer(void)
 {
     IFilterMapper2 *mapper;
     HRESULT hr;
+    UINT i;
 
     TRACE(".\n");
 
     if (FAILED(hr = __wine_unregister_resources()))
         return hr;
+    for (i = 0; i < ARRAY_SIZE(decoder_mfts); i++)
+        MFTUnregister(*decoder_mfts[i].clsid);
 
     if (FAILED(hr = CoCreateInstance(&CLSID_FilterMapper2, NULL, CLSCTX_INPROC_SERVER,
             &IID_IFilterMapper2, (void **)&mapper)))

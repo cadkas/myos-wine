@@ -113,6 +113,7 @@ struct video_decoder
     DMO_MEDIA_TYPE dmo_output_type;
 
     INT32 previous_stride;
+    UINT32 nominal_range;
 };
 
 static inline struct video_decoder *impl_from_IUnknown(IUnknown *iface)
@@ -387,7 +388,7 @@ static HRESULT create_output_media_type(struct video_decoder *decoder, const GUI
         goto done;
 
     if (!output_type || FAILED(IMFMediaType_GetUINT32(output_type, &MF_MT_VIDEO_NOMINAL_RANGE, (UINT32 *)&value)))
-        value = MFNominalRange_Wide;
+        value = decoder->nominal_range;
     if (FAILED(hr = IMFVideoMediaType_SetUINT32(video_type, &MF_MT_VIDEO_NOMINAL_RANGE, value)))
         goto done;
 
@@ -1670,6 +1671,7 @@ static HRESULT video_decoder_create_with_types(const GUID *const *input_types, U
     if (FAILED(hr = MFCreateSampleCopierMFT(&decoder->copier)))
         goto failed;
 
+    decoder->nominal_range = MFNominalRange_Wide;
     decoder->wg_transform_attrs.input_queue_length = 15;
     decoder->wg_transform_attrs.preserve_timestamps = TRUE;
 
@@ -1743,6 +1745,56 @@ HRESULT h264_decoder_create(REFIID riid, void **out)
     decoder->wg_transform_attrs.allow_format_change = TRUE;
 
     TRACE("Created h264 transform %p.\n", &decoder->IMFTransform_iface);
+
+    hr = IMFTransform_QueryInterface(&decoder->IMFTransform_iface, riid, out);
+    IMFTransform_Release(&decoder->IMFTransform_iface);
+    return hr;
+}
+
+static const GUID *const mjpeg_decoder_input_types[] =
+{
+    &MFVideoFormat_MJPG,
+};
+static const GUID *const mjpeg_decoder_output_types[] =
+{
+    &MFVideoFormat_NV12,
+    &MFVideoFormat_YUY2,
+};
+
+HRESULT mjpeg_decoder_create(REFIID riid, void **out)
+{
+    const MFVIDEOFORMAT output_format =
+    {
+        .dwSize = sizeof(MFVIDEOFORMAT),
+        .videoInfo = {.dwWidth = 1920, .dwHeight = 1080},
+        .guidFormat = MFVideoFormat_NV12,
+    };
+    const MFVIDEOFORMAT input_format =
+    {
+        .dwSize = sizeof(MFVIDEOFORMAT),
+        .videoInfo = {.dwWidth = 1920, .dwHeight = 1080},
+        .guidFormat = MFVideoFormat_MJPG,
+    };
+    struct video_decoder *decoder;
+    HRESULT hr;
+
+    TRACE("riid %s, out %p.\n", debugstr_guid(riid), out);
+
+    if (FAILED(hr = check_video_transform_support(&input_format, &output_format)))
+    {
+        ERR_(winediag)("GStreamer doesn't support Motion JPEG decoding, please install appropriate plugins\n");
+        return hr;
+    }
+
+    if (FAILED(hr = video_decoder_create_with_types(mjpeg_decoder_input_types, ARRAY_SIZE(mjpeg_decoder_input_types),
+            mjpeg_decoder_output_types, ARRAY_SIZE(mjpeg_decoder_output_types), NULL, &decoder)))
+        return hr;
+
+    /* one picture in, one picture out, with the whole range of numbers as it is in a JPEG file */
+    decoder->nominal_range = MFNominalRange_Normal;
+    decoder->wg_transform_attrs.input_queue_length = 0;
+
+    TRACE("Created mjpeg transform %p.\n", &decoder->IMFTransform_iface);
 
     hr = IMFTransform_QueryInterface(&decoder->IMFTransform_iface, riid, out);
     IMFTransform_Release(&decoder->IMFTransform_iface);

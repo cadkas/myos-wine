@@ -100,10 +100,20 @@ static void update_video_aperture(MFVideoInfo *input_info, MFVideoInfo *output_i
     get_mf_video_content_rect(input_info, &input_rect);
     get_mf_video_content_rect(output_info, &output_rect);
 
-    if (!EqualRect(&input_rect, &output_rect))
+    /* another size: the visible part of the input fills the visible part of the output */
+    if (input_rect.right - input_rect.left != output_rect.right - output_rect.left
+            || input_rect.bottom - input_rect.top != output_rect.bottom - output_rect.top)
     {
-        FIXME("Mismatched content size %s vs %s\n", wine_dbgstr_rect(&input_rect),
-                wine_dbgstr_rect(&output_rect));
+        TRACE("scaling %s to %s\n", wine_dbgstr_rect(&input_rect), wine_dbgstr_rect(&output_rect));
+        input_info->MinimumDisplayAperture.OffsetX.value = input_rect.left;
+        input_info->MinimumDisplayAperture.OffsetY.value = input_rect.top;
+        input_info->MinimumDisplayAperture.Area.cx = input_rect.right - input_rect.left;
+        input_info->MinimumDisplayAperture.Area.cy = input_rect.bottom - input_rect.top;
+        output_info->MinimumDisplayAperture.OffsetX.value = output_rect.left;
+        output_info->MinimumDisplayAperture.OffsetY.value = output_rect.top;
+        output_info->MinimumDisplayAperture.Area.cx = output_rect.right - output_rect.left;
+        output_info->MinimumDisplayAperture.Area.cy = output_rect.bottom - output_rect.top;
+        return;
     }
 
     input_info->MinimumDisplayAperture.OffsetX.value = input_rect.left;

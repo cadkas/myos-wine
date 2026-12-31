@@ -62,6 +62,7 @@ struct aac_decoder
 
     UINT input_type_count;
     WAVEFORMATEXTENSIBLE *input_types;
+    UINT min_extra_size;
 
     IMFMediaType *input_type;
     IMFMediaType *output_type;
@@ -359,8 +360,7 @@ static HRESULT WINAPI transform_SetInputType(IMFTransform *iface, DWORD id, IMFM
         return MF_E_INVALIDMEDIATYPE;
 
     if (wfx.Format.nChannels >= ARRAY_SIZE(default_channel_mask) || !wfx.Format.nSamplesPerSec
-            /* 2 is the minimum size of AudioSpecificConfig() */
-            || wfx.Format.cbSize < 2 + CBSIZE(WAVEFORMATEXTENSIBLE))
+            || wfx.Format.cbSize < decoder->min_extra_size + CBSIZE(WAVEFORMATEXTENSIBLE))
         return MF_E_INVALIDMEDIATYPE;
     if (flags & MFT_SET_TYPE_TEST_ONLY)
         return S_OK;
@@ -524,7 +524,13 @@ static HRESULT WINAPI transform_ProcessEvent(IMFTransform *iface, DWORD id, IMFM
 
 static HRESULT WINAPI transform_ProcessMessage(IMFTransform *iface, MFT_MESSAGE_TYPE message, ULONG_PTR param)
 {
-    FIXME("iface %p, message %#x, param %p stub!\n", iface, message, (void *)param);
+    struct aac_decoder *decoder = impl_from_IMFTransform(iface);
+
+    TRACE("iface %p, message %#x, param %p.\n", iface, message, (void *)param);
+
+    /* another position: nothing of the sound before it may be mixed into the first frames there */
+    if (message == MFT_MESSAGE_COMMAND_FLUSH && decoder->wg_transform)
+        return wg_transform_flush(decoder->wg_transform);
     return S_OK;
 }
 
@@ -612,23 +618,16 @@ static HEAACWAVEINFO aac_decoder_input_types[] =
 #undef MAKE_HEAACWAVEINFO
 };
 
-HRESULT aac_decoder_create(REFIID riid, void **ret)
+static HRESULT audio_decoder_create(WAVEFORMATEX *input_types, UINT input_type_count, UINT min_extra_size, void **ret)
 {
     struct aac_decoder *decoder;
     HRESULT hr;
 
-    TRACE("riid %s, ret %p.\n", debugstr_guid(riid), ret);
-
-    if (FAILED(hr = check_audio_transform_support(&aac_decoder_input_types[0].wfx, &aac_decoder_output_types[0].Format)))
-    {
-        ERR_(winediag)("GStreamer doesn't support AAC decoding, please install appropriate plugins\n");
-        return hr;
-    }
-
     if (!(decoder = calloc(1, sizeof(*decoder))))
         return E_OUTOFMEMORY;
-    decoder->input_types = (WAVEFORMATEXTENSIBLE *)aac_decoder_input_types;
-    decoder->input_type_count = ARRAY_SIZE(aac_decoder_input_types);
+    decoder->input_types = (WAVEFORMATEXTENSIBLE *)input_types;
+    decoder->input_type_count = input_type_count;
+    decoder->min_extra_size = min_extra_size;
 
     if (FAILED(hr = wg_sample_queue_create(&decoder->wg_sample_queue)))
     {
@@ -643,3 +642,38 @@ HRESULT aac_decoder_create(REFIID riid, void **ret)
     TRACE("Created decoder %p\n", *ret);
     return S_OK;
 }
+
+HRESULT aac_decoder_create(REFIID riid, void **ret)
+{
+    HRESULT hr;
+
+    TRACE("riid %s, ret %p.\n", debugstr_guid(riid), ret);
+
+    if (FAILED(hr = check_audio_transform_support(&aac_decoder_input_types[0].wfx, &aac_decoder_output_types[0].Format)))
+    {
+        ERR_(winediag)("GStreamer doesn't support AAC decoding, please install appropriate plugins\n");
+        return hr;
+    }
+
+    /* 2 is the minimum size of AudioSpecificConfig() */
+    return audio_decoder_create(&aac_decoder_input_types[0].wfx, ARRAY_SIZE(aac_decoder_input_types), 2, ret);
+}
+
+/* The simple kinds of sound in WAV files, and MPEG layers 1 and 2. */
+#define SIMPLE_DECODER(name, ...) \
+HRESULT name##_create(REFIID riid, void **ret) \
+{ \
+    static WAVEFORMATEX input_types[] = {__VA_ARGS__}; \
+    HRESULT hr; \
+ \
+    TRACE("riid %s, ret %p.\n", debugstr_guid(riid), ret); \
+ \
+    if (FAILED(hr = check_audio_transform_support(&input_types[0], &aac_decoder_output_types[1].Format))) \
+        return hr; \
+    return audio_decoder_create(input_types, ARRAY_SIZE(input_types), 0, ret); \
+}
+SIMPLE_DECODER(alaw_decoder, {WAVE_FORMAT_ALAW, 2, 48000, 96000, 2, 8})
+SIMPLE_DECODER(g711_decoder, {WAVE_FORMAT_MULAW, 2, 48000, 96000, 2, 8}, {WAVE_FORMAT_ALAW, 2, 48000, 96000, 2, 8})
+SIMPLE_DECODER(adpcm_decoder, {WAVE_FORMAT_ADPCM, 2, 44100, 44359, 2048, 4})
+SIMPLE_DECODER(ima_adpcm_decoder, {WAVE_FORMAT_IMA_ADPCM, 2, 44100, 44251, 2048, 4})
+SIMPLE_DECODER(mpeg_audio_decoder_mft, {WAVE_FORMAT_MPEG, 2, 48000, 24000, 576, 0})

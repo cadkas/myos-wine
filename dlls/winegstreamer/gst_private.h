@@ -183,6 +183,12 @@ bool wg_video_format_is_rgb(enum wg_video_format format);
 
 HRESULT aac_decoder_create(REFIID riid, void **ret);
 HRESULT h264_decoder_create(REFIID riid, void **ret);
+HRESULT mjpeg_decoder_create(REFIID riid, void **ret);
+HRESULT alaw_decoder_create(REFIID riid, void **ret);
+HRESULT g711_decoder_create(REFIID riid, void **ret);
+HRESULT adpcm_decoder_create(REFIID riid, void **ret);
+HRESULT ima_adpcm_decoder_create(REFIID riid, void **ret);
+HRESULT mpeg_audio_decoder_mft_create(REFIID riid, void **ret);
 HRESULT video_processor_create(REFIID riid, void **ret);
 
 HRESULT h264_encoder_create(REFIID riid, void **ret);

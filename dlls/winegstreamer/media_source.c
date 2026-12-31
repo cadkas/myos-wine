@@ -1682,7 +1682,10 @@ static HRESULT media_source_create(struct object_context *context, IMFMediaSourc
     object->state = SOURCE_OPENING;
 
     if (FAILED(hr = wg_parser_connect(parser, object->file_size, context->url)))
+    {
+        hr = MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
         goto fail;
+    }
 
     stream_count = wg_parser_get_stream_count(parser);
 
@@ -1939,7 +1942,8 @@ static HRESULT WINAPI stream_handler_EndCreateObject(IMFByteStreamHandler *iface
     {
         *type = MF_OBJECT_INVALID;
         *object = NULL;
-        return MF_E_UNEXPECTED;
+        /* the reason why there is no object */
+        return FAILED(hr = IMFAsyncResult_GetStatus(result)) ? hr : MF_E_UNEXPECTED;
     }
 
     hr = IMFAsyncResult_GetStatus(entry->result);
