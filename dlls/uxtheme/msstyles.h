@@ -60,6 +60,7 @@ typedef struct _THEME_CLASS {
     UINT dpi;
     PTHEME_PARTSTATE partstate;
     struct _THEME_CLASS *overrides;
+    int dark;                                 /* MyOS (0367): the dark kind of a class (dark.c), its parts belong to the usual one */
 
     struct _THEME_CLASS *next;
 } THEME_CLASS, *PTHEME_CLASS;
@@ -115,6 +116,11 @@ HRESULT MSSTYLES_GetPropertyPosition(PTHEME_PROPERTY tp, POINT *pPoint);
 HRESULT MSSTYLES_GetPropertyString(PTHEME_PROPERTY tp, LPWSTR pszBuff, int cchMaxBuffChars);
 HRESULT MSSTYLES_GetPropertyRect(PTHEME_PROPERTY tp, RECT *pRect);
 HRESULT MSSTYLES_GetPropertyMargins(PTHEME_PROPERTY tp, RECT *prc, MARGINS *pMargins);
+
+int UXTHEME_DarkKind(const WCHAR *app, const WCHAR *name);
+COLORREF UXTHEME_DarkColor(int kind, COLORREF color);
+COLORREF UXTHEME_DarkTextColor(int kind, COLORREF color);
+void UXTHEME_DarkBitmap(int kind, const WCHAR *name, HBITMAP bitmap, BOOL alpha);
 
 void UXINI_CloseINI(PUXINI_FILE uf);
 PUXINI_FILE UXINI_LoadINI(HMODULE hTheme, const WCHAR *name) __WINE_DEALLOC(UXINI_CloseINI);

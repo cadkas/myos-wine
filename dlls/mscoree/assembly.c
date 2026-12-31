@@ -25,7 +25,7 @@
 #include "winbase.h"
 #include "winuser.h"
 #include "winver.h"
-#include "dbghelp.h"
+#include "winternl.h"               /* MyOS (0367): ntdll knows these two as well, dbghelp.dll does not come with every .NET library */
 #include "ole2.h"
 #include "mscoree.h"
 #include "corhdr.h"
@@ -80,7 +80,7 @@ struct tagASSEMBLY
 static void* assembly_rva_to_va(ASSEMBLY *assembly, ULONG rva)
 {
     if (assembly->is_mapped_file)
-        return ImageRvaToVa(assembly->nthdr, assembly->data, rva, NULL);
+        return RtlImageRvaToVa(assembly->nthdr, (HMODULE)assembly->data, rva, NULL);
     else
         return assembly->data + rva;
 }
@@ -149,7 +149,7 @@ static HRESULT parse_pe_header(ASSEMBLY *assembly)
 {
     IMAGE_DATA_DIRECTORY *datadirs;
 
-    assembly->nthdr = ImageNtHeader(assembly->data);
+    assembly->nthdr = RtlImageNtHeader((HMODULE)assembly->data);
     if (!assembly->nthdr)
         return E_FAIL;
 

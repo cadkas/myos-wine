@@ -613,6 +613,35 @@ static LPWSTR UXTHEME_GetWindowProperty(HWND hwnd, ATOM aProp, LPWSTR pszBuffer,
     return NULL;
 }
 
+static LONG preferred_mode;
+BOOLEAN WINAPI ShouldAppsUseDarkMode(void);
+
+/* MyOS (0367): the program has said that it can be dark, this window may be, and the user wants it (build/apptest/apps/darkwin.c) */
+static BOOL wants_dark(HWND hwnd)
+{
+    if (preferred_mode != 1 && preferred_mode != 2) return FALSE;
+    if (hwnd && !GetPropW(hwnd, L"MyOSDarkAllowed")) return FALSE;
+    return ShouldAppsUseDarkMode();
+}
+
+/* popup menus are drawn by win32u, which has to know (build/apptest/apps/darkmenu.c) */
+static void tell_menus(void)
+{
+    static LONG told;
+    const LONG dark = wants_dark(NULL);
+
+    if (InterlockedExchange(&told, dark) != dark) SystemParametersInfoW(0x4d59 /* SPI_MYOS_DARK_MENUS */, dark, NULL, 0);
+}
+
+/* the scroll bars of a window's frame are dark when its other controls are: programs replace OpenNcThemeData in comctl32's import list for that, but here nobody goes that way */
+BOOL UXTHEME_DarkFrame(HWND hwnd)
+{
+    WCHAR name[256];
+
+    if (!UXTHEME_GetWindowProperty(hwnd, atSubAppName, name, ARRAY_SIZE(name))) return FALSE;
+    return !wcsnicmp(name, L"DarkMode", 8) || wants_dark(hwnd);
+}
+
 static HTHEME open_theme_data(HWND hwnd, LPCWSTR pszClassList, DWORD flags, UINT dpi)
 {
     WCHAR szAppBuff[256];
@@ -639,7 +668,23 @@ static HTHEME open_theme_data(HWND hwnd, LPCWSTR pszClassList, DWORD flags, UINT
         if(!pszUseClassList)
             pszUseClassList = pszClassList;
 
-        if (pszUseClassList)
+        if (pszUseClassList && wants_dark(hwnd) && (!pszAppName || wcsnicmp(pszAppName, L"DarkMode", 8)))
+        {
+            WCHAR dark[MAX_THEME_APP_NAME] = L"DarkMode";
+
+            if (pszAppName)
+            {
+                dark[8] = '_';
+                lstrcpynW(dark + 9, pszAppName, ARRAY_SIZE(dark) - 9);
+            }
+            hTheme = MSSTYLES_OpenThemeClass(dark, pszUseClassList, dpi);
+            if (hTheme && !((PTHEME_CLASS)hTheme)->dark)                      /* this class has none */
+            {
+                MSSTYLES_CloseThemeClass(hTheme);
+                hTheme = NULL;
+            }
+        }
+        if (pszUseClassList && !hTheme)
             hTheme = MSSTYLES_OpenThemeClass(pszAppName, pszUseClassList, dpi);
     }
     if(IsWindow(hwnd))
@@ -1254,12 +1299,40 @@ BOOL WINAPI ThemeHooksRemove(void)
 }
 
 /**********************************************************************
+ *      OpenNcThemeData                                 (UXTHEME.49)
+ *
+ * MyOS (0367): the theme for the frame of a window; what the window has for itself (GetWindowTheme) stays.  This one and the next have no names on Windows either
+ * (measured: build/apptest/apps/uxpriv.c).
+ */
+HTHEME WINAPI OpenNcThemeData(HWND hwnd, LPCWSTR classlist)
+{
+    const BOOL window = IsWindow(hwnd);
+    const HTHEME before = window ? GetWindowTheme(hwnd) : NULL, theme = OpenThemeData(hwnd, classlist);
+
+    if (window) SetPropW(hwnd, (LPCWSTR)MAKEINTATOM(atWindowTheme), before);
+    return theme;
+}
+
+/**********************************************************************
+ *      GetThemeClass                                   (UXTHEME.74)
+ */
+HRESULT WINAPI GetThemeClass(HTHEME theme, LPWSTR name, int size)
+{
+    const THEME_CLASS *class = (const THEME_CLASS *)theme;
+
+    if (!theme) return E_HANDLE;
+    if (!name || size <= 0) return E_INVALIDARG;
+    lstrcpynW(name, class->szClassName, size);
+    return lstrlenW(class->szClassName) < size ? S_OK : HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+}
+
+/**********************************************************************
  *      RefreshImmersiveColorPolicyState                  (UXTHEME.104)
  *
  */
 void WINAPI RefreshImmersiveColorPolicyState(void)
 {
-    FIXME("stub\n");
+    tell_menus();                    /* MyOS (0367): a program calls it when the user has changed the design */
 }
 
 /**********************************************************************
@@ -1289,6 +1362,7 @@ BOOLEAN WINAPI ShouldAppsUseDarkMode(void)
 {
     DWORD light_theme = TRUE, light_theme_size = sizeof(light_theme);
 
+    if (preferred_mode == 2 || preferred_mode == 3) return preferred_mode == 2;       /* MyOS (0367) */
     RegGetValueW(HKEY_CURRENT_USER,
                  L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                  L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light_theme, &light_theme_size);
@@ -1302,9 +1376,16 @@ BOOLEAN WINAPI ShouldAppsUseDarkMode(void)
  */
 BOOLEAN WINAPI AllowDarkModeForWindow(HWND hwnd, BOOLEAN allow)
 {
-    FIXME("%p %d: stub\n", hwnd, allow);
-    return FALSE;
+    /* MyOS (0367): kept for the program that asks again; the answer is what counted before */
+    const BOOLEAN before = !!GetPropW(hwnd, L"MyOSDarkAllowed");
+
+    TRACE("%p %d\n", hwnd, allow);
+    if (allow) SetPropW(hwnd, L"MyOSDarkAllowed", (HANDLE)1);
+    else RemovePropW(hwnd, L"MyOSDarkAllowed");
+    return before;
 }
+
+static LONG preferred_mode;                      /* 1 dark windows may be, 2 always dark, 3 always light */
 
 /**********************************************************************
  *      SetPreferredAppMode                             (UXTHEME.135)
@@ -1312,8 +1393,11 @@ BOOLEAN WINAPI AllowDarkModeForWindow(HWND hwnd, BOOLEAN allow)
  */
 int WINAPI SetPreferredAppMode(int app_mode)
 {
-    FIXME("%d: stub\n", app_mode);
-    return 0;
+    const int before = InterlockedExchange(&preferred_mode, app_mode);         /* (any number is kept, and the one before is the answer) */
+
+    TRACE("%d\n", app_mode);
+    tell_menus();
+    return before;
 }
 
 /**********************************************************************
@@ -1322,7 +1406,7 @@ int WINAPI SetPreferredAppMode(int app_mode)
  */
 void WINAPI FlushMenuThemes(void)
 {
-    FIXME("stub\n");
+    tell_menus();
 }
 
 /**********************************************************************
@@ -1331,6 +1415,6 @@ void WINAPI FlushMenuThemes(void)
  */
 BOOLEAN WINAPI IsDarkModeAllowedForWindow(HWND hwnd)
 {
-    FIXME("%p: stub\n", hwnd);
-    return FALSE;
+    TRACE("%p\n", hwnd);
+    return (preferred_mode == 1 || preferred_mode == 2) && GetPropW(hwnd, L"MyOSDarkAllowed");
 }

@@ -1306,6 +1306,31 @@ PVOID WINAPI DECLSPEC_HOTPATCH FlsGetValue( DWORD index )
 
 
 /***********************************************************************
+ *           FlsGetValue2   (kernelbase.@)
+ *
+ * MyOS (0367): like FlsGetValue, but the last error stays as it is.  Microsoft's C runtime asks for it.
+ */
+PVOID WINAPI FlsGetValue2( DWORD index )
+{
+    void *data;
+
+    return RtlFlsGetValue( index, &data ) ? NULL : data;
+}
+
+
+/***********************************************************************
+ *           TlsGetValue2   (kernelbase.@)
+ */
+LPVOID WINAPI TlsGetValue2( DWORD index )
+{
+    if (index < TLS_MINIMUM_AVAILABLE) return NtCurrentTeb()->TlsSlots[index];
+    index -= TLS_MINIMUM_AVAILABLE;
+    if (index >= 8 * sizeof(NtCurrentTeb()->Peb->TlsExpansionBitmapBits)) return NULL;
+    return NtCurrentTeb()->TlsExpansionSlots ? NtCurrentTeb()->TlsExpansionSlots[index] : NULL;
+}
+
+
+/***********************************************************************
  *           FlsSetValue   (kernelbase.@)
  */
 BOOL WINAPI DECLSPEC_HOTPATCH FlsSetValue( DWORD index, PVOID data )

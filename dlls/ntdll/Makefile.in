@@ -28,6 +28,7 @@ SOURCES = \
 	locale.c \
 	math.c \
 	misc.c \
+	myos_extra.c \
 	path.c \
 	printf.c \
 	process.c \

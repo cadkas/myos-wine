@@ -9,6 +9,7 @@ VER_FILEDESCRIPTION_STR = "Wine uxtheme"
 SOURCES = \
 	animation.c \
 	buffer.c \
+	dark.c \
 	dialog.c \
 	draw.c \
 	main.c \

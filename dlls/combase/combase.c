@@ -1768,6 +1768,13 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
 
     *obj = NULL;
 
+    /* MyOS (0367): the class that starts apps by their names (ApplicationActivationManager) lives in a process of Windows' shell, and programs ask for it there (CLSCTX_LOCAL_SERVER), as
+     * Microsoft's example does.  Here it is a library's. */
+    {
+        static const GUID activation_manager = {0x45ba127d, 0x10a8, 0x46ea, {0x8a, 0xb7, 0x56, 0xea, 0x90, 0x78, 0x94, 0x3c}};
+        if ((clscontext & CLSCTX_LOCAL_SERVER) && IsEqualCLSID(rclsid, &activation_manager)) clscontext |= CLSCTX_INPROC_SERVER;
+    }
+
     if (!(apt = apartment_get_current_or_mta()))
     {
         ERR("apartment not initialised\n");

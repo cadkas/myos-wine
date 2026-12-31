@@ -142,9 +142,10 @@ static RTL_USER_PROCESS_PARAMETERS *create_process_params( const WCHAR *filename
                                                            const STARTUPINFOW *startup )
 {
     RTL_USER_PROCESS_PARAMETERS *params;
-    UNICODE_STRING imageW, curdirW, cmdlineW, titleW, desktopW, runtimeW, newdirW;
+    UNICODE_STRING imageW, curdirW, cmdlineW, titleW, desktopW, runtimeW, newdirW, dlldirW;
     WCHAR imagepath[MAX_PATH];
     WCHAR *envW = env;
+    NTSTATUS status;
 
     if (!GetLongPathNameW( filename, imagepath, MAX_PATH )) lstrcpynW( imagepath, filename, MAX_PATH );
     if (!GetFullPathNameW( imagepath, MAX_PATH, imagepath, NULL )) lstrcpynW( imagepath, filename, MAX_PATH );
@@ -176,9 +177,21 @@ static RTL_USER_PROCESS_PARAMETERS *create_process_params( const WCHAR *filename
     RtlInitUnicodeString( &desktopW, startup->lpDesktop );
     runtimeW.Buffer = (WCHAR *)startup->lpReserved2;
     runtimeW.Length = runtimeW.MaximumLength = startup->cbReserved2;
-    if (RtlCreateProcessParametersEx( &params, &imageW, NULL, cur_dir ? &curdirW : NULL,
-                                      &cmdlineW, envW, &titleW, &desktopW,
-                                      NULL, &runtimeW, PROCESS_PARAMS_FLAG_NORMALIZED ))
+    /* MyOS (0367): the folder named with SetDllDirectory counts in the child, too (build/apptest/apps/dlldirkid.c); the empty name, which leaves out the current folder, does not */
+    dlldirW.Buffer = NULL;
+    dlldirW.Length = dlldirW.MaximumLength = 0;
+    LdrGetDllDirectory( &dlldirW );
+    if (dlldirW.Length > sizeof(WCHAR) && (dlldirW.Buffer = HeapAlloc( GetProcessHeap(), 0, dlldirW.Length )))
+    {
+        dlldirW.MaximumLength = dlldirW.Length;
+        if (LdrGetDllDirectory( &dlldirW )) dlldirW.Length = 0;
+    }
+    else dlldirW.Length = 0;
+    status = RtlCreateProcessParametersEx( &params, &imageW, dlldirW.Length ? &dlldirW : NULL, cur_dir ? &curdirW : NULL,
+                                           &cmdlineW, envW, &titleW, &desktopW,
+                                           NULL, &runtimeW, PROCESS_PARAMS_FLAG_NORMALIZED );
+    HeapFree( GetProcessHeap(), 0, dlldirW.Buffer );
+    if (status)
     {
         RtlFreeUnicodeString( &newdirW );
         if (envW != env) RtlFreeHeap( GetProcessHeap(), 0, envW );

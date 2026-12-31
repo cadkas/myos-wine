@@ -178,6 +178,7 @@
 @ cdecl __unDName(ptr str long ptr ptr long)
 @ cdecl __unDNameEx(ptr str long ptr ptr ptr long)
 @ cdecl __uncaught_exception()
+@ cdecl __uncaught_exceptions()
 @ cdecl __wcserror(wstr)
 @ cdecl __wcserror_s(ptr long wstr)
 @ stub __wcsncnt
@@ -1213,6 +1214,7 @@
 @ cdecl _o__mbsnbcat_s(str long ptr long) _mbsnbcat_s
 @ cdecl _o__mbsnbcat_s_l(str long ptr long ptr) _mbsnbcat_s_l
 @ cdecl _o__mbsnbcmp(str str long) _mbsnbcmp
+@ cdecl _o__mbsnbcmp_l(str str long ptr) _mbsnbcmp_l
 @ cdecl _o_mbsnbcmp_l(str str long ptr) _mbsnbcmp_l
 @ cdecl _o__mbsnbcnt(ptr long) _mbsnbcnt
 @ cdecl _o__mbsnbcnt_l(ptr long ptr) _mbsnbcnt_l
@@ -1610,6 +1612,7 @@
 @ cdecl _o_exp2l(double) exp2
 @ cdecl -arch=!i386 _o_expf(float) expf
 @ cdecl _o_fabs(double) fabs
+@ cdecl -arch=!i386 _o_fabsf(float) fabsf
 @ cdecl _o_fclose(ptr) fclose
 @ cdecl _o_feof(ptr) feof
 @ cdecl _o_ferror(ptr) ferror
@@ -2284,7 +2287,7 @@
 @ cdecl expm1f(float)
 @ cdecl expm1l(double) expm1
 @ cdecl fabs(double)
-@ cdecl -arch=arm,arm64 fabsf(float)
+@ cdecl -arch=!i386 fabsf(float)
 @ cdecl fclose(ptr)
 @ cdecl fdim(double double)
 @ cdecl fdimf(float float)

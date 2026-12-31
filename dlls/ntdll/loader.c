@@ -2388,6 +2388,13 @@ static NTSTATUS build_module( LPCWSTR load_path, const UNICODE_STRING *nt_name, 
     if (id) wm->id = *id;
     if (image_info->LoaderFlags) wm->ldr.Flags |= LDR_COR_IMAGE;
     if (image_info->ComPlusILOnly) wm->ldr.Flags |= LDR_COR_ILONLY;
+    /* MyOS (0367): Windows maps a library that holds nothing but .NET code and does nothing more: no mscoree.dll, no entry point (build/apptest/apps/ilload.c) */
+    if (image_info->ComPlusILOnly && (nt->FileHeader.Characteristics & IMAGE_FILE_DLL))
+    {
+        wm->ldr.EntryPoint = NULL;
+        if (!(flags & LDR_DONT_RESOLVE_REFS)) wm->ldr.Flags &= ~LDR_DONT_RESOLVE_REFS;
+        flags |= LDR_DONT_RESOLVE_REFS;                                 /* nothing to do for the imports below */
+    }
     if (redirected) wm->ldr.Flags |= LDR_REDIRECTED;
     wm->system = system;
 
@@ -2786,8 +2793,8 @@ static NTSTATUS get_dll_load_path( LPCWSTR module, LPCWSTR dll_dir, ULONG safe_m
 
     if (package_path_len) p = append_path( p, package_path, package_path_len - 1 );
     p = append_path( p, module, mod_end - module );
-    if (dll_dir) p = append_path( p, dll_dir, -1 );
-    else if (!safe_mode) p = append_path( p, L".", -1 );
+    if (dll_dir && dll_dir[0]) p = append_path( p, dll_dir, -1 );       /* MyOS (0367): (an empty name leaves out the current folder and puts nothing in its place) */
+    else if (!dll_dir && !safe_mode) p = append_path( p, L".", -1 );
     p = append_path( p, system_path, -1 );
     if (!dll_dir && safe_mode) p = append_path( p, L".", -1 );
 
@@ -4707,7 +4714,13 @@ void loader_init( CONTEXT *context, void **entry )
 
         init_package_path();        /* MyOS */
         default_load_path = peb->ProcessParameters->DllPath.Buffer;
-        if (!default_load_path || package_path_len)
+        /* MyOS (0367): a folder alone is not the kernel's list but what the creator named with SetDllDirectory: it counts in the child, too (build/apptest/apps/dlldirkid.c) */
+        if (default_load_path && default_load_path[0] && !wcschr( default_load_path, ';' ))
+        {
+            LdrSetDllDirectory( &peb->ProcessParameters->DllPath );
+            get_dll_load_path( peb->ProcessParameters->ImagePathName.Buffer, dll_directory.Buffer, dll_safe_mode, &default_load_path );
+        }
+        else if (!default_load_path || package_path_len)
             get_dll_load_path( peb->ProcessParameters->ImagePathName.Buffer, NULL, dll_safe_mode, &default_load_path );
 
         if (NtCurrentTeb()->WowTebOffset) init_wow64( context );
@@ -4944,7 +4957,7 @@ NTSTATUS WINAPI LdrSetDllDirectory( const UNICODE_STRING *dir )
     UNICODE_STRING new;
 
     if (!dir->Buffer) RtlInitUnicodeString( &new, NULL );
-    else if ((status = RtlDuplicateUnicodeString( 1, dir, &new ))) return status;
+    else if ((status = RtlDuplicateUnicodeString( 3, dir, &new ))) return status;        /* MyOS (0367) (3: an empty name stays one) */
 
     RtlEnterCriticalSection( &dlldir_section );
     RtlFreeUnicodeString( &dll_directory );
@@ -5055,7 +5068,7 @@ NTSTATUS WINAPI LdrGetDllPath( PCWSTR module, ULONG flags, PWSTR *path, PWSTR *u
     }
     else
     {
-        const WCHAR *dlldir = dll_directory.Length ? dll_directory.Buffer : NULL;
+        const WCHAR *dlldir = dll_directory.Buffer;                     /* MyOS (0367): L"" after SetDllDirectory("") (build/apptest/apps/dlldirkid.c) */
         if (!(flags & LOAD_WITH_ALTERED_SEARCH_PATH) || !wcschr( module, L'\\' ))
             module = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
         status = get_dll_load_path( module, dlldir, dll_safe_mode, path );

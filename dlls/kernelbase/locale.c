@@ -6401,7 +6401,15 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetTimeZoneInformationForYear( USHORT year,
         !RegOpenKeyExW( key, L"Dynamic DST", 0, KEY_ALL_ACCESS, &dst_key ))
     {
         WCHAR yearW[16];
-        swprintf( yearW, ARRAY_SIZE(yearW), L"%u", year );
+        int wanted = (short)year;
+        DWORD end;
+
+        /* MyOS (0367): the years before the list are as its first one, those after it as its last one (measured on Windows 11: build/apptest/apps/tzyear.c) */
+        count = sizeof(end);
+        if (!RegQueryValueExW( dst_key, L"FirstEntry", NULL, NULL, (BYTE *)&end, &count ) && wanted < (int)end) wanted = end;
+        count = sizeof(end);
+        if (!RegQueryValueExW( dst_key, L"LastEntry", NULL, NULL, (BYTE *)&end, &count ) && wanted > (int)end) wanted = end;
+        swprintf( yearW, ARRAY_SIZE(yearW), L"%d", wanted );
         count = sizeof(data);
         ret = RegQueryValueExW( dst_key, yearW, NULL, NULL, (BYTE *)&data, &count );
         RegCloseKey( dst_key );
@@ -7393,6 +7401,109 @@ BOOL WINAPI DECLSPEC_HOTPATCH TzSpecificLocalTimeToSystemTime( const TIME_ZONE_I
         return FALSE;
     }
     return FileTimeToSystemTime( (FILETIME *)&ft, system );
+}
+
+
+/* MyOS (0367): the rules of a zone in one year.  File managers convert every date they show: the last ones are kept (the rules a zone has in the registry stay as they are). */
+static BOOL zone_in_year( const DYNAMIC_TIME_ZONE_INFORMATION *zone, int year, TIME_ZONE_INFORMATION *rules )
+{
+    static struct { WCHAR name[ARRAY_SIZE(zone->TimeZoneKeyName)]; int year; BOOL fixed; TIME_ZONE_INFORMATION rules; } kept[16];
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static unsigned int next;
+    const BOOL fixed = !!zone->DynamicDaylightTimeDisabled;
+    unsigned int i;
+
+    RtlAcquireSRWLockShared( &lock );
+    for (i = 0; i < ARRAY_SIZE(kept); i++)
+        if (kept[i].year == year && kept[i].fixed == fixed && *kept[i].name && !wcsncmp( kept[i].name, zone->TimeZoneKeyName, ARRAY_SIZE(kept[i].name) )) break;
+    if (i < ARRAY_SIZE(kept)) *rules = kept[i].rules;
+    RtlReleaseSRWLockShared( &lock );
+    if (i < ARRAY_SIZE(kept)) return TRUE;
+
+    if (!GetTimeZoneInformationForYear( year, (DYNAMIC_TIME_ZONE_INFORMATION *)zone, rules )) return FALSE;
+    RtlAcquireSRWLockExclusive( &lock );
+    i = next++ % ARRAY_SIZE(kept);
+    lstrcpynW( kept[i].name, zone->TimeZoneKeyName, ARRAY_SIZE(kept[i].name) );
+    kept[i].year = year;
+    kept[i].fixed = fixed;
+    kept[i].rules = *rules;
+    RtlReleaseSRWLockExclusive( &lock );
+    return TRUE;
+}
+
+
+/***********************************************************************
+ *	SystemTimeToTzSpecificLocalTimeEx   (kernelbase.@)
+ *
+ * MyOS (0367): with the rules the zone had in that year.  Only the name of the zone counts, its other members do not.  Measured: build/apptest/apps/tzyear.c.
+ */
+BOOL WINAPI DECLSPEC_HOTPATCH SystemTimeToTzSpecificLocalTimeEx( const DYNAMIC_TIME_ZONE_INFORMATION *zone,
+                                                                 const SYSTEMTIME *system, SYSTEMTIME *local )
+{
+    DYNAMIC_TIME_ZONE_INFORMATION own;
+    TIME_ZONE_INFORMATION rules;
+    SYSTEMTIME time;
+    int year;
+
+    if (!zone)
+    {
+        if (GetDynamicTimeZoneInformation( &own ) == TIME_ZONE_ID_INVALID) return FALSE;
+        zone = &own;
+    }
+    /* a year begins when the clocks show it that still go by the year before */
+    for (year = system->wYear - 1; year <= system->wYear + 1; year++)
+    {
+        if (!zone_in_year( zone, year, &rules )) return FALSE;
+        if (!SystemTimeToTzSpecificLocalTime( &rules, system, &time )) return FALSE;
+        if (time.wYear <= year) break;
+    }
+    *local = time;
+    return TRUE;
+}
+
+
+/***********************************************************************
+ *	TzSpecificLocalTimeToSystemTimeEx   (kernelbase.@)
+ */
+BOOL WINAPI DECLSPEC_HOTPATCH TzSpecificLocalTimeToSystemTimeEx( const DYNAMIC_TIME_ZONE_INFORMATION *zone,
+                                                                 const SYSTEMTIME *local, SYSTEMTIME *system )
+{
+    DYNAMIC_TIME_ZONE_INFORMATION own;
+    TIME_ZONE_INFORMATION rules, before;
+    const SYSTEMTIME *start = &rules.DaylightDate;
+    LARGE_INTEGER wanted, utc, shown;
+    SYSTEMTIME time, back;
+    LONGLONG offset, gap;
+
+    if (!zone)
+    {
+        if (GetDynamicTimeZoneInformation( &own ) == TIME_ZONE_ID_INVALID) return FALSE;
+        zone = &own;
+    }
+    if (!zone_in_year( zone, local->wYear, &rules )) return FALSE;
+    if (!TzSpecificLocalTimeToSystemTime( &rules, local, &time ) || !SystemTimeToTzSpecificLocalTime( &rules, &time, &back )) return FALSE;
+    SystemTimeToFileTime( local, (FILETIME *)&wanted );
+    SystemTimeToFileTime( &time, (FILETIME *)&utc );
+    SystemTimeToFileTime( &back, (FILETIME *)&shown );
+    offset = utc.QuadPart - wanted.QuadPart;
+    /* A time that was left out when the clocks were put forward counts by the clocks of before - unless the year begins with that. */
+    if (start->wMonth != 1 || start->wDay != 1 || start->wHour || start->wMinute)
+    {
+        if (shown.QuadPart != wanted.QuadPart)
+        {
+            const LONGLONG daylight = (rules.Bias + rules.DaylightBias) * (LONGLONG)600000000;
+            offset = offset == daylight ? (rules.Bias + rules.StandardBias) * (LONGLONG)600000000 : daylight;
+        }
+        /* (Samoa left out a whole day, when it went to the other side of the date line with the year 2012) */
+        if (local->wMonth == 1 && local->wDay == 1 && zone_in_year( zone, local->wYear - 1, &before ) && TzSpecificLocalTimeToSystemTime( &before, local, &time ))
+        {
+            SystemTimeToFileTime( &time, (FILETIME *)&utc );
+            gap = utc.QuadPart - wanted.QuadPart - offset;
+            if ((local->wHour * 60 + local->wMinute) * (LONGLONG)600000000 < gap) offset += gap;
+        }
+    }
+    utc.QuadPart = wanted.QuadPart + offset;
+    return FileTimeToSystemTime( (FILETIME *)&utc, system );
 }
 
 

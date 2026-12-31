@@ -38,7 +38,7 @@
 46 stub -noname ClassicAdjustWindowRectEx
 47 stdcall DrawThemeBackgroundEx(ptr ptr long long ptr ptr)
 48 stub -noname GetThemeParseErrorInfo
-49 stub @
+49 stdcall -noname OpenNcThemeData(ptr wstr)
 60 stub -noname CreateThemeDataFromObjects
 61 stdcall OpenThemeDataEx(ptr wstr long)
 62 stub -noname ServerClearStockObjects
@@ -135,7 +135,7 @@
 69 stub -noname ordinal_69
 72 stub -noname ordinal_72
 73 stub -noname ordinal_73
-74 stub -noname ordinal_74
+74 stdcall -noname GetThemeClass(ptr ptr long)
 75 stub -noname ordinal_75
 76 stub -noname ordinal_76
 77 stub -noname ordinal_77

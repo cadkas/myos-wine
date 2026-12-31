@@ -28,6 +28,8 @@
 
 typedef HANDLE HTHEMEFILE;
 
+BOOL UXTHEME_DarkFrame(HWND hwnd);            /* MyOS (0367) */
+
 /**********************************************************************
  *              EnumThemeProc
  *

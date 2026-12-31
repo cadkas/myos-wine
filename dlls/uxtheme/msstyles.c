@@ -198,7 +198,7 @@ void MSSTYLES_CloseThemeFile(PTHEME_FILE tf)
                 while(tf->classes) {
                     PTHEME_CLASS pcls = tf->classes;
                     tf->classes = pcls->next;
-                    while(pcls->partstate) {
+                    while(pcls->partstate && !pcls->dark) {
                         PTHEME_PARTSTATE ps = pcls->partstate;
 
                         while(ps->properties) {
@@ -416,6 +416,29 @@ static BOOL MSSTYLES_ParseIniSectionName(LPCWSTR lpSection, DWORD dwLen, LPWSTR 
  * RETURNS
  *  The class found, or NULL
  */
+static PTHEME_CLASS MSSTYLES_FindClass(PTHEME_FILE tf, LPCWSTR pszAppName, LPCWSTR pszClassName);
+
+/* MyOS (0367): the dark kind of a class is made when somebody asks for it the first time */
+static PTHEME_CLASS MSSTYLES_AddDarkClass(PTHEME_FILE tf, LPCWSTR app, LPCWSTR name)
+{
+    const int kind = UXTHEME_DarkKind(app, name);
+    const WCHAR *usual = wcschr(app, '_');
+    PTHEME_CLASS base = NULL, cur;
+
+    if (!kind) return NULL;
+    if (usual) base = MSSTYLES_FindClass(tf, usual + 1, name);
+    if (!base && usual) base = MSSTYLES_FindClass(tf, L"Explorer", name);        /* lists in an ItemsView look like the Explorer's */
+    if (!base) base = MSSTYLES_FindClass(tf, NULL, name);
+    if (!base || !(cur = malloc(sizeof(*cur)))) return NULL;
+    *cur = *base;
+    cur->refcount = 0;
+    cur->dark = kind;
+    lstrcpynW(cur->szAppName, app, ARRAY_SIZE(cur->szAppName));
+    do cur->next = tf->classes;
+    while (InterlockedCompareExchangePointer((void **)&tf->classes, cur, cur->next) != cur->next);
+    return cur;
+}
+
 static PTHEME_CLASS MSSTYLES_FindClass(PTHEME_FILE tf, LPCWSTR pszAppName, LPCWSTR pszClassName)
 {
     PTHEME_CLASS cur = tf->classes;
@@ -430,7 +453,7 @@ static PTHEME_CLASS MSSTYLES_FindClass(PTHEME_FILE tf, LPCWSTR pszAppName, LPCWS
         }
         cur = cur->next;
     }
-    return NULL;
+    return pszAppName && !wcsnicmp(pszAppName, L"DarkMode", 8) ? MSSTYLES_AddDarkClass(tf, pszAppName, pszClassName) : NULL;
 }
 
 /***********************************************************************
@@ -460,6 +483,7 @@ static PTHEME_CLASS MSSTYLES_AddClass(PTHEME_FILE tf, LPCWSTR pszAppName, LPCWST
     cur->next = tf->classes;
     cur->partstate = NULL;
     cur->overrides = NULL;
+    cur->dark = 0;
     tf->classes = cur;
     return cur;
 }
@@ -1324,6 +1348,13 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
         if(*tmp == '/') *tmp = '_';
         if(*tmp == '.') *tmp = '_';
     } while(*tmp++);
+    if (tc->dark && lstrlenW(szFile) < ARRAY_SIZE(szFile) - 2)        /* MyOS (0367): kept under a name of its own */
+    {
+        tmp = szFile + lstrlenW(szFile);
+        tmp[0] = '*';
+        tmp[1] = '0' + tc->dark;
+        tmp[2] = 0;
+    }
 
     /* Try to locate in list of loaded images */
     img = tc->tf->images;
@@ -1341,8 +1372,14 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
     }
     /* Not found? Load from resources */
     img = malloc(sizeof(*img));
+    if ((tmp = wcschr(szFile, '*'))) *tmp = 0;
     img->image = LoadImageW(tc->hTheme, szFile, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
     prepare_alpha (img->image, hasAlpha, &has_default);
+    if (tmp)
+    {
+        *tmp = '*';
+        UXTHEME_DarkBitmap(tc->dark, wcslwr(szFile), img->image, *hasAlpha);
+    }
     img->hasAlpha = *hasAlpha;
     img->hasDefaultTransparentColour = has_default;
     if (hasDefaultTransparentColour)

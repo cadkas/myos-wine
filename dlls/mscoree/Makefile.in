@@ -1,5 +1,5 @@
 MODULE    = mscoree.dll
-IMPORTS   = dbghelp uuid shell32 advapi32 ole32 oleaut32 shlwapi
+IMPORTS   = uuid shell32 advapi32 ole32 oleaut32 shlwapi
 
 EXTRADLLFLAGS = -Wb,--prefer-native
 

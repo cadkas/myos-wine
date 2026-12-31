@@ -828,6 +828,18 @@ BOOL CDECL __uncaught_exception(void)
     return msvcrt_get_thread_data()->processing_throw != 0;
 }
 
+#if _MSVCR_VER >= 140
+/******************************************************************
+ *		__uncaught_exceptions (UCRTBASE.@)
+ *
+ * MyOS (0367): how many.  Programs that need nothing but Windows' own ucrtbase.dll take it from there, not from vcruntime140.dll.
+ */
+int CDECL __uncaught_exceptions(void)
+{
+    return msvcrt_get_thread_data()->processing_throw;
+}
+#endif
+
 /*********************************************************************
  *              _fpieee_flt (MSVCRT.@)
  */

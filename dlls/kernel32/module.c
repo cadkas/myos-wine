@@ -96,6 +96,7 @@ DWORD WINAPI GetDllDirectoryW( DWORD buf_len, LPWSTR buffer )
     status = LdrGetDllDirectory( &str );
     if (status == STATUS_BUFFER_TOO_SMALL) status = STATUS_SUCCESS;
     if (!set_ntstatus( status )) return 0;
+    SetLastError( ERROR_SUCCESS );  /* MyOS (0367): 0 can mean that none is set */
     return str.Length / sizeof(WCHAR);
 }
 
@@ -116,12 +117,31 @@ BOOL WINAPI SetDllDirectoryA( LPCSTR dir )
 
 
 /****************************************************************************
+ *              BaseSetLastNTError   (KERNEL32.@)
+ *
+ * MyOS (0367): the last error from an NTSTATUS
+ */
+DWORD WINAPI BaseSetLastNTError( NTSTATUS status )
+{
+    DWORD error = RtlNtStatusToDosError( status );
+
+    SetLastError( error );
+    return error;
+}
+
+
+/****************************************************************************
  *              SetDllDirectoryW   (KERNEL32.@)
  */
 BOOL WINAPI SetDllDirectoryW( LPCWSTR dir )
 {
     UNICODE_STRING str;
 
+    if (dir && wcschr( dir, ';' ))  /* MyOS (0367): one folder only, as on Windows */
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
     RtlInitUnicodeString( &str, dir );
     return set_ntstatus( LdrSetDllDirectory( &str ));
 }

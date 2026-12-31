@@ -64,7 +64,19 @@ HRESULT WINAPI GetThemeColor(HTHEME hTheme, int iPartId, int iStateId,
         return E_HANDLE;
 
     if(!(tp = MSSTYLES_FindProperty(hTheme, iPartId, iStateId, TMT_COLOR, iPropId)))
-        return E_PROP_ID_UNSUPPORTED;
+    {
+        if (iPropId != TMT_TEXTCOLOR || !((PTHEME_CLASS)hTheme)->dark) return E_PROP_ID_UNSUPPORTED;
+        *pColor = UXTHEME_DarkTextColor(((PTHEME_CLASS)hTheme)->dark, CLR_NONE);        /* MyOS (0367): a dark kind says it always */
+        return S_OK;
+    }
+    if (((PTHEME_CLASS)hTheme)->dark && iPropId != TMT_TRANSPARENTCOLOR &&
+        (wcsicmp(((PTHEME_CLASS)hTheme)->szClassName, L"Menu") || iPartId > MENU_BARITEM || iPartId < MENU_BARBACKGROUND))      /* (the bar of a window stays light) */
+    {
+        const int kind = ((PTHEME_CLASS)hTheme)->dark;
+        HRESULT hr = MSSTYLES_GetPropertyColor(tp, pColor);
+        if (SUCCEEDED(hr)) *pColor = iPropId == TMT_TEXTCOLOR ? UXTHEME_DarkTextColor(kind, *pColor) : UXTHEME_DarkColor(kind, *pColor);
+        return hr;
+    }
     return MSSTYLES_GetPropertyColor(tp, pColor);
 }
 

@@ -44,7 +44,7 @@ void WINAPI UXTHEME_ScrollBarDraw(HWND hwnd, HDC dc, INT bar, enum SCROLL_HITTES
     if (bar == SB_CTL)
         theme = GetWindowTheme(hwnd);
     else
-        theme = OpenThemeDataForDpi(NULL, WC_SCROLLBARW, GetDpiForWindow(hwnd));
+        theme = OpenThemeDataForDpi(NULL, UXTHEME_DarkFrame(hwnd) ? L"DarkMode_Explorer::ScrollBar" : WC_SCROLLBARW, GetDpiForWindow(hwnd));    /* MyOS (0367) */
 
     if (!theme)
     {
