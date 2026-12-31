@@ -380,6 +380,17 @@ static BOOL format_supported(const D2D1_PIXEL_FORMAT *format)
         {DXGI_FORMAT_B8G8R8X8_UNORM,        D2D1_ALPHA_MODE_IGNORE       },
         {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,   D2D1_ALPHA_MODE_PREMULTIPLIED},
         {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,   D2D1_ALPHA_MODE_IGNORE       },
+        /* MyOS (0289): these, too (measured) */
+        {DXGI_FORMAT_R10G10B10A2_UNORM,     D2D1_ALPHA_MODE_PREMULTIPLIED},
+        {DXGI_FORMAT_R10G10B10A2_UNORM,     D2D1_ALPHA_MODE_IGNORE       },
+        {DXGI_FORMAT_R8G8_UNORM,            D2D1_ALPHA_MODE_IGNORE       },
+        {DXGI_FORMAT_R8_UNORM,              D2D1_ALPHA_MODE_IGNORE       },
+        {DXGI_FORMAT_BC1_UNORM,             D2D1_ALPHA_MODE_PREMULTIPLIED},
+        {DXGI_FORMAT_BC1_UNORM,             D2D1_ALPHA_MODE_IGNORE       },
+        {DXGI_FORMAT_BC2_UNORM,             D2D1_ALPHA_MODE_PREMULTIPLIED},
+        {DXGI_FORMAT_BC2_UNORM,             D2D1_ALPHA_MODE_IGNORE       },
+        {DXGI_FORMAT_BC3_UNORM,             D2D1_ALPHA_MODE_PREMULTIPLIED},
+        {DXGI_FORMAT_BC3_UNORM,             D2D1_ALPHA_MODE_IGNORE       },
     };
 
     for (i = 0; i < ARRAY_SIZE(supported_formats); ++i)
@@ -390,6 +401,17 @@ static BOOL format_supported(const D2D1_PIXEL_FORMAT *format)
     }
 
     return FALSE;
+}
+
+/* MyOS (0289) */
+BOOL d2d_bitmap_format_supported(DXGI_FORMAT format)
+{
+    D2D1_PIXEL_FORMAT f = {format, D2D1_ALPHA_MODE_IGNORE};
+
+    if (format_supported(&f))
+        return TRUE;
+    f.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    return format_supported(&f);
 }
 
 static void d2d_bitmap_init(struct d2d_bitmap *bitmap, struct d2d_device_context *context,

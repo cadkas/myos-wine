@@ -1724,3 +1724,31 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
         d2d_settings_init();
     return TRUE;
 }
+
+/* MyOS (0289): the four points inside of a patch whose edge has twelve (Win2D asks for it by its number, 13) */
+void WINAPI D2D1GetGradientMeshInteriorPointsFromCoonsPatch(const D2D1_POINT_2F *p0, const D2D1_POINT_2F *p1,
+        const D2D1_POINT_2F *p2, const D2D1_POINT_2F *p3, const D2D1_POINT_2F *p4, const D2D1_POINT_2F *p5,
+        const D2D1_POINT_2F *p6, const D2D1_POINT_2F *p7, const D2D1_POINT_2F *p8, const D2D1_POINT_2F *p9,
+        const D2D1_POINT_2F *p10, const D2D1_POINT_2F *p11, D2D1_POINT_2F *t11, D2D1_POINT_2F *t12, D2D1_POINT_2F *t21,
+        D2D1_POINT_2F *t22)
+{
+    /* the weights are those of Windows 11, in 81ths, going round from the corner next to the point */
+    static const float weight[12] = {-4.0f, 24.0f, 12.0f, -8.0f, 12.0f, 6.0f, -7.0f, 6.0f, 12.0f, -8.0f, 12.0f, 24.0f};
+    const D2D1_POINT_2F *p[12] = {p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11};
+    static const unsigned int corner[4] = {0, 3, 9, 6};
+    D2D1_POINT_2F *t[4] = {t11, t12, t21, t22}, sum;
+    unsigned int i, k;
+
+    TRACE("%p.\n", p0);
+
+    for (i = 0; i < 4; ++i)
+    {
+        for (k = 0, sum.x = sum.y = 0.0f; k < 12; ++k)
+        {
+            sum.x += p[(corner[i] + k) % 12]->x * weight[k];
+            sum.y += p[(corner[i] + k) % 12]->y * weight[k];
+        }
+        t[i]->x = sum.x / 81.0f;
+        t[i]->y = sum.y / 81.0f;
+    }
+}

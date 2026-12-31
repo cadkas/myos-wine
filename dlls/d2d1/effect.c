@@ -940,6 +940,7 @@ struct d2d_effect_impl
 {
     ID2D1EffectImpl ID2D1EffectImpl_iface;
     LONG refcount;
+    void (*cleanup)(void *properties);          /* MyOS (0289): for those that hold memory or objects */
 
     /* Followed by properties block, its size and format depends on particular effect. */
 };
@@ -978,7 +979,11 @@ static ULONG STDMETHODCALLTYPE d2d_effect_impl_Release(ID2D1EffectImpl *iface)
     LONG refcount = InterlockedDecrement(&effect->refcount);
 
     if (!refcount)
+    {
+        if (effect->cleanup)
+            effect->cleanup(effect + 1);
         free(effect);
+    }
 
     return refcount;
 }
@@ -1101,6 +1106,104 @@ static HRESULT effect_impl_prop_set_helper(void *prop_data, D2D1_PROPERTY_TYPE p
 
 #define BINDING_RW(name, prop) name##_##prop##_set, name##_##prop##_get
 
+/* MyOS (0289): a number (or each of several) beyond its limits becomes the limit, as on Windows */
+#define EFFECT_PROPERTY_LIMITED(name, prop, type, ctype, low, high) \
+    static HRESULT __stdcall name##_##prop##_set(IUnknown *iface, const BYTE *data, UINT32 data_size) \
+    { \
+        struct d2d_effect_impl *effect = impl_from_ID2D1EffectImpl((ID2D1EffectImpl *)iface); \
+        struct name##_properties *props = (struct name##_properties *)(effect + 1); \
+        ctype *v = (ctype *)&props->prop; \
+        unsigned int i; \
+        HRESULT hr; \
+\
+        if (FAILED(hr = effect_impl_prop_set_helper(v, D2D1_PROPERTY_TYPE_##type, data, data_size))) \
+            return hr; \
+        for (i = 0; i < data_size / sizeof(*v); ++i) \
+            v[i] = v[i] < (low) ? (low) : v[i] > (high) ? (high) : v[i]; \
+        return S_OK; \
+    } \
+    EFFECT_PROPERTY_GET(name, prop, type)
+
+static HRESULT effect_impl_blob_set(struct d2d_effect_blob *blob, const BYTE *data, UINT32 size)
+{
+    BYTE *copy;
+
+    if (!(copy = malloc(size + 1)))
+        return E_OUTOFMEMORY;
+    if (size)
+        memcpy(copy, data, size);
+    free(blob->data);
+    blob->data = copy;
+    blob->size = size;
+    return S_OK;
+}
+
+static HRESULT effect_impl_blob_get(const struct d2d_effect_blob *blob, BYTE *data, UINT32 size, UINT32 *actual_size)
+{
+    if (actual_size)
+        *actual_size = blob->size;
+    if (data && size)
+    {
+        if (size < blob->size)
+            return E_NOT_SUFFICIENT_BUFFER;
+        if (!blob->data)
+            return E_INVALIDARG;
+        memcpy(data, blob->data, blob->size);
+    }
+    return S_OK;
+}
+
+static HRESULT effect_impl_object_set(IUnknown **object, const BYTE *data, UINT32 size)
+{
+    IUnknown *old = *object;
+
+    if (size != sizeof(*object))
+        return E_INVALIDARG;
+    memcpy(object, data, sizeof(*object));
+    if (*object)
+        IUnknown_AddRef(*object);
+    if (old)
+        IUnknown_Release(old);
+    return S_OK;
+}
+
+static HRESULT effect_impl_object_get(IUnknown *object, BYTE *data, UINT32 size, UINT32 *actual_size)
+{
+    if (actual_size)
+        *actual_size = sizeof(object);
+    if (data && size)
+    {
+        if (size < sizeof(object))
+            return E_NOT_SUFFICIENT_BUFFER;
+        memcpy(data, &object, sizeof(object));
+        if (object)
+            IUnknown_AddRef(object);
+    }
+    return S_OK;
+}
+
+#define EFFECT_PROPERTIES(name, iface) ((struct name##_properties *)(impl_from_ID2D1EffectImpl((ID2D1EffectImpl *)iface) + 1))
+#define EFFECT_BLOB_GET(name, prop) \
+    static HRESULT __stdcall name##_##prop##_get(const IUnknown *iface, BYTE *data, UINT32 data_size, UINT32 *actual_size) \
+    { \
+        return effect_impl_blob_get(&EFFECT_PROPERTIES(name, iface)->prop, data, data_size, actual_size); \
+    }
+#define EFFECT_BLOB_RW(name, prop) \
+    static HRESULT __stdcall name##_##prop##_set(IUnknown *iface, const BYTE *data, UINT32 data_size) \
+    { \
+        return effect_impl_blob_set(&EFFECT_PROPERTIES(name, iface)->prop, data, data_size); \
+    } \
+    EFFECT_BLOB_GET(name, prop)
+#define EFFECT_OBJECT_RW(name, prop) \
+    static HRESULT __stdcall name##_##prop##_set(IUnknown *iface, const BYTE *data, UINT32 data_size) \
+    { \
+        return effect_impl_object_set(&EFFECT_PROPERTIES(name, iface)->prop, data, data_size); \
+    } \
+    static HRESULT __stdcall name##_##prop##_get(const IUnknown *iface, BYTE *data, UINT32 data_size, UINT32 *actual_size) \
+    { \
+        return effect_impl_object_get(EFFECT_PROPERTIES(name, iface)->prop, data, data_size, actual_size); \
+    }
+
 static const WCHAR _2d_affine_transform_description[] =
 L"<?xml version='1.0'?>                                                      \
   <Effect>                                                                   \
@@ -1128,7 +1231,7 @@ struct _2d_affine_transform_properties
 EFFECT_PROPERTY_RW(_2d_affine_transform, interpolation_mode, ENUM)
 EFFECT_PROPERTY_RW(_2d_affine_transform, border_mode, ENUM)
 EFFECT_PROPERTY_RW(_2d_affine_transform, transform_matrix, MATRIX_3X2)
-EFFECT_PROPERTY_RW(_2d_affine_transform, sharpness, FLOAT)
+EFFECT_PROPERTY_LIMITED(_2d_affine_transform, sharpness, FLOAT, float, 0.0f, 1.0f)
 
 static const D2D1_PROPERTY_BINDING _2d_affine_transform_bindings[] =
 {
@@ -1183,7 +1286,7 @@ struct _3d_perspective_transform_properties
 
 EFFECT_PROPERTY_RW(_3d_perspective_transform, interpolation_mode, ENUM)
 EFFECT_PROPERTY_RW(_3d_perspective_transform, border_mode, ENUM)
-EFFECT_PROPERTY_RW(_3d_perspective_transform, depth, FLOAT)
+EFFECT_PROPERTY_LIMITED(_3d_perspective_transform, depth, FLOAT, float, 0.0f, FLT_MAX)
 EFFECT_PROPERTY_RW(_3d_perspective_transform, perspective_origin, VECTOR2)
 EFFECT_PROPERTY_RW(_3d_perspective_transform, local_offset, VECTOR3)
 EFFECT_PROPERTY_RW(_3d_perspective_transform, global_offset, VECTOR3)
@@ -1309,7 +1412,7 @@ struct shadow_properties
     D2D1_SHADOW_OPTIMIZATION optimization;
 };
 
-EFFECT_PROPERTY_RW(shadow, blur_standard_deviation, FLOAT)
+EFFECT_PROPERTY_LIMITED(shadow, blur_standard_deviation, FLOAT, float, 0.0f, 250.0f)
 EFFECT_PROPERTY_RW(shadow, color, VECTOR4)
 EFFECT_PROPERTY_RW(shadow, optimization, ENUM)
 
@@ -1446,7 +1549,7 @@ struct gaussian_blur_properties
     D2D1_BORDER_MODE border_mode;
 };
 
-EFFECT_PROPERTY_RW(gaussian_blur, standard_deviation, FLOAT)
+EFFECT_PROPERTY_LIMITED(gaussian_blur, standard_deviation, FLOAT, float, 0.0f, 250.0f)
 EFFECT_PROPERTY_RW(gaussian_blur, optimization, ENUM)
 EFFECT_PROPERTY_RW(gaussian_blur, border_mode, ENUM)
 
@@ -1499,11 +1602,11 @@ struct point_specular_properties
 };
 
 EFFECT_PROPERTY_RW(point_specular, light_position, VECTOR3)
-EFFECT_PROPERTY_RW(point_specular, specular_exponent, FLOAT)
-EFFECT_PROPERTY_RW(point_specular, specular_constant, FLOAT)
-EFFECT_PROPERTY_RW(point_specular, surface_scale, FLOAT)
+EFFECT_PROPERTY_LIMITED(point_specular, specular_exponent, FLOAT, float, -10000.0f, 10000.0f)
+EFFECT_PROPERTY_LIMITED(point_specular, specular_constant, FLOAT, float, 0.0f, 10000.0f)
+EFFECT_PROPERTY_LIMITED(point_specular, surface_scale, FLOAT, float, -10000.0f, 10000.0f)
 EFFECT_PROPERTY_RW(point_specular, color, VECTOR3)
-EFFECT_PROPERTY_RW(point_specular, kernel_unit_length, VECTOR2)
+EFFECT_PROPERTY_LIMITED(point_specular, kernel_unit_length, VECTOR2, float, 0.01f, 100.0f)
 EFFECT_PROPERTY_RW(point_specular, scale_mode, ENUM)
 
 static const D2D1_PROPERTY_BINDING point_specular_bindings[] =
@@ -1622,8 +1725,8 @@ struct brightness_properties
     D2D_VECTOR_2F black_point;
 };
 
-EFFECT_PROPERTY_RW(brightness, white_point, VECTOR2)
-EFFECT_PROPERTY_RW(brightness, black_point, VECTOR2)
+EFFECT_PROPERTY_LIMITED(brightness, white_point, VECTOR2, float, 0.0f, 1.0f)
+EFFECT_PROPERTY_LIMITED(brightness, black_point, VECTOR2, float, 0.0f, 1.0f)
 
 static const D2D1_PROPERTY_BINDING brightness_bindings[] =
 {
@@ -1664,8 +1767,8 @@ struct directional_blur_properties
     D2D1_BORDER_MODE border_mode;
 };
 
-EFFECT_PROPERTY_RW(directional_blur, standard_deviation, FLOAT)
-EFFECT_PROPERTY_RW(directional_blur, angle, FLOAT)
+EFFECT_PROPERTY_LIMITED(directional_blur, standard_deviation, FLOAT, float, 0.0f, 250.0f)
+EFFECT_PROPERTY_LIMITED(directional_blur, angle, FLOAT, float, 0.0f, 360.0f)
 EFFECT_PROPERTY_RW(directional_blur, optimization, ENUM)
 EFFECT_PROPERTY_RW(directional_blur, border_mode, ENUM)
 
@@ -1705,7 +1808,7 @@ struct hue_rotation_properties
     float angle;
 };
 
-EFFECT_PROPERTY_RW(hue_rotation, angle, FLOAT)
+EFFECT_PROPERTY_LIMITED(hue_rotation, angle, FLOAT, float, 0.0f, 360.0f)
 
 static const D2D1_PROPERTY_BINDING hue_rotation_bindings[] =
 {
@@ -1736,7 +1839,7 @@ struct saturation_properties
     float saturation;
 };
 
-EFFECT_PROPERTY_RW(saturation, saturation, FLOAT)
+EFFECT_PROPERTY_LIMITED(saturation, saturation, FLOAT, float, 0.0f, 2.0f)
 
 static const D2D1_PROPERTY_BINDING saturation_bindings[] =
 {
@@ -1778,10 +1881,10 @@ struct scale_properties
     D2D1_SCALE_INTERPOLATION_MODE interpolation_mode;
 };
 
-EFFECT_PROPERTY_RW(scale, scale, VECTOR2)
+EFFECT_PROPERTY_LIMITED(scale, scale, VECTOR2, float, 0.01f, FLT_MAX)
 EFFECT_PROPERTY_RW(scale, center_point, VECTOR2)
 EFFECT_PROPERTY_RW(scale, border_mode, ENUM)
-EFFECT_PROPERTY_RW(scale, sharpness, FLOAT)
+EFFECT_PROPERTY_LIMITED(scale, sharpness, FLOAT, float, 0.0f, 1.0f)
 EFFECT_PROPERTY_RW(scale, interpolation_mode, ENUM)
 
 static const D2D1_PROPERTY_BINDING scale_bindings[] =
@@ -1802,6 +1905,43 @@ static HRESULT __stdcall scale_factory(IUnknown **effect)
         .interpolation_mode = D2D1_SCALE_INTERPOLATION_MODE_LINEAR,
     };
     return d2d_effect_create_impl(effect, &properties, sizeof(properties));
+}
+
+/* MyOS (0289) */
+static void d2d_effect_impl_set_cleanup(IUnknown *effect, void (*cleanup)(void *properties))
+{
+    impl_from_ID2D1EffectImpl((ID2D1EffectImpl *)effect)->cleanup = cleanup;
+}
+
+void *d2d_effect_get_impl_properties(struct d2d_effect *effect)
+{
+    return impl_from_ID2D1EffectImpl(effect->impl) + 1;
+}
+
+#define D2D_EFFECT_TABLES
+#include "effect_more.h"
+
+/* the effects that d2d_draw_more() in effect_draw.c works out */
+BOOL d2d_effect_is_more(const CLSID *id)
+{
+    static const CLSID *const more[] =
+    {
+#define X(name) 0
+#define X2(name) 0
+#define MORE(clsid, ...) clsid,
+        &CLSID_D2D13DPerspectiveTransform,
+        &CLSID_D2D1PointSpecular,
+        D2D_MORE_EFFECTS(MORE)
+#undef MORE
+#undef X2
+#undef X
+    };
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(more); ++i)
+        if (IsEqualGUID(id, more[i]))
+            return TRUE;
+    return FALSE;
 }
 
 void d2d_effects_init_builtins(struct d2d_factory *factory)
@@ -1835,6 +1975,9 @@ void d2d_effects_init_builtins(struct d2d_factory *factory)
         { &CLSID_D2D1HueRotation, X2(hue_rotation) },
         { &CLSID_D2D1Saturation, X2(saturation) },
         { &CLSID_D2D1Scale, X2(scale) },
+#define ENTRY(clsid, ...) { clsid, __VA_ARGS__ },
+        D2D_MORE_EFFECTS(ENTRY)
+#undef ENTRY
 #undef X2
 #undef X
     };

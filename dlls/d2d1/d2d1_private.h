@@ -914,6 +914,30 @@ struct d2d_effect
     size_t input_count;
 };
 
+/* MyOS (0289): properties of any length, what an effect keeps for itself (effect.c), colour contexts (color.c) */
+struct d2d_effect_blob
+{
+    BYTE *data;
+    UINT32 size;
+};
+
+void *d2d_effect_get_impl_properties(struct d2d_effect *effect);
+BOOL d2d_effect_is_more(const CLSID *id);
+
+BOOL d2d_bitmap_format_supported(DXGI_FORMAT format);
+
+struct d2d_color_change;
+HRESULT d2d_color_change_create(ID2D1ColorContext *from, ID2D1ColorContext *to, struct d2d_color_change **out);
+void d2d_color_change_apply(const struct d2d_color_change *change, float *rgb);
+void d2d_color_change_destroy(struct d2d_color_change *change);
+HRESULT d2d_color_context_create(struct d2d_factory *factory, D2D1_COLOR_SPACE space, const BYTE *profile, UINT32 size,
+        ID2D1ColorContext **context);
+HRESULT d2d_color_context_create_from_file(struct d2d_factory *factory, const WCHAR *filename, ID2D1ColorContext **context);
+HRESULT d2d_color_context_create_from_wic(struct d2d_factory *factory, IWICColorContext *wic, ID2D1ColorContext **context);
+HRESULT d2d_color_context_create_from_dxgi(struct d2d_factory *factory, DXGI_COLOR_SPACE_TYPE dxgi, ID2D1ColorContext1 **context);
+HRESULT d2d_color_context_create_simple(struct d2d_factory *factory, const D2D1_SIMPLE_COLOR_PROFILE *profile,
+        ID2D1ColorContext1 **context);
+
 /* MyOS (0265): how much of each pixel a shape covers (mask.c) */
 struct d2d_mask
 {
