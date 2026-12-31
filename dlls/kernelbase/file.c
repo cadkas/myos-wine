@@ -804,6 +804,32 @@ static UINT get_nt_file_options( DWORD attributes, DWORD creation )
     return options;
 }
 
+/* MyOS (0317): a package from the Store has the texts of each language and the pictures of each size in packages of their own.  WinUI's library for
+ * resources (MRM.dll) knows one file only; Windows writes one with all values when a package is installed, and so does our winget:
+ * %ProgramData%\\Microsoft\\Windows\\AppRepository\\Packages\\<package>\\resources.pri.  It is read under the name of the package's own file, because the
+ * reader makes the paths of the pictures from the folder it lies in. */
+static const WCHAR *merged_resources( const WCHAR *name, WCHAR *buffer, DWORD size, const void *caller )
+{
+    static const WCHAR leaf[] = L"\\resources.pri", place[] = L"\\Microsoft\\Windows\\AppRepository\\Packages\\";
+    const DWORD len = wcslen( name ), tail = ARRAY_SIZE(leaf) - 1;
+    const WCHAR *end = name + len - tail, *start;
+    WCHAR module[MAX_PATH], *p;
+    void *base;
+    DWORD n;
+
+    if (len <= tail || (name[len - 1] | 0x20) != 'i' || wcsicmp( end, leaf )) return name;
+    if (!RtlPcToFileHeader( (void *)caller, &base ) || !GetModuleFileNameW( base, module, ARRAY_SIZE(module) )) return name;
+    if (!(p = wcsrchr( module, '\\' )) || wcsicmp( p, L"\\MRM.dll" )) return name;
+    for (start = end; start > name && start[-1] != '\\'; start--) ;
+    n = GetEnvironmentVariableW( L"ProgramData", buffer, size );
+    if (!n || n + ARRAY_SIZE(place) + (end - start) + ARRAY_SIZE(leaf) > size) return name;
+    wcscpy( buffer + n, place );
+    n += ARRAY_SIZE(place) - 1;
+    memcpy( buffer + n, start, (end - start) * sizeof(WCHAR) );
+    wcscpy( buffer + n + (end - start), leaf );
+    return GetFileAttributesW( buffer ) == INVALID_FILE_ATTRIBUTES ? name : buffer;
+}
+
 /*************************************************************************
  *	CreateFileW   (kernelbase.@)
  */
@@ -818,6 +844,7 @@ HANDLE WINAPI DECLSPEC_HOTPATCH CreateFileW( LPCWSTR filename, DWORD access, DWO
     HANDLE ret;
     const WCHAR *vxd_name = NULL;
     SECURITY_QUALITY_OF_SERVICE qos;
+    WCHAR merged[MAX_PATH + 260];
 
     static const UINT nt_disposition[5] =
     {
@@ -836,6 +863,8 @@ HANDLE WINAPI DECLSPEC_HOTPATCH CreateFileW( LPCWSTR filename, DWORD access, DWO
         SetLastError( ERROR_PATH_NOT_FOUND );
         return INVALID_HANDLE_VALUE;
     }
+
+    if (!(access & (GENERIC_WRITE | FILE_WRITE_DATA))) filename = merged_resources( filename, merged, ARRAY_SIZE(merged), __builtin_return_address(0) );
 
     TRACE( "%s %s%s%s%s%s%s%s creation %ld attributes 0x%lx\n", debugstr_w(filename),
            (access & GENERIC_READ) ? "GENERIC_READ " : "",
