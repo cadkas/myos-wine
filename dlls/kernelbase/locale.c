@@ -1848,15 +1848,11 @@ static void update_registry_value( UINT type, const WCHAR *subkey, const WCHAR *
 }
 
 
-/* update all registry values upon user locale change */
-static void update_locale_registry(void)
+/* MyOS (0299): which formats the registry was filled with; "1" = those of Windows (build/localefix.py corrects locale.nls) */
+static const WCHAR formats_version[] = L"1";
+
+static void update_locale_formats(void)
 {
-    WCHAR buffer[80];
-    UINT len;
-
-    len = swprintf( buffer, ARRAY_SIZE(buffer), L"%08x", GetUserDefaultLCID() );
-    RegSetValueExW( intl_key, L"Locale", 0, REG_SZ, (BYTE *)buffer, (len + 1) * sizeof(WCHAR) );
-
 #define UPDATE(val,entry) update_registry_value( LOCALE_NOUSEROVERRIDE | (val), (entry).subkey, (entry).value )
     UPDATE( LOCALE_ICALENDARTYPE, entry_icalendartype );
     UPDATE( LOCALE_ICOUNTRY, entry_icountry );
@@ -1899,6 +1895,19 @@ static void update_locale_registry(void)
     update_registry_value( LOCALE_NOUSEROVERRIDE | LOCALE_STIME, NULL, L"sTime" );
     update_registry_value( LOCALE_NOUSEROVERRIDE | LOCALE_SABBREVLANGNAME, NULL, L"sLanguage" );
     update_registry_value( LOCALE_NOUSEROVERRIDE | LOCALE_SCOUNTRY, NULL, L"sCountry" );
+    RegSetValueExW( intl_key, L"MyOSFormats", 0, REG_SZ, (const BYTE *)formats_version, sizeof(formats_version) );
+}
+
+
+/* update all registry values upon user locale change */
+static void update_locale_registry(void)
+{
+    WCHAR buffer[80];
+    UINT len;
+
+    len = swprintf( buffer, ARRAY_SIZE(buffer), L"%08x", GetUserDefaultLCID() );
+    RegSetValueExW( intl_key, L"Locale", 0, REG_SZ, (BYTE *)buffer, (len + 1) * sizeof(WCHAR) );
+    update_locale_formats();
     update_registry_value( LOCALE_NOUSEROVERRIDE | LOCALE_SNAME, NULL, L"LocaleName" );
     SetUserGeoID( user_locale->igeoid );
 }
@@ -1972,7 +1981,13 @@ void init_locale( HMODULE module )
     count = sizeof(bufferW);
     if (!RegQueryValueExW( intl_key, L"LocaleName", NULL, NULL, (BYTE *)bufferW, &count ))
     {
-        if (!wcscmp( bufferW, user_locale_name )) return; /* unchanged */
+        if (!wcscmp( bufferW, user_locale_name )) /* unchanged */
+        {
+            count = sizeof(bufferW);
+            if (RegQueryValueExW( intl_key, L"MyOSFormats", NULL, NULL, (BYTE *)bufferW, &count ) || wcscmp( bufferW, formats_version ))
+                update_locale_formats();
+            return;
+        }
         TRACE( "updating registry, locale changed %s -> %s\n",
                debugstr_w(bufferW), debugstr_w(user_locale_name) );
     }
