@@ -6556,11 +6556,26 @@ static HRESULT VARIANT_BstrFromReal(DOUBLE dblIn, LCID lcid, ULONG dwFlags,
       WCHAR *dot;
 
       dot = wcschr(buff, '.');
-      extra_decimals = dot ? e - dot - 2 : 0;
-      if (labs(wcstol(e+1, NULL, 10)) + extra_decimals < ndigits)
+      extra_decimals = dot ? e - dot - 1 : 0;
+      /* MyOS (0298): as many places behind the point as there are digits, not one less */
+      if (e[1] == '-' && labs(wcstol(e+1, NULL, 10)) + extra_decimals <= ndigits)
       {
           len = _swprintf_l(buff, ARRAY_SIZE(buff), L"%.*f", locale, ndigits, dblIn);
           while (len > 0 && (buff[len-1] == '0')) len--;
+      }
+  }
+  else if ((e = wcschr(buff, '.')) && len - (e + 1 - buff) > ndigits)
+  {
+      /* 0.00123456789012345 has too many: 1.23456789012345E-03 */
+      WCHAR *from, *to;
+
+      len = _swprintf_l(buff, ARRAY_SIZE(buff), L"%.*E", locale, ndigits - 1, dblIn);
+      if ((from = to = wcschr(buff, 'E')))
+      {
+          while (to > buff && to[-1] == '0') to--;
+          if (to > buff && to[-1] == '.') to--;
+          memmove(to, from, (buff + len + 1 - from) * sizeof(*buff));
+          len -= from - to;
       }
   }
   buff[len] = 0;
@@ -6858,7 +6873,7 @@ HRESULT WINAPI VarBstrFromDate(DATE dateIn, LCID lcid, ULONG dwFlags, BSTR* pbst
   if (dwFlags & VAR_TIMEVALUEONLY)
     date[0] = '\0';
   else
-    if (!GetLocaleInfoW(lcid, LOCALE_SSHORTDATE, fmt_buff, ARRAY_SIZE(fmt_buff)) ||
+    if (!GetLocaleInfoW(lcid, LOCALE_SSHORTDATE | dwFormatFlags, fmt_buff, ARRAY_SIZE(fmt_buff)) ||
         !get_date_format(lcid, dwFlags, &st, fmt_buff, date, ARRAY_SIZE(date)))
       return E_INVALIDARG;
 

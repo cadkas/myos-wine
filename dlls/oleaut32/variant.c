@@ -2062,20 +2062,6 @@ HRESULT WINAPI VarNumFromParseNum(NUMPARSE *pNumprs, BYTE *rgbDig,
                                   ULONG dwVtBits, VARIANT *pVarDst)
 {
   /* Scale factors and limits for double arithmetic */
-  static const double dblMultipliers[11] = {
-    1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0,
-    1000000.0, 10000000.0, 100000000.0, 1000000000.0, 10000000000.0
-  };
-  static const double dblMinimums[11] = {
-    R8_MIN, R8_MIN*10.0, R8_MIN*100.0, R8_MIN*1000.0, R8_MIN*10000.0,
-    R8_MIN*100000.0, R8_MIN*1000000.0, R8_MIN*10000000.0,
-    R8_MIN*100000000.0, R8_MIN*1000000000.0, R8_MIN*10000000000.0
-  };
-  static const double dblMaximums[11] = {
-    R8_MAX, R8_MAX/10.0, R8_MAX/100.0, R8_MAX/1000.0, R8_MAX/10000.0,
-    R8_MAX/100000.0, R8_MAX/1000000.0, R8_MAX/10000000.0,
-    R8_MAX/100000000.0, R8_MAX/1000000000.0, R8_MAX/10000000000.0
-  };
 
   int wholeNumberDigits, fractionalDigits, divisor10 = 0, multiplier10 = 0;
 
@@ -2419,58 +2405,24 @@ HRESULT WINAPI VarNumFromParseNum(NUMPARSE *pNumprs, BYTE *rgbDig,
     double whole = 0.0;
     int i;
 
-    /* Convert the number into a double */
-    for (i = 0; i < pNumprs->cDig; i++)
-      whole = whole * 10.0 + rgbDig[i];
-
-    TRACE("Whole double value is %16.16g\n", whole);
-
-    /* Account for the scale */
-    while (multiplier10 > 10)
+    /* MyOS (0298): the nearest double there is.  Step by step (times 10, plus a digit, times 10^n) every step rounds,
+     * and "1E+300" read back was another number than the one that had been written. */
     {
-      if (whole > dblMaximums[10])
-      {
-        dwVtBits &= ~(VTBIT_R4|VTBIT_R8|VTBIT_CY);
-        bOverflow = TRUE;
-        break;
-      }
-      whole = whole * dblMultipliers[10];
-      multiplier10 -= 10;
-    }
-    if (multiplier10 && !bOverflow)
-    {
-      if (whole > dblMaximums[multiplier10])
+      char text[64], *more = text;
+
+      if (pNumprs->cDig + 16 > sizeof(text) && !(more = malloc(pNumprs->cDig + 16)))
+        return E_OUTOFMEMORY;
+      for (i = 0; i < pNumprs->cDig; i++)
+        more[i] = '0' + rgbDig[i];
+      sprintf(more + i, "e%d", multiplier10 - divisor10);
+      whole = strtod(more, NULL);
+      if (more != text)
+        free(more);
+      if (whole > R8_MAX)
       {
         dwVtBits &= ~(VTBIT_R4|VTBIT_R8|VTBIT_CY);
         bOverflow = TRUE;
       }
-      else
-        whole = whole * dblMultipliers[multiplier10];
-    }
-
-    if (!bOverflow)
-        TRACE("Scaled double value is %16.16g\n", whole);
-
-    while (divisor10 > 10 && !bOverflow)
-    {
-      if (whole < dblMinimums[10] && whole != 0)
-      {
-        whole = 0; /* ignore underflow */
-        divisor10 = 0;
-        break;
-      }
-      whole = whole / dblMultipliers[10];
-      divisor10 -= 10;
-    }
-    if (divisor10 && !bOverflow)
-    {
-      if (whole < dblMinimums[divisor10] && whole != 0)
-      {
-        whole = 0; /* ignore underflow */
-        divisor10 = 0;
-      }
-      else
-        whole = whole / dblMultipliers[divisor10];
     }
     if (!bOverflow)
       TRACE("Final double value is %16.16g\n", whole);
