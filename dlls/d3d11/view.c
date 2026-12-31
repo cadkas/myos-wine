@@ -1365,7 +1365,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_rendertarget_view_QueryInterface(ID3D11Re
 
     TRACE("iface %p, riid %s, object %p.\n", iface, debugstr_guid(riid), object);
 
-    if (IsEqualGUID(riid, &IID_ID3D11RenderTargetView)
+    if (IsEqualGUID(riid, &IID_ID3D11RenderTargetView1)
+            || IsEqualGUID(riid, &IID_ID3D11RenderTargetView)
             || IsEqualGUID(riid, &IID_ID3D11View)
             || IsEqualGUID(riid, &IID_ID3D11DeviceChild)
             || IsEqualGUID(riid, &IID_IUnknown))
@@ -1485,22 +1486,43 @@ static void STDMETHODCALLTYPE d3d11_rendertarget_view_GetDesc(ID3D11RenderTarget
     *desc = view->desc;
 }
 
-static const struct ID3D11RenderTargetViewVtbl d3d11_rendertarget_view_vtbl =
+static void STDMETHODCALLTYPE d3d11_rendertarget_view_GetDesc1(ID3D11RenderTargetView *iface,
+        D3D11_RENDER_TARGET_VIEW_DESC1 *desc)
 {
-    /* IUnknown methods */
-    d3d11_rendertarget_view_QueryInterface,
-    d3d11_rendertarget_view_AddRef,
-    d3d11_rendertarget_view_Release,
-    /* ID3D11DeviceChild methods */
-    d3d11_rendertarget_view_GetDevice,
-    d3d11_rendertarget_view_GetPrivateData,
-    d3d11_rendertarget_view_SetPrivateData,
-    d3d11_rendertarget_view_SetPrivateDataInterface,
-    /* ID3D11View methods */
-    d3d11_rendertarget_view_GetResource,
-    /* ID3D11RenderTargetView methods */
-    d3d11_rendertarget_view_GetDesc,
+    TRACE("iface %p, desc %p.\n", iface, desc);
+
+    memset(desc, 0, sizeof(*desc));
+    d3d11_rendertarget_view_GetDesc(iface, (D3D11_RENDER_TARGET_VIEW_DESC *)desc);
+    if (desc->ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) desc->Texture2D.PlaneSlice = 0;
+    else if (desc->ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY) desc->Texture2DArray.PlaneSlice = 0;
+}
+
+/* MyOS (0309): ID3D11RenderTargetView1 is the same with one more function behind it */
+static const struct
+{
+    struct ID3D11RenderTargetViewVtbl base;
+    void (STDMETHODCALLTYPE *GetDesc1)(ID3D11RenderTargetView *iface, D3D11_RENDER_TARGET_VIEW_DESC1 *desc);
+}
+d3d11_rendertarget_view_vtbl1 =
+{
+    {
+        /* IUnknown methods */
+        d3d11_rendertarget_view_QueryInterface,
+        d3d11_rendertarget_view_AddRef,
+        d3d11_rendertarget_view_Release,
+        /* ID3D11DeviceChild methods */
+        d3d11_rendertarget_view_GetDevice,
+        d3d11_rendertarget_view_GetPrivateData,
+        d3d11_rendertarget_view_SetPrivateData,
+        d3d11_rendertarget_view_SetPrivateDataInterface,
+        /* ID3D11View methods */
+        d3d11_rendertarget_view_GetResource,
+        /* ID3D11RenderTargetView methods */
+        d3d11_rendertarget_view_GetDesc,
+    },
+    d3d11_rendertarget_view_GetDesc1,
 };
+#define d3d11_rendertarget_view_vtbl d3d11_rendertarget_view_vtbl1.base
 
 /* ID3D10RenderTargetView methods */
 
@@ -1806,7 +1828,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_shader_resource_view_QueryInterface(ID3D1
 
     TRACE("iface %p, riid %s, object %p.\n", iface, debugstr_guid(riid), object);
 
-    if (IsEqualGUID(riid, &IID_ID3D11ShaderResourceView)
+    if (IsEqualGUID(riid, &IID_ID3D11ShaderResourceView1)
+            || IsEqualGUID(riid, &IID_ID3D11ShaderResourceView)
             || IsEqualGUID(riid, &IID_ID3D11View)
             || IsEqualGUID(riid, &IID_ID3D11DeviceChild)
             || IsEqualGUID(riid, &IID_IUnknown))
@@ -1927,22 +1950,43 @@ static void STDMETHODCALLTYPE d3d11_shader_resource_view_GetDesc(ID3D11ShaderRes
     *desc = view->desc;
 }
 
-static const struct ID3D11ShaderResourceViewVtbl d3d11_shader_resource_view_vtbl =
+static void STDMETHODCALLTYPE d3d11_shader_resource_view_GetDesc1(ID3D11ShaderResourceView *iface,
+        D3D11_SHADER_RESOURCE_VIEW_DESC1 *desc)
 {
-    /* IUnknown methods */
-    d3d11_shader_resource_view_QueryInterface,
-    d3d11_shader_resource_view_AddRef,
-    d3d11_shader_resource_view_Release,
-    /* ID3D11DeviceChild methods */
-    d3d11_shader_resource_view_GetDevice,
-    d3d11_shader_resource_view_GetPrivateData,
-    d3d11_shader_resource_view_SetPrivateData,
-    d3d11_shader_resource_view_SetPrivateDataInterface,
-    /* ID3D11View methods */
-    d3d11_shader_resource_view_GetResource,
-    /* ID3D11ShaderResourceView methods */
-    d3d11_shader_resource_view_GetDesc,
+    TRACE("iface %p, desc %p.\n", iface, desc);
+
+    memset(desc, 0, sizeof(*desc));
+    d3d11_shader_resource_view_GetDesc(iface, (D3D11_SHADER_RESOURCE_VIEW_DESC *)desc);
+    if (desc->ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D) desc->Texture2D.PlaneSlice = 0;
+    else if (desc->ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY) desc->Texture2DArray.PlaneSlice = 0;
+}
+
+/* MyOS (0309): ID3D11ShaderResourceView1 is the same with one more function behind it */
+static const struct
+{
+    struct ID3D11ShaderResourceViewVtbl base;
+    void (STDMETHODCALLTYPE *GetDesc1)(ID3D11ShaderResourceView *iface, D3D11_SHADER_RESOURCE_VIEW_DESC1 *desc);
+}
+d3d11_shader_resource_view_vtbl1 =
+{
+    {
+        /* IUnknown methods */
+        d3d11_shader_resource_view_QueryInterface,
+        d3d11_shader_resource_view_AddRef,
+        d3d11_shader_resource_view_Release,
+        /* ID3D11DeviceChild methods */
+        d3d11_shader_resource_view_GetDevice,
+        d3d11_shader_resource_view_GetPrivateData,
+        d3d11_shader_resource_view_SetPrivateData,
+        d3d11_shader_resource_view_SetPrivateDataInterface,
+        /* ID3D11View methods */
+        d3d11_shader_resource_view_GetResource,
+        /* ID3D11ShaderResourceView methods */
+        d3d11_shader_resource_view_GetDesc,
+    },
+    d3d11_shader_resource_view_GetDesc1,
 };
+#define d3d11_shader_resource_view_vtbl d3d11_shader_resource_view_vtbl1.base
 
 /* ID3D10ShaderResourceView methods */
 
@@ -2296,7 +2340,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_unordered_access_view_QueryInterface(ID3D
 {
     TRACE("iface %p, riid %s, object %p.\n", iface, debugstr_guid(riid), object);
 
-    if (IsEqualGUID(riid, &IID_ID3D11UnorderedAccessView)
+    if (IsEqualGUID(riid, &IID_ID3D11UnorderedAccessView1)
+            || IsEqualGUID(riid, &IID_ID3D11UnorderedAccessView)
             || IsEqualGUID(riid, &IID_ID3D11View)
             || IsEqualGUID(riid, &IID_ID3D11DeviceChild)
             || IsEqualGUID(riid, &IID_IUnknown))
@@ -2404,22 +2449,43 @@ static void STDMETHODCALLTYPE d3d11_unordered_access_view_GetDesc(ID3D11Unordere
     *desc = view->desc;
 }
 
-static const struct ID3D11UnorderedAccessViewVtbl d3d11_unordered_access_view_vtbl =
+static void STDMETHODCALLTYPE d3d11_unordered_access_view_GetDesc1(ID3D11UnorderedAccessView *iface,
+        D3D11_UNORDERED_ACCESS_VIEW_DESC1 *desc)
 {
-    /* IUnknown methods */
-    d3d11_unordered_access_view_QueryInterface,
-    d3d11_unordered_access_view_AddRef,
-    d3d11_unordered_access_view_Release,
-    /* ID3D11DeviceChild methods */
-    d3d11_unordered_access_view_GetDevice,
-    d3d11_unordered_access_view_GetPrivateData,
-    d3d11_unordered_access_view_SetPrivateData,
-    d3d11_unordered_access_view_SetPrivateDataInterface,
-    /* ID3D11View methods */
-    d3d11_unordered_access_view_GetResource,
-    /* ID3D11UnorderedAccessView methods */
-    d3d11_unordered_access_view_GetDesc,
+    TRACE("iface %p, desc %p.\n", iface, desc);
+
+    memset(desc, 0, sizeof(*desc));
+    d3d11_unordered_access_view_GetDesc(iface, (D3D11_UNORDERED_ACCESS_VIEW_DESC *)desc);
+    if (desc->ViewDimension == D3D11_UAV_DIMENSION_TEXTURE2D) desc->Texture2D.PlaneSlice = 0;
+    else if (desc->ViewDimension == D3D11_UAV_DIMENSION_TEXTURE2DARRAY) desc->Texture2DArray.PlaneSlice = 0;
+}
+
+/* MyOS (0309): ID3D11UnorderedAccessView1 is the same with one more function behind it */
+static const struct
+{
+    struct ID3D11UnorderedAccessViewVtbl base;
+    void (STDMETHODCALLTYPE *GetDesc1)(ID3D11UnorderedAccessView *iface, D3D11_UNORDERED_ACCESS_VIEW_DESC1 *desc);
+}
+d3d11_unordered_access_view_vtbl1 =
+{
+    {
+        /* IUnknown methods */
+        d3d11_unordered_access_view_QueryInterface,
+        d3d11_unordered_access_view_AddRef,
+        d3d11_unordered_access_view_Release,
+        /* ID3D11DeviceChild methods */
+        d3d11_unordered_access_view_GetDevice,
+        d3d11_unordered_access_view_GetPrivateData,
+        d3d11_unordered_access_view_SetPrivateData,
+        d3d11_unordered_access_view_SetPrivateDataInterface,
+        /* ID3D11View methods */
+        d3d11_unordered_access_view_GetResource,
+        /* ID3D11UnorderedAccessView methods */
+        d3d11_unordered_access_view_GetDesc,
+    },
+    d3d11_unordered_access_view_GetDesc1,
 };
+#define d3d11_unordered_access_view_vtbl d3d11_unordered_access_view_vtbl1.base
 
 static void STDMETHODCALLTYPE d3d11_unordered_access_view_wined3d_object_destroyed(void *parent)
 {

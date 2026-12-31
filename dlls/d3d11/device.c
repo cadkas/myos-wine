@@ -4317,6 +4317,11 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture2D(ID3D11Device5 *ifa
     if (FAILED(hr = d3d_texture2d_create(device, desc, NULL, data, &object)))
         return hr;
 
+    if (!texture)
+    {
+        ID3D11Texture2D_Release(&object->ID3D11Texture2D_iface);
+        return S_FALSE;
+    }
     *texture = &object->ID3D11Texture2D_iface;
 
     return S_OK;
@@ -4334,6 +4339,11 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture3D(ID3D11Device5 *ifa
     if (FAILED(hr = d3d_texture3d_create(device, desc, data, &object)))
         return hr;
 
+    if (!texture)
+    {
+        ID3D11Texture3D_Release(&object->ID3D11Texture3D_iface);
+        return S_FALSE;
+    }
     *texture = &object->ID3D11Texture3D_iface;
 
     return S_OK;
@@ -5531,15 +5541,17 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResourceByName(ID3D11Dev
 static void STDMETHODCALLTYPE d3d11_device_GetImmediateContext2(ID3D11Device5 *iface,
         ID3D11DeviceContext2 **context)
 {
-    FIXME("iface %p, context %p stub!\n", iface, context);
+    TRACE("iface %p, context %p.\n", iface, context);
+
+    d3d11_device_GetImmediateContext1(iface, (ID3D11DeviceContext1 **)context);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateDeferredContext2(ID3D11Device5 *iface,
         UINT flags, ID3D11DeviceContext2 **context)
 {
-    FIXME("iface %p, flags %#x, context %p stub!\n", iface, flags, context);
+    TRACE("iface %p, flags %#x, context %p.\n", iface, flags, context);
 
-    return E_NOTIMPL;
+    return d3d11_device_CreateDeferredContext1(iface, flags, (ID3D11DeviceContext1 **)context);
 }
 
 static void STDMETHODCALLTYPE d3d11_device_GetResourceTiling(ID3D11Device5 *iface,
@@ -5556,28 +5568,32 @@ static void STDMETHODCALLTYPE d3d11_device_GetResourceTiling(ID3D11Device5 *ifac
 static HRESULT STDMETHODCALLTYPE d3d11_device_CheckMultisampleQualityLevels1(ID3D11Device5 *iface,
         DXGI_FORMAT format, UINT sample_count, UINT flags, UINT *quality_level_count)
 {
-    FIXME("iface %p, format %#x, sample_count %u, flags %#x, quality_level_count %p stub!\n",
+    TRACE("iface %p, format %#x, sample_count %u, flags %#x, quality_level_count %p.\n",
             iface, format, sample_count, flags, quality_level_count);
 
-    return E_NOTIMPL;
+    return d3d11_device_CheckMultisampleQualityLevels(iface, format, sample_count, quality_level_count);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture2D1(ID3D11Device5 *iface,
         const D3D11_TEXTURE2D_DESC1 *desc, const D3D11_SUBRESOURCE_DATA *initial_data,
         ID3D11Texture2D1 **texture)
 {
-    FIXME("iface %p, desc %p, initial_data %p, texture %p stub!\n", iface, desc, initial_data, texture);
+    TRACE("iface %p, desc %p, initial_data %p, texture %p.\n", iface, desc, initial_data, texture);
 
-    return E_NOTIMPL;
+    /* MyOS (0309): the plain description with a layout behind it, and that is only for textures the processor writes to */
+    if (!desc || desc->TextureLayout != D3D11_TEXTURE_LAYOUT_UNDEFINED) return E_INVALIDARG;
+    return d3d11_device_CreateTexture2D(iface, (const D3D11_TEXTURE2D_DESC *)desc, initial_data, (ID3D11Texture2D **)texture);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture3D1(ID3D11Device5 *iface,
         const D3D11_TEXTURE3D_DESC1 *desc, const D3D11_SUBRESOURCE_DATA *initial_data,
         ID3D11Texture3D1 **texture)
 {
-    FIXME("iface %p, desc %p, initial_data %p, texture %p stub!\n", iface, desc, initial_data, texture);
+    TRACE("iface %p, desc %p, initial_data %p, texture %p.\n", iface, desc, initial_data, texture);
 
-    return E_NOTIMPL;
+    /* MyOS (0309): the plain description with a layout behind it, and that is only for textures the processor writes to */
+    if (!desc || desc->TextureLayout != D3D11_TEXTURE_LAYOUT_UNDEFINED) return E_INVALIDARG;
+    return d3d11_device_CreateTexture3D(iface, (const D3D11_TEXTURE3D_DESC *)desc, initial_data, (ID3D11Texture3D **)texture);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateRasterizerState2(ID3D11Device5 *iface,
@@ -5600,53 +5616,118 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateRasterizerState2(ID3D11Devic
     return S_OK;
 }
 
+/* MyOS (0309): the descriptions of Direct3D 11.3 name a plane; only textures for video have more than one, and there the format of the view tells which it is */
+static BOOL d3d11_plane_exists(ID3D11Resource *resource, UINT plane)
+{
+    D3D11_RESOURCE_DIMENSION dimension;
+    D3D11_TEXTURE2D_DESC desc;
+
+    if (!plane) return TRUE;
+    ID3D11Resource_GetType(resource, &dimension);
+    if (plane > 1 || dimension != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return FALSE;
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)resource, &desc);
+    return desc.Format == DXGI_FORMAT_NV12 || desc.Format == DXGI_FORMAT_P010 || desc.Format == DXGI_FORMAT_P016 || desc.Format == DXGI_FORMAT_420_OPAQUE;
+}
+
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateShaderResourceView1(ID3D11Device5 *iface,
         ID3D11Resource *resource, const D3D11_SHADER_RESOURCE_VIEW_DESC1 *desc,
         ID3D11ShaderResourceView1 **view)
 {
-    FIXME("iface %p, resource %p, desc %p, view %p stub!\n", iface, resource, desc, view);
+    D3D11_SHADER_RESOURCE_VIEW_DESC plain;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, resource %p, desc %p, view %p.\n", iface, resource, desc, view);
+
+    if (desc)
+    {
+        const UINT plane = desc->ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D ? desc->Texture2D.PlaneSlice
+                : desc->ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? desc->Texture2DArray.PlaneSlice : 0;
+
+        if (!resource || !d3d11_plane_exists(resource, plane))
+        {
+            if (view) *view = NULL;
+            return E_INVALIDARG;
+        }
+        memcpy(&plain, desc, sizeof(plain));
+        if (desc->ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D) memset(&plain.Texture2D + 1, 0, sizeof(UINT));
+    }
+    return d3d11_device_CreateShaderResourceView(iface, resource, desc ? &plain : NULL, (ID3D11ShaderResourceView **)view);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateUnorderedAccessView1(ID3D11Device5 *iface,
         ID3D11Resource *resource, const D3D11_UNORDERED_ACCESS_VIEW_DESC1 *desc,
         ID3D11UnorderedAccessView1 **view)
 {
-    FIXME("iface %p, resource %p, desc %p, view %p stub!\n", iface, resource, desc, view);
+    D3D11_UNORDERED_ACCESS_VIEW_DESC plain;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, resource %p, desc %p, view %p.\n", iface, resource, desc, view);
+
+    if (desc)
+    {
+        const UINT plane = desc->ViewDimension == D3D11_UAV_DIMENSION_TEXTURE2D ? desc->Texture2D.PlaneSlice
+                : desc->ViewDimension == D3D11_UAV_DIMENSION_TEXTURE2DARRAY ? desc->Texture2DArray.PlaneSlice : 0;
+
+        if (!resource || !d3d11_plane_exists(resource, plane))
+        {
+            if (view) *view = NULL;
+            return E_INVALIDARG;
+        }
+        memcpy(&plain, desc, sizeof(plain));
+        if (desc->ViewDimension == D3D11_UAV_DIMENSION_TEXTURE2D) memset(&plain.Texture2D + 1, 0, sizeof(UINT));
+    }
+    return d3d11_device_CreateUnorderedAccessView(iface, resource, desc ? &plain : NULL, (ID3D11UnorderedAccessView **)view);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateRenderTargetView1(ID3D11Device5 *iface,
         ID3D11Resource *resource, const D3D11_RENDER_TARGET_VIEW_DESC1 *desc,
         ID3D11RenderTargetView1 **view)
 {
-    FIXME("iface %p, resource %p, desc %p, view %p stub!\n", iface, resource, desc, view);
+    D3D11_RENDER_TARGET_VIEW_DESC plain;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, resource %p, desc %p, view %p.\n", iface, resource, desc, view);
+
+    if (desc)
+    {
+        const UINT plane = desc->ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D ? desc->Texture2D.PlaneSlice
+                : desc->ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY ? desc->Texture2DArray.PlaneSlice : 0;
+
+        if (!resource || !d3d11_plane_exists(resource, plane))
+        {
+            if (view) *view = NULL;
+            return E_INVALIDARG;
+        }
+        memcpy(&plain, desc, sizeof(plain));
+        if (desc->ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) memset(&plain.Texture2D + 1, 0, sizeof(UINT));
+    }
+    return d3d11_device_CreateRenderTargetView(iface, resource, desc ? &plain : NULL, (ID3D11RenderTargetView **)view);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateQuery1(ID3D11Device5 *iface,
         const D3D11_QUERY_DESC1 *desc, ID3D11Query1 **query)
 {
-    FIXME("iface %p, desc %p, query %p stub!\n", iface, desc, query);
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, desc %p, query %p.\n", iface, desc, query);
+
+    if (!desc) return E_INVALIDARG;
+    if ((hr = d3d11_device_CreateQuery(iface, (const D3D11_QUERY_DESC *)desc, (ID3D11Query **)query)) == S_OK)
+        unsafe_impl_from_ID3D11Query((ID3D11Query *)*query)->context_type = desc->ContextType;
+    return hr;
 }
 
 static void STDMETHODCALLTYPE d3d11_device_GetImmediateContext3(ID3D11Device5 *iface,
         ID3D11DeviceContext3 **context)
 {
-    FIXME("iface %p, context %p stub!\n", iface, context);
+    TRACE("iface %p, context %p.\n", iface, context);
+
+    d3d11_device_GetImmediateContext1(iface, (ID3D11DeviceContext1 **)context);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateDeferredContext3(ID3D11Device5 *iface,
         UINT flags, ID3D11DeviceContext3 **context)
 {
-    FIXME("iface %p, flags %#x, context %p stub!\n", iface, flags, context);
+    TRACE("iface %p, flags %#x, context %p.\n", iface, flags, context);
 
-    return E_NOTIMPL;
+    return d3d11_device_CreateDeferredContext1(iface, flags, (ID3D11DeviceContext1 **)context);
 }
 
 static void STDMETHODCALLTYPE d3d11_device_WriteToSubresource(ID3D11Device5 *iface,

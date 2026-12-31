@@ -530,6 +530,7 @@ struct d3d_query
     struct wined3d_query *wined3d_query;
     BOOL predicate;
     D3D11_QUERY_DESC desc;
+    D3D11_CONTEXT_TYPE context_type;    /* MyOS (0309) */
     ID3D11Device5 *device;
 };
 

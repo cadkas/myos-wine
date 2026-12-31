@@ -532,7 +532,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_texture2d_QueryInterface(ID3D11Texture2D 
 
     TRACE("iface %p, riid %s, object %p.\n", iface, debugstr_guid(riid), object);
 
-    if (IsEqualGUID(riid, &IID_ID3D11Texture2D)
+    if (IsEqualGUID(riid, &IID_ID3D11Texture2D1)
+            || IsEqualGUID(riid, &IID_ID3D11Texture2D)
             || IsEqualGUID(riid, &IID_ID3D11Resource)
             || IsEqualGUID(riid, &IID_ID3D11DeviceChild)
             || IsEqualGUID(riid, &IID_IUnknown))
@@ -710,24 +711,44 @@ static void STDMETHODCALLTYPE d3d11_texture2d_GetDesc(ID3D11Texture2D *iface, D3
     desc->SampleDesc.Quality = wined3d_desc.multisample_quality;
 }
 
-static const struct ID3D11Texture2DVtbl d3d11_texture2d_vtbl =
+static void STDMETHODCALLTYPE d3d11_texture2d_GetDesc1(ID3D11Texture2D *iface,
+        D3D11_TEXTURE2D_DESC1 *desc)
 {
-    /* IUnknown methods */
-    d3d11_texture2d_QueryInterface,
-    d3d11_texture2d_AddRef,
-    d3d11_texture2d_Release,
-    /* ID3D11DeviceChild methods */
-    d3d11_texture2d_GetDevice,
-    d3d11_texture2d_GetPrivateData,
-    d3d11_texture2d_SetPrivateData,
-    d3d11_texture2d_SetPrivateDataInterface,
-    /* ID3D11Resource methods */
-    d3d11_texture2d_GetType,
-    d3d11_texture2d_SetEvictionPriority,
-    d3d11_texture2d_GetEvictionPriority,
-    /* ID3D11Texture2D methods */
-    d3d11_texture2d_GetDesc,
+    TRACE("iface %p, desc %p.\n", iface, desc);
+
+    /* the plain description with the layout behind it */
+    d3d11_texture2d_GetDesc(iface, (D3D11_TEXTURE2D_DESC *)desc);
+    desc->TextureLayout = D3D11_TEXTURE_LAYOUT_UNDEFINED;
+}
+
+/* MyOS (0309): ID3D11Texture2D1 is the same with one more function behind it */
+static const struct
+{
+    struct ID3D11Texture2DVtbl base;
+    void (STDMETHODCALLTYPE *GetDesc1)(ID3D11Texture2D *iface, D3D11_TEXTURE2D_DESC1 *desc);
+}
+d3d11_texture2d_vtbl1 =
+{
+    {
+        /* IUnknown methods */
+        d3d11_texture2d_QueryInterface,
+        d3d11_texture2d_AddRef,
+        d3d11_texture2d_Release,
+        /* ID3D11DeviceChild methods */
+        d3d11_texture2d_GetDevice,
+        d3d11_texture2d_GetPrivateData,
+        d3d11_texture2d_SetPrivateData,
+        d3d11_texture2d_SetPrivateDataInterface,
+        /* ID3D11Resource methods */
+        d3d11_texture2d_GetType,
+        d3d11_texture2d_SetEvictionPriority,
+        d3d11_texture2d_GetEvictionPriority,
+        /* ID3D11Texture2D methods */
+        d3d11_texture2d_GetDesc,
+    },
+    d3d11_texture2d_GetDesc1,
 };
+#define d3d11_texture2d_vtbl d3d11_texture2d_vtbl1.base
 
 struct d3d_texture2d *unsafe_impl_from_ID3D11Texture2D(ID3D11Texture2D *iface)
 {
@@ -1084,7 +1105,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_texture3d_QueryInterface(ID3D11Texture3D 
 
     TRACE("iface %p, riid %s, object %p.\n", iface, debugstr_guid(riid), object);
 
-    if (IsEqualGUID(riid, &IID_ID3D11Texture3D)
+    if (IsEqualGUID(riid, &IID_ID3D11Texture3D1)
+            || IsEqualGUID(riid, &IID_ID3D11Texture3D)
             || IsEqualGUID(riid, &IID_ID3D11Resource)
             || IsEqualGUID(riid, &IID_ID3D11DeviceChild)
             || IsEqualGUID(riid, &IID_IUnknown))
@@ -1251,24 +1273,44 @@ static void STDMETHODCALLTYPE d3d11_texture3d_GetDesc(ID3D11Texture3D *iface, D3
     *desc = texture->desc;
 }
 
-static const struct ID3D11Texture3DVtbl d3d11_texture3d_vtbl =
+static void STDMETHODCALLTYPE d3d11_texture3d_GetDesc1(ID3D11Texture3D *iface,
+        D3D11_TEXTURE3D_DESC1 *desc)
 {
-    /* IUnknown methods */
-    d3d11_texture3d_QueryInterface,
-    d3d11_texture3d_AddRef,
-    d3d11_texture3d_Release,
-    /* ID3D11DeviceChild methods */
-    d3d11_texture3d_GetDevice,
-    d3d11_texture3d_GetPrivateData,
-    d3d11_texture3d_SetPrivateData,
-    d3d11_texture3d_SetPrivateDataInterface,
-    /* ID3D11Resource methods */
-    d3d11_texture3d_GetType,
-    d3d11_texture3d_SetEvictionPriority,
-    d3d11_texture3d_GetEvictionPriority,
-    /* ID3D11Texture3D methods */
-    d3d11_texture3d_GetDesc,
+    TRACE("iface %p, desc %p.\n", iface, desc);
+
+    /* the plain description with the layout behind it */
+    d3d11_texture3d_GetDesc(iface, (D3D11_TEXTURE3D_DESC *)desc);
+    desc->TextureLayout = D3D11_TEXTURE_LAYOUT_UNDEFINED;
+}
+
+/* MyOS (0309): ID3D11Texture3D1 is the same with one more function behind it */
+static const struct
+{
+    struct ID3D11Texture3DVtbl base;
+    void (STDMETHODCALLTYPE *GetDesc1)(ID3D11Texture3D *iface, D3D11_TEXTURE3D_DESC1 *desc);
+}
+d3d11_texture3d_vtbl1 =
+{
+    {
+        /* IUnknown methods */
+        d3d11_texture3d_QueryInterface,
+        d3d11_texture3d_AddRef,
+        d3d11_texture3d_Release,
+        /* ID3D11DeviceChild methods */
+        d3d11_texture3d_GetDevice,
+        d3d11_texture3d_GetPrivateData,
+        d3d11_texture3d_SetPrivateData,
+        d3d11_texture3d_SetPrivateDataInterface,
+        /* ID3D11Resource methods */
+        d3d11_texture3d_GetType,
+        d3d11_texture3d_SetEvictionPriority,
+        d3d11_texture3d_GetEvictionPriority,
+        /* ID3D11Texture3D methods */
+        d3d11_texture3d_GetDesc,
+    },
+    d3d11_texture3d_GetDesc1,
 };
+#define d3d11_texture3d_vtbl d3d11_texture3d_vtbl1.base
 
 /* ID3D10Texture3D methods */
 

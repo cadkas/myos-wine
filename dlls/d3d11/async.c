@@ -36,6 +36,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_query_QueryInterface(ID3D11Query *iface, 
     TRACE("iface %p, riid %s, object %p.\n", iface, debugstr_guid(riid), object);
 
     if ((IsEqualGUID(riid, &IID_ID3D11Predicate) && query->predicate)
+            || IsEqualGUID(riid, &IID_ID3D11Query1)
             || IsEqualGUID(riid, &IID_ID3D11Query)
             || IsEqualGUID(riid, &IID_ID3D11Asynchronous)
             || IsEqualGUID(riid, &IID_ID3D11DeviceChild)
@@ -158,22 +159,44 @@ static void STDMETHODCALLTYPE d3d11_query_GetDesc(ID3D11Query *iface, D3D11_QUER
     *desc = query->desc;
 }
 
-static const struct ID3D11QueryVtbl d3d11_query_vtbl =
+static void STDMETHODCALLTYPE d3d11_query_GetDesc1(ID3D11Query *iface,
+        D3D11_QUERY_DESC1 *desc)
 {
-    /* IUnknown methods */
-    d3d11_query_QueryInterface,
-    d3d11_query_AddRef,
-    d3d11_query_Release,
-    /* ID3D11DeviceChild methods */
-    d3d11_query_GetDevice,
-    d3d11_query_GetPrivateData,
-    d3d11_query_SetPrivateData,
-    d3d11_query_SetPrivateDataInterface,
-    /* ID3D11Asynchronous methods */
-    d3d11_query_GetDataSize,
-    /* ID3D11Query methods */
-    d3d11_query_GetDesc,
+    struct d3d_query *query = impl_from_ID3D11Query(iface);
+
+    TRACE("iface %p, desc %p.\n", iface, desc);
+
+    desc->Query = query->desc.Query;
+    desc->MiscFlags = query->desc.MiscFlags;
+    desc->ContextType = query->context_type;
+}
+
+/* MyOS (0309): ID3D11Query1 is the same with one more function behind it */
+static const struct
+{
+    struct ID3D11QueryVtbl base;
+    void (STDMETHODCALLTYPE *GetDesc1)(ID3D11Query *iface, D3D11_QUERY_DESC1 *desc);
+}
+d3d11_query_vtbl1 =
+{
+    {
+        /* IUnknown methods */
+        d3d11_query_QueryInterface,
+        d3d11_query_AddRef,
+        d3d11_query_Release,
+        /* ID3D11DeviceChild methods */
+        d3d11_query_GetDevice,
+        d3d11_query_GetPrivateData,
+        d3d11_query_SetPrivateData,
+        d3d11_query_SetPrivateDataInterface,
+        /* ID3D11Asynchronous methods */
+        d3d11_query_GetDataSize,
+        /* ID3D11Query methods */
+        d3d11_query_GetDesc,
+    },
+    d3d11_query_GetDesc1,
 };
+#define d3d11_query_vtbl d3d11_query_vtbl1.base
 
 static void STDMETHODCALLTYPE d3d_query_wined3d_object_destroyed(void *parent)
 {
