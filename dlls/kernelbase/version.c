@@ -1836,6 +1836,32 @@ static BOOL app_of_program( const WCHAR *full, const WCHAR *path, WCHAR *app, DW
     return app[0] != 0;
 }
 
+/* MyOS (0319): what kind of program this process is: 0 = not out of a package, 1 = a desktop program out of one, 2 = one of the Universal Windows Platform.  winget enters the
+ * EntryPoint of those only; the other programs of such a package (its helpers for the desktop) are desktop programs. */
+int kind_of_program(void)
+{
+    static LONG known;
+    WCHAR full[PACKAGE_FULL_MAX + 1], path[MAX_PATH], app[100], *exe, *entry;
+    int kind = 0;
+
+    if (known) return known - 1;
+    if (package_of_process( GetCurrentProcess(), full, path, ARRAY_SIZE(path) ))
+    {
+        kind = 1;
+        if (app_of_program( full, path, app, ARRAY_SIZE(app) ) && (exe = package_value( full, app, L"Executable" )))
+        {
+            if (!wcsicmp( exe, path ) && (entry = package_value( full, app, L"EntryPoint" )))
+            {
+                if (*entry) kind = 2;
+                HeapFree( GetProcessHeap(), 0, entry );
+            }
+            HeapFree( GetProcessHeap(), 0, exe );
+        }
+    }
+    InterlockedExchange( &known, kind + 1 );
+    return kind;
+}
+
 /* ids and what they point to, one behind the other: put() only counts when there is no room */
 struct packer { BYTE *base; UINT32 room, used; };
 static WCHAR *put_string( struct packer *p, const WCHAR *str )

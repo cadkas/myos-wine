@@ -81,18 +81,43 @@ INT WINAPI MulDiv( INT a, INT b, INT c )
     return ret;
 }
 
+/* MyOS (0319): the rules for a program of the Universal Windows Platform, for a desktop program out of a package and for any other one.  Microsoft's C library, .NET and the
+ * Store's own program ask (it is a program for the command line, too, and starts as that without these).  Measured with build/apptest/apps/apppol.cpp.  Which program a token
+ * belongs to is not looked for: the answers are for this one. */
+static BOOL in_app_runtime( const void *caller )
+{
+    WCHAR path[2 * MAX_PATH];
+    void *base;
+
+    return RtlPcToFileHeader( (void *)caller, &base ) && GetModuleFileNameW( base, path, ARRAY_SIZE(path) ) && wcsstr( path, L"\\Microsoft.WindowsAppRuntime." );
+}
+
+static LONG app_policy( const void *caller, HANDLE token, int *policy, int universal, int packaged, int desktop )
+{
+    DWORD session, size;
+    NTSTATUS status;
+    int kind;
+
+    if (!token || !policy) return ERROR_INVALID_PARAMETER;
+    *policy = 0;
+    if (token != GetCurrentProcessToken() && token != GetCurrentThreadEffectiveToken() &&
+        (status = NtQueryInformationToken( token, TokenSessionId, &session, sizeof(session), &size ))) return HRESULT_FROM_NT( status );
+    kind = kind_of_program();
+    /* our windows.ui.xaml.dll works with WinUI 3, which runs in desktop programs only: with the other answer it looks for a CoreApplication that calls it */
+    if (kind == 2 && in_app_runtime( caller )) kind = 1;
+    *policy = kind == 2 ? universal : kind == 1 ? packaged : desktop;
+    return ERROR_SUCCESS;
+}
+
 /***********************************************************************
  *          AppPolicyGetMediaFoundationCodecLoading (KERNELBASE.@)
  */
 
 LONG WINAPI AppPolicyGetMediaFoundationCodecLoading(HANDLE token, AppPolicyMediaFoundationCodecLoading *policy)
 {
-    FIXME("%p, %p\n", token, policy);
+    TRACE("%p, %p\n", token, policy);
 
-    if(policy)
-        *policy = AppPolicyMediaFoundationCodecLoading_All;
-
-    return ERROR_SUCCESS;
+    return app_policy( __builtin_return_address(0), token, (int *)policy, AppPolicyMediaFoundationCodecLoading_InboxOnly, AppPolicyMediaFoundationCodecLoading_All, AppPolicyMediaFoundationCodecLoading_All );
 }
 
 /***********************************************************************
@@ -100,12 +125,9 @@ LONG WINAPI AppPolicyGetMediaFoundationCodecLoading(HANDLE token, AppPolicyMedia
  */
 LONG WINAPI AppPolicyGetProcessTerminationMethod(HANDLE token, AppPolicyProcessTerminationMethod *policy)
 {
-    FIXME("%p, %p\n", token, policy);
+    TRACE("%p, %p\n", token, policy);
 
-    if(policy)
-        *policy = AppPolicyProcessTerminationMethod_ExitProcess;
-
-    return ERROR_SUCCESS;
+    return app_policy( __builtin_return_address(0), token, (int *)policy, AppPolicyProcessTerminationMethod_TerminateProcess, AppPolicyProcessTerminationMethod_ExitProcess, AppPolicyProcessTerminationMethod_ExitProcess );
 }
 
 /***********************************************************************
@@ -113,12 +135,9 @@ LONG WINAPI AppPolicyGetProcessTerminationMethod(HANDLE token, AppPolicyProcessT
  */
 LONG WINAPI AppPolicyGetThreadInitializationType(HANDLE token, AppPolicyThreadInitializationType *policy)
 {
-    FIXME("%p, %p\n", token, policy);
+    TRACE("%p, %p\n", token, policy);
 
-    if(policy)
-        *policy = AppPolicyThreadInitializationType_None;
-
-    return ERROR_SUCCESS;
+    return app_policy( __builtin_return_address(0), token, (int *)policy, AppPolicyThreadInitializationType_InitializeWinRT, AppPolicyThreadInitializationType_None, AppPolicyThreadInitializationType_None );
 }
 
 /***********************************************************************
@@ -126,12 +145,9 @@ LONG WINAPI AppPolicyGetThreadInitializationType(HANDLE token, AppPolicyThreadIn
  */
 LONG WINAPI AppPolicyGetShowDeveloperDiagnostic(HANDLE token, AppPolicyShowDeveloperDiagnostic *policy)
 {
-    FIXME("%p, %p\n", token, policy);
+    TRACE("%p, %p\n", token, policy);
 
-    if(policy)
-        *policy = AppPolicyShowDeveloperDiagnostic_ShowUI;
-
-    return ERROR_SUCCESS;
+    return app_policy( __builtin_return_address(0), token, (int *)policy, AppPolicyShowDeveloperDiagnostic_None, AppPolicyShowDeveloperDiagnostic_ShowUI, AppPolicyShowDeveloperDiagnostic_ShowUI );
 }
 
 /***********************************************************************
@@ -139,15 +155,9 @@ LONG WINAPI AppPolicyGetShowDeveloperDiagnostic(HANDLE token, AppPolicyShowDevel
  */
 LONG WINAPI AppPolicyGetWindowingModel(HANDLE token, AppPolicyWindowingModel *policy)
 {
-    static int once;
+    TRACE("%p, %p\n", token, policy);
 
-    if(!once++)
-        FIXME("%p, %p\n", token, policy);
-
-    if(policy)
-        *policy = AppPolicyWindowingModel_ClassicDesktop;
-
-    return ERROR_SUCCESS;
+    return app_policy( __builtin_return_address(0), token, (int *)policy, AppPolicyWindowingModel_Universal, AppPolicyWindowingModel_ClassicDesktop, AppPolicyWindowingModel_ClassicDesktop );
 }
 
 /***********************************************************************
@@ -155,15 +165,9 @@ LONG WINAPI AppPolicyGetWindowingModel(HANDLE token, AppPolicyWindowingModel *po
  */
 LONG WINAPI AppPolicyGetClrCompat(HANDLE token, AppPolicyClrCompat *policy)
 {
-    UINT32 len = 0;
-
     TRACE("%p, %p\n", token, policy);
 
-    /* MyOS: a program from a package is told apart, as on Windows 11 */
-    if (policy)
-        *policy = GetCurrentPackageFullName( &len, NULL ) == ERROR_INSUFFICIENT_BUFFER ? AppPolicyClrCompat_PackagedDesktop : AppPolicyClrCompat_ClassicDesktop;
-
-    return ERROR_SUCCESS;
+    return app_policy( __builtin_return_address(0), token, (int *)policy, AppPolicyClrCompat_Universal, AppPolicyClrCompat_PackagedDesktop, AppPolicyClrCompat_ClassicDesktop );
 }
 
 /***********************************************************************
@@ -173,10 +177,7 @@ LONG WINAPI AppPolicyGetCreateFileAccess(HANDLE token, AppPolicyCreateFileAccess
 {
     TRACE("%p, %p\n", token, policy);
 
-    if (policy)
-        *policy = AppPolicyCreateFileAccess_Full;
-
-    return ERROR_SUCCESS;
+    return app_policy( __builtin_return_address(0), token, (int *)policy, AppPolicyCreateFileAccess_Limited, AppPolicyCreateFileAccess_Full, AppPolicyCreateFileAccess_Full );
 }
 
 /***********************************************************************
@@ -186,10 +187,7 @@ LONG WINAPI AppPolicyGetLifecycleManagement(HANDLE token, AppPolicyLifecycleMana
 {
     TRACE("%p, %p\n", token, policy);
 
-    if (policy)
-        *policy = AppPolicyLifecycleManagement_Unmanaged;
-
-    return ERROR_SUCCESS;
+    return app_policy( __builtin_return_address(0), token, (int *)policy, AppPolicyLifecycleManagement_Managed, AppPolicyLifecycleManagement_Unmanaged, AppPolicyLifecycleManagement_Unmanaged );
 }
 
 struct counterset_template
