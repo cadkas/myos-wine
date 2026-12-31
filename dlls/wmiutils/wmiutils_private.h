@@ -16,5 +16,6 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+HRESULT create_free_marshal(IUnknown *, void **);
 HRESULT WbemPath_create(LPVOID *);
 HRESULT WbemStatusCodeText_create(LPVOID *);

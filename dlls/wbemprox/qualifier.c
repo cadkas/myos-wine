@@ -81,6 +81,10 @@ static HRESULT WINAPI qualifier_set_QueryInterface(
     {
         *ppvObject = &set->IWbemQualifierSet_iface;
     }
+    else if ( IsEqualGUID( riid, &IID_IMarshal ) )
+    {
+        return create_free_marshal( (IUnknown *)iface, ppvObject );
+    }
     else
     {
         FIXME("interface %s not implemented\n", debugstr_guid(riid));

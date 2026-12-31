@@ -246,6 +246,7 @@ void set_variant( VARTYPE, LONGLONG, void *, VARIANT * );
 HRESULT create_signature( enum wbm_namespace ns, const WCHAR *, const WCHAR *, enum param_direction,
                           IWbemClassObject ** );
 
+HRESULT create_free_marshal(IUnknown *, void **);
 HRESULT WbemLocator_create(LPVOID *, REFIID);
 HRESULT WbemServices_create(const WCHAR *, IWbemContext *, LPVOID *);
 HRESULT WbemContext_create(void **, REFIID);

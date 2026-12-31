@@ -85,6 +85,10 @@ static HRESULT WINAPI enum_class_object_QueryInterface(
         *ppvObject = &client_security;
         return S_OK;
     }
+    else if ( IsEqualGUID( riid, &IID_IMarshal ) )
+    {
+        return create_free_marshal( (IUnknown *)iface, ppvObject );
+    }
     else
     {
         FIXME("interface %s not implemented\n", debugstr_guid(riid));
@@ -331,6 +335,10 @@ static HRESULT WINAPI class_object_QueryInterface(
     {
         *ppvObject = &client_security;
         return S_OK;
+    }
+    else if ( IsEqualGUID( riid, &IID_IMarshal ) )
+    {
+        return create_free_marshal( (IUnknown *)iface, ppvObject );
     }
     else
     {

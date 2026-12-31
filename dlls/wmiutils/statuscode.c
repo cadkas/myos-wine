@@ -76,6 +76,10 @@ static HRESULT WINAPI status_code_QueryInterface(
     {
         *ppvObject = iface;
     }
+    else if ( IsEqualGUID( riid, &IID_IMarshal ) )
+    {
+        return create_free_marshal( (IUnknown *)iface, ppvObject );
+    }
     else
     {
         FIXME("interface %s not implemented\n", debugstr_guid(riid));

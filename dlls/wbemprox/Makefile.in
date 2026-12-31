@@ -2,6 +2,7 @@ MODULE    = wbemprox.dll
 IMPORTS   = winspool version iphlpapi setupapi oleaut32 ole32 advapi32 user32 gdi32 ws2_32
 
 SOURCES = \
+	free_marshal.c \
 	builtin.c \
 	class.c \
 	main.c \
