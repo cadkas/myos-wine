@@ -596,6 +596,8 @@ struct d3d_device
     LONG refcount;
 
     BOOL d3d11_only;
+    UINT creation_flags;            /* MyOS (0306) */
+    BOOL multithread_protected;     /* what the program has set: everything is protected here anyway */
 
     struct d3d_device_context_state *state;
     struct d3d11_device_context immediate_context;
@@ -642,7 +644,7 @@ static inline struct d3d_device *impl_from_ID3D10Device(ID3D10Device1 *iface)
     return CONTAINING_RECORD(iface, struct d3d_device, ID3D10Device1_iface);
 }
 
-void d3d_device_init(struct d3d_device *device, void *outer_unknown);
+void d3d_device_init(struct d3d_device *device, void *outer_unknown, UINT creation_flags);
 
 struct d3d_video_decoder
 {

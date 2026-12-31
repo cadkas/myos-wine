@@ -84,7 +84,7 @@ static HRESULT WINAPI layer_create(enum dxgi_device_layer_id id, void **layer_ba
     }
 
     object = *layer_base;
-    d3d_device_init(object, device_object);
+    d3d_device_init(object, device_object, unknown0);
     *device_layer = &object->IUnknown_inner;
 
     TRACE("Created d3d10 device at %p\n", object);
@@ -138,6 +138,7 @@ HRESULT WINAPI D3D11CoreCreateDevice(IDXGIFactory *factory, IDXGIAdapter *adapte
         return E_FAIL;
     }
     d3d_device->d3d11_only = TRUE;
+    d3d_device->multithread_protected = FALSE;      /* (one of Direct3D 10 begins with it) */
 
     return S_OK;
 }
@@ -196,6 +197,13 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
             {
                 /* MyOS (0208) */
                 IDXGIFactory4 *factory4;
+
+                if (flags & D3D11_CREATE_DEVICE_VIDEO_SUPPORT)      /* MyOS (0306) */
+                {
+                    WARN("No video with the software adapter.\n");
+                    IDXGIFactory_Release(factory);
+                    return DXGI_ERROR_UNSUPPORTED;
+                }
 
                 if (SUCCEEDED(hr = IDXGIFactory_QueryInterface(factory, &IID_IDXGIFactory4, (void **)&factory4)))
                 {

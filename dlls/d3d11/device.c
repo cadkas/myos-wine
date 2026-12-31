@@ -481,7 +481,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_context_QueryInterface(ID3D11Devic
     {
         *out = &context->ID3D11DeviceContext4_iface;
     }
-    else if (context->type == D3D11_DEVICE_CONTEXT_IMMEDIATE && IsEqualGUID(iid, &IID_ID3D11Multithread))
+    else if (context->type == D3D11_DEVICE_CONTEXT_IMMEDIATE && IsEqualGUID(iid, &IID_ID3D11Multithread)
+            && !(context->device->creation_flags & D3D11_CREATE_DEVICE_SINGLETHREADED))
     {
         *out = &context->ID3D11Multithread_iface;
     }
@@ -4135,16 +4136,18 @@ static void STDMETHODCALLTYPE d3d11_multithread_Leave(ID3D11Multithread *iface)
 static BOOL STDMETHODCALLTYPE d3d11_multithread_SetMultithreadProtected(
         ID3D11Multithread *iface, BOOL enable)
 {
-    FIXME("iface %p, enable %#x stub!\n", iface, enable);
+    struct d3d11_device_context *context = impl_from_ID3D11Multithread(iface);
 
-    return TRUE;
+    TRACE("iface %p, enable %#x.\n", iface, enable);
+
+    return InterlockedExchange((LONG *)&context->device->multithread_protected, !!enable);
 }
 
 static BOOL STDMETHODCALLTYPE d3d11_multithread_GetMultithreadProtected(ID3D11Multithread *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
-    return TRUE;
+    return impl_from_ID3D11Multithread(iface)->device->multithread_protected;
 }
 
 static const struct ID3D11MultithreadVtbl d3d11_multithread_vtbl =
@@ -5347,9 +5350,9 @@ static D3D_FEATURE_LEVEL STDMETHODCALLTYPE d3d11_device_GetFeatureLevel(ID3D11De
 
 static UINT STDMETHODCALLTYPE d3d11_device_GetCreationFlags(ID3D11Device5 *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
-    return 0;
+    return impl_from_ID3D11Device5(iface)->creation_flags;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_GetDeviceRemovedReason(ID3D11Device5 *iface)
@@ -5450,13 +5453,16 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateDeviceContextState(ID3D11Dev
             iface, flags, feature_levels, feature_level_count,
             sdk_version, debugstr_guid(emulated_interface), chosen_feature_level, state);
 
-    if (flags)
-        FIXME("Ignoring flags %#x.\n", flags);
-
     wined3d_mutex_lock();
 
     if (!feature_level_count)
         goto fail;
+    /* MyOS (0306): for one thread only like the device, or for all */
+    if ((flags ^ device->creation_flags) & D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED)
+    {
+        WARN("Flags %#x for a device made with %#x.\n", flags, device->creation_flags);
+        goto fail;
+    }
 
     if (FAILED(hr = wined3d_state_create(device->wined3d_device,
             (const enum wined3d_feature_level *)feature_levels, feature_level_count, &wined3d_state)))
@@ -5896,7 +5902,8 @@ static HRESULT STDMETHODCALLTYPE d3d_device_inner_QueryInterface(IUnknown *iface
     {
         *out = &device->ID3D10Device1_iface;
     }
-    else if (IsEqualGUID(riid, &IID_ID3D10Multithread))
+    else if (IsEqualGUID(riid, &IID_ID3D10Multithread)
+            && !(device->creation_flags & D3D11_CREATE_DEVICE_SINGLETHREADED))
     {
         *out = &device->ID3D10Multithread_iface;
     }
@@ -7859,9 +7866,9 @@ static HRESULT STDMETHODCALLTYPE d3d10_device_CheckCounter(ID3D10Device1 *iface,
 
 static UINT STDMETHODCALLTYPE d3d10_device_GetCreationFlags(ID3D10Device1 *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
-    return 0;
+    return impl_from_ID3D10Device(iface)->creation_flags;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d10_device_OpenSharedResource(ID3D10Device1 *iface,
@@ -8062,16 +8069,16 @@ static void STDMETHODCALLTYPE d3d10_multithread_Leave(ID3D10Multithread *iface)
 
 static BOOL STDMETHODCALLTYPE d3d10_multithread_SetMultithreadProtected(ID3D10Multithread *iface, BOOL enable)
 {
-    FIXME("iface %p, enable %#x stub!\n", iface, enable);
+    TRACE("iface %p, enable %#x.\n", iface, enable);
 
-    return TRUE;
+    return InterlockedExchange((LONG *)&impl_from_ID3D10Multithread(iface)->multithread_protected, !!enable);
 }
 
 static BOOL STDMETHODCALLTYPE d3d10_multithread_GetMultithreadProtected(ID3D10Multithread *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    TRACE("iface %p.\n", iface);
 
-    return TRUE;
+    return impl_from_ID3D10Multithread(iface)->multithread_protected;
 }
 
 static const struct ID3D10MultithreadVtbl d3d10_multithread_vtbl =
@@ -8521,7 +8528,7 @@ static int d3d_rasterizer_state_compare(const void *key, const struct wine_rb_en
     return memcmp(ka, kb, sizeof(*ka));
 }
 
-void d3d_device_init(struct d3d_device *device, void *outer_unknown)
+void d3d_device_init(struct d3d_device *device, void *outer_unknown, UINT creation_flags)
 {
     device->IUnknown_inner.lpVtbl = &d3d_device_inner_unknown_vtbl;
     device->ID3D11Device5_iface.lpVtbl = &d3d11_device_vtbl;
@@ -8535,6 +8542,8 @@ void d3d_device_init(struct d3d_device *device, void *outer_unknown)
     /* COM aggregation always takes place */
     device->outer_unk = outer_unknown;
     device->d3d11_only = FALSE;
+    device->creation_flags = creation_flags;
+    device->multithread_protected = !(creation_flags & D3D11_CREATE_DEVICE_SINGLETHREADED);
     device->state = NULL;
 
     d3d11_device_context_init(&device->immediate_context, device, D3D11_DEVICE_CONTEXT_IMMEDIATE);

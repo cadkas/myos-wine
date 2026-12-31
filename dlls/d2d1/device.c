@@ -5264,7 +5264,8 @@ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
     }
 
     if (FAILED(hr = ID3D11Device1_CreateDeviceContextState(render_target->d3d_device,
-            0, &feature_levels, 1, D3D11_SDK_VERSION, &IID_ID3D11Device1, NULL,
+            ID3D11Device1_GetCreationFlags(render_target->d3d_device) & D3D11_CREATE_DEVICE_SINGLETHREADED,   /* MyOS (0306) */
+            &feature_levels, 1, D3D11_SDK_VERSION, &IID_ID3D11Device1, NULL,
             &render_target->d3d_state)))
     {
         WARN("Failed to create device context state, hr %#lx.\n", hr);
