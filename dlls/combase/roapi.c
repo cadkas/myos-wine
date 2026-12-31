@@ -51,6 +51,8 @@ struct package_info { UINT32 reserved, flags; const WCHAR *path, *full, *family;
 LONG WINAPI GetCurrentPackageInfo(const UINT32 flags, UINT32 *size, BYTE *buffer, UINT32 *count);
 static WCHAR **package_names;       /* the program's package first, then what it needs */
 static UINT32 package_count;
+/* (0370) The static objects of a library ask for factories, too, and they are made while the loader's lock is held.  So nothing may be called under this lock that waits for the
+ * loader (GetModuleFileNameW, RtlPcToFileHeader): the Snipping Tool stood still at three of four starts. */
 static SRWLOCK package_lock = SRWLOCK_INIT;
 
 /* the program may join and leave frameworks while it runs (0256): their number changes then */
@@ -59,43 +61,38 @@ static void read_package_names(void)
     static UINT32 (WINAPI *graph_revision)(void);
     static UINT32 known;
     static BOOL done;
-    UINT32 size = 0, count = 0, i, revision;
+    UINT32 size = 0, count = 0, i, revision, old_count;
     struct package_info *info = NULL;
-    WCHAR **names;
+    WCHAR **names = NULL, **old;
 
     if (!graph_revision) graph_revision = (void *)GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "GetPackageGraphRevisionId");
     revision = graph_revision ? graph_revision() : 0;
     if (done && revision == known) return;
+    if (GetCurrentPackageInfo(0x180030 /* STATIC | DYNAMIC, HEAD | DIRECT */, &size, NULL, &count) == ERROR_INSUFFICIENT_BUFFER &&
+        (info = malloc(size)) && !GetCurrentPackageInfo(0x180030, &size, (BYTE *)info, &count) && count && (names = calloc(count, sizeof(*names))))
+        for (i = 0; i < count; i++) names[i] = wcsdup(info[i].full);
+    free(info);
+
     AcquireSRWLockExclusive(&package_lock);
-    if (!done || revision != known)
-    {
-        for (i = 0; i < package_count; i++) free(package_names[i]);
-        free(package_names);
-        package_names = NULL;
-        package_count = 0;
-        if (GetCurrentPackageInfo(0x180030 /* STATIC | DYNAMIC, HEAD | DIRECT */, &size, NULL, &count) == ERROR_INSUFFICIENT_BUFFER &&
-            (info = malloc(size)) && !GetCurrentPackageInfo(0x180030, &size, (BYTE *)info, &count) && count && (names = calloc(count, sizeof(*names))))
-        {
-            for (i = 0; i < count; i++) names[i] = wcsdup(info[i].full);
-            package_names = names;
-            package_count = count;
-        }
-        free(info);
-        known = revision;
-        done = TRUE;
-    }
+    old = package_names;
+    old_count = package_count;
+    package_names = names;
+    package_count = names ? count : 0;
+    known = revision;               /* (two at the same time: the next call sees whose number was the older one, and reads again) */
+    done = TRUE;
     ReleaseSRWLockExclusive(&package_lock);
+
+    for (i = 0; i < old_count; i++) free(old[i]);
+    free(old);
 }
 
 /* MyOS (0337): a framework means the classes it brings itself.  WinUI 3 lies beneath the old XAML here (wine/myosxaml), and a program may bring a Windows App Runtime of another version,
  * whose classes come first: the queue of WinUI's thread was made by one of them and looked for in the other (Windows' clock ended at its start). */
-static UINT32 package_of_module(const void *address)
+static UINT32 package_of_file(const WCHAR *path)          /* with package_lock held; package_count = of none of them */
 {
-    WCHAR path[MAX_PATH], *p;
-    void *module;
+    const WCHAR *p;
     UINT32 i;
 
-    if (package_count < 2 || !RtlPcToFileHeader((void *)address, &module) || !GetModuleFileNameW(module, path, ARRAY_SIZE(path))) return package_count;
     for (i = 0; i < package_count; i++)
     {
         size_t len = package_names[i] ? wcslen(package_names[i]) : 0;
@@ -107,14 +104,16 @@ static UINT32 package_of_module(const void *address)
 
 static WCHAR *library_of_package_class(const WCHAR *classid, const void *caller)
 {
-    WCHAR key[700], path[1024], *ret = NULL;
+    WCHAR key[700], path[1024], from[MAX_PATH], *ret = NULL;
+    void *module;
     DWORD size;
     UINT32 i, j, own;
 
     read_package_names();
     if (!package_count || wcslen(classid) > 400 || wcschr(classid, '\\')) return NULL;
+    if (package_count < 2 || !RtlPcToFileHeader((void *)caller, &module) || !GetModuleFileNameW(module, from, ARRAY_SIZE(from))) from[0] = 0;
     AcquireSRWLockShared(&package_lock);
-    own = package_of_module(caller);
+    own = package_of_file(from);
     for (j = 0; j <= package_count && !ret; j++)
     {
         if ((i = j ? j - 1 : own) >= package_count || !package_names[i]) continue;
