@@ -87,6 +87,7 @@ extern void actctx_init(void);
 extern void locale_init(void);
 extern void init_user_process_params(void);
 extern void get_resource_lcids( LANGID *user, LANGID *user_neutral, LANGID *system );
+extern ULONG get_resource_languages( LANGID *list, ULONG max );       /* MyOS (0352) */
 
 /* module handling */
 extern FARPROC RELAY_GetProcAddress( HMODULE module, const IMAGE_EXPORT_DIRECTORY *exports,

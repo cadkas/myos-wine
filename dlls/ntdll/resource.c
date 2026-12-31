@@ -177,7 +177,7 @@ static NTSTATUS find_entry( HMODULE hmod, const LDR_RESOURCE_INFO *info,
     ULONG size;
     const void *root;
     const IMAGE_RESOURCE_DIRECTORY *resdirptr;
-    WORD list[9];  /* list of languages to try */
+    WORD list[40];  /* list of languages to try */
     int i, pos = 0;
 
     root = RtlImageDirectoryEntryToData( hmod, TRUE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &size );
@@ -199,41 +199,25 @@ static NTSTATUS find_entry( HMODULE hmod, const LDR_RESOURCE_INFO *info,
     /* 1. specified language */
     pos = push_language( list, pos, info->Language );
 
-    /* 2. specified language with neutral sublanguage */
-    pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(info->Language), SUBLANG_NEUTRAL ) );
-
-    /* 3. neutral language with neutral sublanguage */
-    pos = push_language( list, pos, MAKELANGID( LANG_NEUTRAL, SUBLANG_NEUTRAL ) );
-
-    /* if no explicitly specified language, try some defaults */
-    if (PRIMARYLANGID(info->Language) == LANG_NEUTRAL)
+    if (PRIMARYLANGID(info->Language) != LANG_NEUTRAL)
     {
-        LANGID user_lang, user_neutral_lang, system_lang;
-
-        get_resource_lcids( &user_lang, &user_neutral_lang, &system_lang );
-
-        /* user defaults, unless SYS_DEFAULT sublanguage specified  */
-        if (SUBLANGID(info->Language) != SUBLANG_SYS_DEFAULT)
-        {
-            /* 4. current thread locale language */
-            pos = push_language( list, pos, LANGIDFROMLCID(NtCurrentTeb()->CurrentLocale) );
-
-            /* 5. user locale language */
-            pos = push_language( list, pos, user_lang );
-
-            /* 6. user locale language with neutral sublanguage  */
-            pos = push_language( list, pos, user_neutral_lang );
-        }
-
-        /* 7. system locale language */
-        pos = push_language( list, pos, system_lang );
-
-        /* 8. system locale language with neutral sublanguage */
-        pos = push_language( list, pos, PRIMARYLANGID( system_lang ));
-
-        /* 9. English */
-        pos = push_language( list, pos, MAKELANGID( LANG_ENGLISH, SUBLANG_DEFAULT ) );
+        /* 2. specified language with neutral sublanguage */
+        pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(info->Language), SUBLANG_NEUTRAL ) );
     }
+    else
+    {
+        /* MyOS (0352): 2. the languages that thread, program, user and system prefer for texts, 3. the thread's locale: only when there is none of them (until
+         * December 2026 it came first, and a program that called SetThreadLocale for its numbers got foreign texts).  These rules are those of Windows 11
+         * (26200), measured with build/apptest/apps/reslangs.c of MyOS. */
+        LANGID langs[ARRAY_SIZE(list) - 3];
+        int count = get_resource_languages( langs, ARRAY_SIZE(langs) );
+
+        for (i = 0; i < count; i++) pos = push_language( list, pos, langs[i] );
+        pos = push_language( list, pos, LANGIDFROMLCID(NtCurrentTeb()->CurrentLocale) );
+    }
+
+    /* 4. neutral language with neutral sublanguage, also for somebody who wants a certain language: libraries with texts of one language only often have them there */
+    pos = push_language( list, pos, MAKELANGID( LANG_NEUTRAL, SUBLANG_NEUTRAL ) );
 
     resdirptr = *ret;
     for (i = 0; i < pos; i++)
