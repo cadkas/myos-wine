@@ -625,7 +625,7 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_GetDesc1(IDXGIOutput6 *iface,
     struct wined3d_display_mode mode;
     HRESULT hr;
 
-    FIXME("iface %p, desc %p semi-stub!\n", iface, desc);
+    TRACE("iface %p, desc %p.\n", iface, desc);
 
     if (!desc)
         return E_INVALIDARG;
@@ -660,20 +660,20 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_GetDesc1(IDXGIOutput6 *iface,
     desc->Rotation = dxgi_mode_rotation_from_wined3d(rotation);
     desc->Monitor = wined3d_desc.monitor;
 
-    /* FIXME: fill this from monitor EDID */
-    desc->BitsPerColor = 0;
+    /* MyOS (0294): what Windows 11 says about a screen without HDR.  Zeros made the programs that measure by it draw nothing. */
+    desc->BitsPerColor = 8;
     desc->ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-    desc->RedPrimary[0] = 0.f;
-    desc->RedPrimary[1] = 0.f;
-    desc->GreenPrimary[0] = 0.f;
-    desc->GreenPrimary[1] = 0.f;
-    desc->BluePrimary[0] = 0.f;
-    desc->BluePrimary[1] = 0.f;
-    desc->WhitePoint[0] = 0.f;
-    desc->WhitePoint[1] = 0.f;
-    desc->MinLuminance = 0.f;
-    desc->MaxLuminance = 0.f;
-    desc->MaxFullFrameLuminance = 0.f;
+    desc->RedPrimary[0] = 0.6396484375f;
+    desc->RedPrimary[1] = 0.330078125f;
+    desc->GreenPrimary[0] = 0.2998046875f;
+    desc->GreenPrimary[1] = 0.599609375f;
+    desc->BluePrimary[0] = 0.150390625f;
+    desc->BluePrimary[1] = 0.0595703125f;
+    desc->WhitePoint[0] = 0.3125f;
+    desc->WhitePoint[1] = 0.3291015625f;
+    desc->MinLuminance = 0.5f;
+    desc->MaxLuminance = 270.0f;
+    desc->MaxFullFrameLuminance = 270.0f;
 
     return S_OK;
 }
@@ -681,9 +681,12 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_GetDesc1(IDXGIOutput6 *iface,
 static HRESULT STDMETHODCALLTYPE dxgi_output_CheckHardwareCompositionSupport(IDXGIOutput6 *iface,
         UINT *flags)
 {
-    FIXME("iface %p, flags %p stub!\n", iface, flags);
+    TRACE("iface %p, flags %p.\n", iface, flags);
 
-    return E_NOTIMPL;
+    if (!flags)
+        return E_INVALIDARG;
+    *flags = 0;                 /* MyOS (0294): nothing is composed by the hardware */
+    return S_OK;
 }
 
 static const struct IDXGIOutput6Vtbl dxgi_output_vtbl =
