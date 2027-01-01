@@ -2351,6 +2351,59 @@ static void SETUPDI_EnumerateInterfaces(HDEVINFO DeviceInfoSet,
     }
 }
 
+/* MyOS (0381): DIGCF_PRESENT.  Enum\\PCI keeps the devices of earlier starts (a start stick is made in a virtual machine, a card moves, MyOS' PCI driver gives
+ * another instance number than the entry made without it): setups found graphics cards that are not there and stopped at the one without a driver.
+ * There is: what the kernel finds on the bus, under its right name, and once. */
+static BOOL pci_entry_is_present(const WCHAR *name, const WCHAR *instance, HKEY device_key)
+{
+    static const WCHAR enum_pci[] = L"System\\CurrentControlSet\\Enum\\PCI\\";
+    struct
+    {
+        unsigned int bus, vendor, device, subsys, class_code, location, irq, flags;
+        char driver[24];
+    } d;
+    int (__cdecl *get)(unsigned int, void *);
+    BOOL found = FALSE, right_name_elsewhere = FALSE;
+    WCHAR buffer[ARRAY_SIZE(enum_pci) + 64];
+    unsigned int i;
+    HKEY key;
+
+    if (!(get = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "__myos_device_enum")))
+        return TRUE;
+    for (i = 0; i < 256 && !get(i, &d); ++i)
+    {
+        if (d.bus != 1 /* PCI */)
+            continue;
+        swprintf(buffer, ARRAY_SIZE(buffer), L"%sVEN_%04X&DEV_%04X&SUBSYS_%04X%04X&REV_%02X", enum_pci, d.vendor & 0xffff, d.device & 0xffff,
+                d.subsys & 0xffff, d.subsys >> 16, (d.flags >> 16) & 0xff);
+        if (wcsnicmp(buffer + ARRAY_SIZE(enum_pci) - 1, name, 17 /* VEN_xxxx&DEV_xxxx */))
+            continue;
+        found = TRUE;
+        if (!wcsicmp(buffer + ARRAY_SIZE(enum_pci) - 1, name))
+        {
+            right_name_elsewhere = FALSE;
+            break;
+        }
+        if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, buffer, 0, KEY_READ, &key))
+        {
+            right_name_elsewhere = TRUE;
+            RegCloseKey(key);
+        }
+    }
+    if (!i)                                     /* the kernel names no devices */
+        return TRUE;
+    if (!found || right_name_elsewhere)
+        return FALSE;
+    if (!wcscmp(instance, L"00000000"))         /* made without the PCI driver: only while there is no other */
+    {
+        DWORD count = 0;
+
+        if (!RegQueryInfoKeyW(device_key, NULL, NULL, NULL, &count, NULL, NULL, NULL, NULL, NULL, NULL, NULL) && count > 1)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 static void SETUPDI_EnumerateMatchingDeviceInstances(struct DeviceInfoSet *set,
         LPCWSTR enumerator, LPCWSTR deviceName, HKEY deviceKey,
         const GUID *class, DWORD flags)
@@ -2388,8 +2441,10 @@ static void SETUPDI_EnumerateMatchingDeviceInstances(struct DeviceInfoSet *set,
 
                         classGuid[37] = 0;
                         UuidFromStringW(&classGuid[1], &deviceClass);
-                        if ((flags & DIGCF_ALLCLASSES) ||
+                        if (((flags & DIGCF_ALLCLASSES) ||
                                 IsEqualGUID(class, &deviceClass))
+                                && (!(flags & DIGCF_PRESENT) || wcsicmp(enumerator, L"PCI")
+                                || pci_entry_is_present(deviceName, deviceInstance, deviceKey)))
                         {
                             static const WCHAR fmt[] =
                              {'%','s','\\','%','s','\\','%','s',0};
