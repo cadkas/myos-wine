@@ -94,7 +94,7 @@ static BOOL dxgi_called_from_driver(void *ret_addr)
     for (i = 0; i < ARRAY_SIZE(parts); ++i)
     {
         if (!wcsncmp(name, parts[i], wcslen(parts[i])))
-            return TRUE;
+            return wcsncmp(name, L"vulkan-1", 8) ? TRUE : 2 /* MyOS (0376): the loader */;
     }
     return FALSE;
 }

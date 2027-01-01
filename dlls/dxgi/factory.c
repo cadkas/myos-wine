@@ -863,6 +863,11 @@ static HRESULT dxgi_factory_init(struct dxgi_factory *factory, BOOL extended, BO
     factory->refcount = 1;
     wined3d_private_store_init(&factory->private_store);
 
+    /* MyOS (0376): Vulkan's loader wants the list of the cards and holds its own lock while it asks.  No 3D for that (it may be Mesa's, over
+     * Vulkan again) and no waiting for a thread of ours which is in Vulkan: they waited for each other (chrome://gpu, Direct3D 12). */
+    if (from_driver == 2)
+        factory->wined3d = wined3d_create(WINED3D_CALLED_BY_LOADER);
+    else
     /* MyOS (0087): break recursion when a hardware Vulkan/Zink ICD calls CreateDXGIFactory1
      * while wined3d_create(0) is initializing the 3D backend.
      * (0243): that is a call of the same thread, or one of a driver's own threads.  Two threads of a program may make

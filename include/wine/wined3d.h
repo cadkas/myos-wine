@@ -1354,6 +1354,7 @@ enum wined3d_memory_segment_group
 #define WINED3D_NORMALIZED_DEPTH_BIAS                           0x00002000
 #define WINED3D_NO_DRAW_INDIRECT                                0x00004000
 #define WINED3D_CALLED_BY_DRIVER                                0x80000000  /* MyOS (0243) */
+#define WINED3D_CALLED_BY_LOADER                                0x40000000  /* MyOS (0376): Vulkan's loader */
 
 #define WINED3D_RESZ_CODE                                       0x7fa05000
 

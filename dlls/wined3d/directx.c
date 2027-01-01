@@ -203,6 +203,7 @@ ULONG CDECL wined3d_decref(struct wined3d *wined3d)
 
     if (!refcount)
     {
+        BOOL loader = !!(wined3d->flags & WINED3D_CALLED_BY_LOADER);
         unsigned int i;
 
         wined3d_mutex_lock();
@@ -214,6 +215,8 @@ ULONG CDECL wined3d_decref(struct wined3d *wined3d)
         }
         free(wined3d);
         wined3d_mutex_unlock();
+        if (loader)
+            wined3d_mutex_skip(FALSE);
     }
 
     return refcount;

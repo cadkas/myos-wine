@@ -310,6 +310,7 @@ static BOOL wined3d_caps_gl_ctx_create_attribs(struct wined3d_caps_gl_ctx *caps_
 
 static BOOL wined3d_caps_gl_ctx_create(struct wined3d_adapter_gl *adapter_gl, struct wined3d_caps_gl_ctx *ctx)
 {
+    BOOL current;
     PIXELFORMATDESCRIPTOR pfd;
     int iPixelFormat;
 
@@ -369,8 +370,13 @@ static BOOL wined3d_caps_gl_ctx_create(struct wined3d_adapter_gl *adapter_gl, st
         goto fail;
     }
 
-    /* Make it the current GL context. */
-    if (!wglMakeCurrent(ctx->dc, ctx->gl_ctx))
+    /* Make it the current GL context.  MyOS (0376): Mesa starts its driver - Vulkan - only here. */
+    {
+        LONG icd_depth = wined3d_icd_enter();
+        current = wglMakeCurrent(ctx->dc, ctx->gl_ctx);
+        wined3d_icd_leave(icd_depth);
+    }
+    if (!current)
     {
         ERR("Failed to make caps GL context current.\n");
         goto fail;

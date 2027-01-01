@@ -92,6 +92,8 @@ static CRITICAL_SECTION_DEBUG wined3d_cs_debug =
 static CRITICAL_SECTION wined3d_cs = {&wined3d_cs_debug, -1, 0, 0, 0, 0};
 static volatile LONG wined3d_icd_depth;                             /* all threads together */
 static DWORD wined3d_icd_tls_idx = TLS_OUT_OF_INDEXES;              /* MyOS (0243): this thread */
+static DWORD wined3d_skip_tls_idx = TLS_OUT_OF_INDEXES;             /* MyOS (0376): 0x10000 for each object of the loader + locks left out */
+static volatile LONG wined3d_skip_used;                             /* no thread has looked there yet */
 
 static CRITICAL_SECTION wined3d_wndproc_cs;
 static CRITICAL_SECTION_DEBUG wined3d_wndproc_cs_debug =
@@ -155,6 +157,11 @@ struct wined3d * CDECL wined3d_create(uint32_t flags)
     /* MyOS (0087): re-entrant CreateDXGIFactory1 from an ICD during vk/wgl init uses NO3D
      * (0243): on this thread, or for a driver's own threads.  Another thread of the program, which asks while somebody
      * shows a picture, gets everything. */
+    if (flags & WINED3D_CALLED_BY_LOADER)
+    {
+        flags |= WINED3D_NO3D;
+        wined3d_mutex_skip(TRUE);
+    }
     if (wined3d_settings.renderer == WINED3D_RENDERER_NO3D || TlsGetValue(wined3d_icd_tls_idx)
             || ((flags & WINED3D_CALLED_BY_DRIVER) && wined3d_icd_depth > 0))
         flags |= WINED3D_NO3D;
@@ -163,6 +170,8 @@ struct wined3d * CDECL wined3d_create(uint32_t flags)
     if (FAILED(hr = wined3d_init(object, flags)))
     {
         WARN("Failed to initialize wined3d object, hr %#lx.\n", hr);
+        if (flags & WINED3D_CALLED_BY_LOADER)
+            wined3d_mutex_skip(FALSE);
         free(object);
         return NULL;
     }
@@ -297,6 +306,7 @@ static BOOL wined3d_dll_init(HINSTANCE hInstDLL)
     }
     context_set_tls_idx(wined3d_context_tls_idx);
     wined3d_icd_tls_idx = TlsAlloc();
+    wined3d_skip_tls_idx = TlsAlloc();
 
     /* We need our own window class for a fake window which we use to retrieve GL capabilities */
     /* We might need CS_OWNDC in the future if we notice strange things on Windows.
@@ -515,6 +525,7 @@ static BOOL wined3d_dll_destroy(HINSTANCE hInstDLL)
         ERR("Failed to free context TLS index, err %#x.\n", err);
     }
     TlsFree(wined3d_icd_tls_idx);
+    TlsFree(wined3d_skip_tls_idx);
 
     for (i = 0; i < wndproc_table.count; ++i)
     {
@@ -546,13 +557,42 @@ static BOOL wined3d_dll_destroy(HINSTANCE hInstDLL)
     return TRUE;
 }
 
+/* MyOS (0376): counts the locks this thread leaves out; FALSE = it takes them (or gives a real one back) */
+static BOOL wined3d_mutex_left_out(BOOL lock)
+{
+    DWORD error;
+    ULONG_PTR v;
+
+    if (!wined3d_skip_used)
+        return FALSE;
+    error = GetLastError();
+    v = (ULONG_PTR)TlsGetValue(wined3d_skip_tls_idx);
+    if (lock ? v >= 0x10000 : v & 0xffff)
+        TlsSetValue(wined3d_skip_tls_idx, (void *)(lock ? v + 1 : v - 1));
+    else
+        v = 0;
+    SetLastError(error);
+    return v != 0;
+}
+
+void wined3d_mutex_skip(BOOL on)
+{
+    ULONG_PTR v = (ULONG_PTR)TlsGetValue(wined3d_skip_tls_idx);
+
+    wined3d_skip_used = 1;
+    if (on || v >= 0x10000)
+        TlsSetValue(wined3d_skip_tls_idx, (void *)(on ? v + 0x10000 : v - 0x10000));
+}
+
 void WINAPI wined3d_mutex_lock(void)
 {
+    if (wined3d_mutex_left_out(TRUE)) return;
     EnterCriticalSection(&wined3d_cs);
 }
 
 void WINAPI wined3d_mutex_unlock(void)
 {
+    if (wined3d_mutex_left_out(FALSE)) return;
     LeaveCriticalSection(&wined3d_cs);
 }
 
