@@ -83,6 +83,8 @@ static ULONG STDMETHODCALLTYPE dxgi_device_AddRef(IWineDXGIDevice *iface)
     return refcount;
 }
 
+static LONG dxgi_devices_alive;                                         /* MyOS (0377) */
+
 static ULONG STDMETHODCALLTYPE dxgi_device_Release(IWineDXGIDevice *iface)
 {
     struct dxgi_device *device = impl_from_IWineDXGIDevice(iface);
@@ -101,6 +103,7 @@ static ULONG STDMETHODCALLTYPE dxgi_device_Release(IWineDXGIDevice *iface)
         IWineDXGIAdapter_Release(device->adapter);
         wined3d_private_store_cleanup(&device->private_store);
         free(device);
+        InterlockedDecrement(&dxgi_devices_alive);
     }
 
     return refcount;
@@ -494,6 +497,42 @@ static const struct IWineDXGISwapChainFactoryVtbl dxgi_swapchain_factory_vtbl =
     dxgi_swapchain_factory_create_swapchain,
 };
 
+/* MyOS (0377): each device costs a drawing thread and what the graphics driver keeps for its contexts (Intel: 128 MB).  A program with many at the same time
+ * tells who makes them: at 8, 16, 32, ... the callers outside of Direct3D. */
+static void dxgi_device_counted(void)
+{
+    static const WCHAR *const ours[] = {L"dxgi.", L"d3d11.", L"d3d10core.", L"d3d10_1.", L"d3d10.", L"ntdll.", L"wined3d."};
+    LONG n = InterlockedIncrement(&dxgi_devices_alive), said;
+    static LONG told = 4;
+    char line[600] = "";
+    void *at[24];
+    unsigned int i, j, count, len = 0, shown = 0;
+
+    if (n < told * 2 || InterlockedCompareExchange(&told, n, (said = told)) != said)
+        return;
+    count = RtlCaptureStackBackTrace(1, ARRAY_SIZE(at), at, NULL);
+    for (i = 0; i < count && shown < 9; ++i)
+    {
+        WCHAR path[MAX_PATH], *name;
+        HMODULE module;
+
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, at[i], &module)
+                || !GetModuleFileNameW(module, path, ARRAY_SIZE(path)))
+            continue;
+        path[ARRAY_SIZE(path) - 1] = 0;
+        name = (name = wcsrchr(path, '\\')) ? name + 1 : path;
+        for (j = 0; j < ARRAY_SIZE(ours); ++j)
+            if (!wcsnicmp(name, ours[j], wcslen(ours[j])))
+                break;
+        if (j < ARRAY_SIZE(ours))
+            continue;
+        if (len < sizeof(line) - 60)
+            len += snprintf(line + len, sizeof(line) - len, " %.36s+%Ix", debugstr_w(name), (ULONG_PTR)at[i] - (ULONG_PTR)module);
+        ++shown;
+    }
+    ERR("%ld Direct3D devices are alive in this program, the last one made by%s\n", n, line);
+}
+
 HRESULT dxgi_device_init(struct dxgi_device *device, struct dxgi_device_layer *layer,
         IDXGIFactory *factory, IDXGIAdapter *adapter, unsigned int flags,
         const D3D_FEATURE_LEVEL *feature_levels, unsigned int level_count)
@@ -598,5 +637,6 @@ HRESULT dxgi_device_init(struct dxgi_device *device, struct dxgi_device_layer *l
     device->adapter = &dxgi_adapter->IWineDXGIAdapter_iface;
     IWineDXGIAdapter_AddRef(device->adapter);
 
+    dxgi_device_counted();
     return S_OK;
 }
