@@ -836,6 +836,8 @@ struct d2d_factory
     struct d2d_private_iface private_iface;
 };
 
+/* MyOS (0378): the lock of everybody who draws with the device the factories share for pictures in memory; NULL = another device */
+CRITICAL_SECTION *d2d_shared_device_lock(ID3D11Device1 *device);
 void d2d_private_init_factory(struct d2d_factory *factory);
 HRESULT d2d_geometry_combine(D2D1_COMBINE_MODE mode, ID2D1Geometry *first, const D2D1_MATRIX_3X2_F *first_transform,
         ID2D1Geometry *second, const D2D1_MATRIX_3X2_F *second_transform, float tolerance, ID2D1SimplifiedGeometrySink *sink);

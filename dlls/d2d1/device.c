@@ -5590,6 +5590,8 @@ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
         WARN("Failed to query ID3D11Device1 interface, hr %#lx.\n", hr);
         goto err;
     }
+    if (d2d_shared_device_lock(render_target->d3d_device)) /* MyOS (0378) */
+        render_target->cs = d2d_shared_device_lock(render_target->d3d_device);
 
     if (FAILED(hr = ID3D11Device1_CreateDeviceContextState(render_target->d3d_device,
             ID3D11Device1_GetCreationFlags(render_target->d3d_device) & D3D11_CREATE_DEVICE_SINGLETHREADED,   /* MyOS (0306) */

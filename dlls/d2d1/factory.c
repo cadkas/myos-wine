@@ -149,6 +149,77 @@ static ULONG STDMETHODCALLTYPE d2d_factory_AddRef(ID2D1Factory7 *iface)
     return refcount;
 }
 
+/* MyOS (0378): Windows draws into a picture in memory (CreateWicBitmapRenderTarget) without the graphics card.  Here it takes a Direct3D device, and each factory had
+ * one of its own: a drawing thread, half a second and 128 MB of graphics memory with Intel's driver.  WinUI makes a factory for every symbol it draws, on many threads:
+ * 43 devices and 5.7 GB in Microsoft's Paint.  All factories of a program share one for that, and draw one after the other. */
+static CRITICAL_SECTION shared_cs, shared_draw_cs;
+static CRITICAL_SECTION_DEBUG shared_cs_debug =
+{
+    0, 0, &shared_cs,
+    { &shared_cs_debug.ProcessLocksList, &shared_cs_debug.ProcessLocksList },
+    0, 0, { (DWORD_PTR)(__FILE__ ": shared_cs") }
+};
+static CRITICAL_SECTION shared_cs = { &shared_cs_debug, -1, 0, 0, 0, 0 };
+static CRITICAL_SECTION_DEBUG shared_draw_cs_debug =
+{
+    0, 0, &shared_draw_cs,
+    { &shared_draw_cs_debug.ProcessLocksList, &shared_draw_cs_debug.ProcessLocksList },
+    0, 0, { (DWORD_PTR)(__FILE__ ": shared_draw_cs") }
+};
+static CRITICAL_SECTION shared_draw_cs = { &shared_draw_cs_debug, -1, 0, 0, 0, 0 };
+static ID3D10Device1 *shared_device;                   /* until the last factory has gone */
+static ID3D11Device1 *volatile shared_device11;        /* the same one, only to compare */
+static LONG factories;
+
+static HRESULT d2d_shared_device_get(ID3D10Device1 **device)
+{
+    HRESULT hr = S_OK;
+
+    EnterCriticalSection(&shared_cs);
+    if (!shared_device && SUCCEEDED(hr = D3D10CreateDevice1(NULL, D3D10_DRIVER_TYPE_HARDWARE, NULL, D3D10_CREATE_DEVICE_BGRA_SUPPORT,
+            D3D10_FEATURE_LEVEL_10_0, D3D10_1_SDK_VERSION, &shared_device)))
+    {
+        ID3D11Device1 *device11;
+
+        if (SUCCEEDED(hr = ID3D10Device1_QueryInterface(shared_device, &IID_ID3D11Device1, (void **)&device11)))
+        {
+            shared_device11 = device11;
+            ID3D11Device1_Release(device11);
+        }
+        else
+        {
+            ID3D10Device1_Release(shared_device);
+            shared_device = NULL;
+        }
+    }
+    if ((*device = shared_device))
+        ID3D10Device1_AddRef(*device);
+    LeaveCriticalSection(&shared_cs);
+
+    if (FAILED(hr))
+        WARN("Failed to create device, hr %#lx.\n", hr);
+    return hr;
+}
+
+static void d2d_factory_counted(BOOL gone)
+{
+    ID3D10Device1 *device = NULL;
+
+    EnterCriticalSection(&shared_cs);
+    if (!gone)
+        ++factories;
+    else if (!--factories && (device = shared_device))
+        shared_device = NULL;                          /* (a target that is still there keeps the device, and its lock: shared_device11 stays) */
+    LeaveCriticalSection(&shared_cs);
+    if (device)
+        ID3D10Device1_Release(device);
+}
+
+CRITICAL_SECTION *d2d_shared_device_lock(ID3D11Device1 *device)
+{
+    return device == shared_device11 ? &shared_draw_cs : NULL;
+}
+
 static ULONG STDMETHODCALLTYPE d2d_factory_Release(ID2D1Factory7 *iface)
 {
     struct d2d_factory *factory = impl_from_ID2D1Factory7(iface);
@@ -167,6 +238,7 @@ static ULONG STDMETHODCALLTYPE d2d_factory_Release(ID2D1Factory7 *iface)
         }
         DeleteCriticalSection(&factory->cs);
         free(factory);
+        d2d_factory_counted(TRUE);
     }
 
     return refcount;
@@ -415,13 +487,18 @@ static HRESULT STDMETHODCALLTYPE d2d_factory_CreateWicBitmapRenderTarget(ID2D1Fa
     if (!(object = calloc(1, sizeof(*object))))
         return E_OUTOFMEMORY;
 
-    if (FAILED(hr = d2d_factory_get_device(factory, &device)))
+    /* MyOS (0378) */
+    if (factory->device)
+        ID3D10Device1_AddRef(device = factory->device);
+    else if (FAILED(hr = d2d_shared_device_get(&device)))
     {
         free(object);
         return hr;
     }
 
-    if (FAILED(hr = d2d_wic_render_target_init(object, (ID2D1Factory1 *)iface, device, target, desc)))
+    hr = d2d_wic_render_target_init(object, (ID2D1Factory1 *)iface, device, target, desc);
+    ID3D10Device1_Release(device);
+    if (FAILED(hr))
     {
         WARN("Failed to initialise render target, hr %#lx.\n", hr);
         free(object);
@@ -1372,6 +1449,7 @@ static void d2d_factory_init(struct d2d_factory *factory, D2D1_FACTORY_TYPE fact
     list_init(&factory->effects);
     InitializeCriticalSection(&factory->cs);
     InitOnceInitialize(&factory->init_builtins);
+    d2d_factory_counted(FALSE);
 }
 
 HRESULT WINAPI D2D1CreateFactory(D2D1_FACTORY_TYPE factory_type, REFIID iid,
