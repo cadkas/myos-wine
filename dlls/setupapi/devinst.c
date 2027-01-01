@@ -81,6 +81,7 @@ struct driver
     WCHAR provider[LINE_LEN];
     WCHAR hwid[MAX_DEVICE_ID_LEN];
     FILETIME inf_date;
+    ULONGLONG version;                          /* MyOS (0380) */
 };
 
 /* is used to identify if a DeviceInfoSet pointer is
@@ -5524,6 +5525,74 @@ BOOL WINAPI SetupDiDestroyDriverInfoList(HDEVINFO devinfo, SP_DEVINFO_DATA *devi
     return TRUE;
 }
 
+/* MyOS (0380): DI_FLAGSEX_INSTALLEDDRIVER - the list has just the driver that is at the device now, whatever INF is named (measured with
+ * build/apptest/apps/instdrv.c).  Nvidia's setup asks for it at the end and took the empty list for a failure. */
+static void enum_installed_driver(struct driver **drivers, unsigned int *count, struct device *device, DWORD type)
+{
+    static const WCHAR class_path[] = L"System\\CurrentControlSet\\Control\\Class\\";
+    WCHAR path[ARRAY_SIZE(class_path) + 60], name[60], text[MAX_PATH], *sep;
+    unsigned int v[4] = {0};
+    struct driver *driver;
+    DWORD size;
+    HKEY key;
+
+    size = sizeof(name);
+    if (RegGetValueW(device->key, NULL, L"Driver", RRF_RT_REG_SZ, NULL, name, &size) || !name[0])
+        return;
+    lstrcpyW(path, class_path);
+    lstrcatW(path, name);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE, &key))
+        return;
+    if (!(driver = calloc(1, sizeof(*driver))))
+    {
+        RegCloseKey(key);
+        return;
+    }
+    size = sizeof(text);
+    if (!RegGetValueW(key, NULL, L"InfPath", RRF_RT_REG_SZ, NULL, text, &size) && text[0])
+    {
+        if (wcschr(text, '\\'))
+            lstrcpynW(driver->inf_path, text, ARRAY_SIZE(driver->inf_path));
+        else
+        {
+            GetWindowsDirectoryW(driver->inf_path, ARRAY_SIZE(driver->inf_path) - 6);
+            lstrcatW(driver->inf_path, L"\\INF\\");
+            lstrcpynW(driver->inf_path + wcslen(driver->inf_path), text, ARRAY_SIZE(driver->inf_path) - wcslen(driver->inf_path));
+        }
+    }
+    if (!driver->inf_path[0])                   /* nothing was installed there */
+    {
+        free(driver);
+        RegCloseKey(key);
+        return;
+    }
+    driver->type = type;
+    size = sizeof(driver->description);
+    if (RegGetValueW(key, NULL, L"DriverDesc", RRF_RT_REG_SZ, NULL, driver->description, &size)) driver->description[0] = 0;
+    size = sizeof(driver->provider);
+    if (RegGetValueW(key, NULL, L"ProviderName", RRF_RT_REG_SZ, NULL, driver->provider, &size)) driver->provider[0] = 0;
+    size = sizeof(driver->section);
+    if (RegGetValueW(key, NULL, L"InfSection", RRF_RT_REG_SZ, NULL, driver->section, &size)) driver->section[0] = 0;
+    size = sizeof(driver->hwid);
+    if (RegGetValueW(key, NULL, L"MatchingDeviceId", RRF_RT_REG_SZ, NULL, driver->hwid, &size)) driver->hwid[0] = 0;
+    size = sizeof(driver->inf_date);
+    if (RegGetValueW(key, NULL, L"DriverDateData", RRF_RT_REG_BINARY, NULL, &driver->inf_date, &size)) memset(&driver->inf_date, 0, sizeof(driver->inf_date));
+    size = sizeof(text);
+    if (!RegGetValueW(key, NULL, L"DriverVersion", RRF_RT_REG_SZ, NULL, text, &size)
+            && swscanf(text, L"%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3]) > 0)
+        driver->version = (ULONGLONG)(v[0] & 0xffff) << 48 | (ULONGLONG)(v[1] & 0xffff) << 32 | (v[2] & 0xffff) << 16 | (v[3] & 0xffff);
+    RegCloseKey(key);
+
+    size = sizeof(text);                        /* "%nvidia%;NVIDIA" in the device's key, else who made the package */
+    if (!RegGetValueW(device->key, NULL, L"Mfg", RRF_RT_REG_SZ, NULL, text, &size) && text[0])
+        lstrcpynW(driver->manufacturer, (sep = wcsrchr(text, ';')) ? sep + 1 : text, ARRAY_SIZE(driver->manufacturer));
+    else
+        lstrcpyW(driver->manufacturer, driver->provider);
+
+    *drivers = driver;
+    *count = 1;
+}
+
 /***********************************************************************
  *              SetupDiBuildDriverInfoList (SETUPAPI.@)
  */
@@ -5585,6 +5654,12 @@ BOOL WINAPI SetupDiBuildDriverInfoList(HDEVINFO devinfo, SP_DEVINFO_DATA *device
         if (!(params->Flags & DI_ENUMSINGLEINF)) filter_class = &set->ClassGuid;
     }
 
+    if (device && (params->FlagsEx & DI_FLAGSEX_INSTALLEDDRIVER))
+    {
+        enum_installed_driver(list_ptr, count_ptr, device, type);
+        return TRUE;
+    }
+
     if (params->Flags & DI_ENUMSINGLEINF)
     {
         enum_drivers_from_file(list_ptr, count_ptr, device, params->DriverPath, type, filter_class);
@@ -5641,7 +5716,10 @@ static BOOL copy_driver_data(SP_DRVINFO_DATA_W *data, const struct driver *drive
     data->DriverType = driver->type ? driver->type : SPDIT_COMPATDRIVER;
     data->Reserved = (ULONG_PTR)driver;
     if (data->cbSize >= sizeof(SP_DRVINFO_DATA_V2_W))
+    {
         data->DriverDate = driver->inf_date;
+        data->DriverVersion = driver->version;
+    }
 
     return TRUE;
 }
@@ -5654,7 +5732,10 @@ static void driver_data_wtoa(SP_DRVINFO_DATA_A *a, const SP_DRVINFO_DATA_W *w)
     WideCharToMultiByte(CP_ACP, 0, w->MfgName, -1, a->MfgName, sizeof(a->MfgName), NULL, NULL);
     WideCharToMultiByte(CP_ACP, 0, w->ProviderName, -1, a->ProviderName, sizeof(a->ProviderName), NULL, NULL);
     if (a->cbSize >= sizeof(SP_DRVINFO_DATA_V2_A))
+    {
         a->DriverDate = w->DriverDate;
+        a->DriverVersion = w->DriverVersion;
+    }
 }
 
 /***********************************************************************
