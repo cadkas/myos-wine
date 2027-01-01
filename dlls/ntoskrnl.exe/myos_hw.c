@@ -1164,7 +1164,7 @@ BOOLEAN WINAPI myos_ExDeleteTimer( struct myos_ex_timer *t, BOOLEAN cancel, BOOL
 {
     BOOLEAN was = FALSE;
     if (!t) return FALSE;
-    if (cancel) was = KeCancelTimer( &t->timer );
+    was = KeCancelTimer( &t->timer );      /* MyOS (0375): always, its memory goes */
     ExFreePool( t );
     return was;
 }
@@ -1368,7 +1368,14 @@ static void WINAPI dpc_worker( void *arg )
             else dpc = NULL;
             KeReleaseSpinLock( &dpc_lock, irql );
             if (!dpc) break;
+            /* MyOS (0375): at DISPATCH_LEVEL, as on Windows: nobody else is raised with this processor number meanwhile (0117) */
+#ifdef __x86_64__
+            irql = MyosHwRaiseIrql( 2 );
+#endif
             dpc->DeferredRoutine( dpc, dpc->DeferredContext, dpc->SystemArgument1, dpc->SystemArgument2 );
+#ifdef __x86_64__
+            MyosHwLowerIrql( irql );
+#endif
         }
     }
 }

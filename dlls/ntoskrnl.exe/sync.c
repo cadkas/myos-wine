@@ -493,23 +493,53 @@ void FASTCALL KeReleaseGuardedMutex(PKGUARDED_MUTEX mutex)
     /* FIXME: Leave Guarded Region */
 }
 
-static void CALLBACK ke_timer_complete_proc(PTP_CALLBACK_INSTANCE instance, void *timer_, PTP_TIMER tp_timer)
+/* MyOS (0375): what a thread pool timer knows of its KTIMER.  As on Windows the timer is signalled first, then its DPC runs at DISPATCH_LEVEL (nobody else is raised
+ * with this processor number meanwhile, 0117), and nothing touches the timer afterwards: the routine may have freed it.  One that was cancelled does nothing any more. */
+struct timer_link { KTIMER *timer; DWORD tid; BOOL dead, orphan; };
+#ifdef __x86_64__
+extern KIRQL *myos_irql_slot(void);
+extern KIRQL myos_irql_set( KIRQL irql );
+#endif
+
+static void CALLBACK ke_timer_complete_proc(PTP_CALLBACK_INSTANCE instance, void *context, PTP_TIMER tp_timer)
 {
-    KTIMER *timer = timer_;
-    KDPC *dpc = timer->Dpc;
+    struct timer_link *link = context;
+    KTIMER *timer;
+    KDPC *dpc;
+    BOOL orphan;
 
-    TRACE("instance %p, timer %p, tp_timer %p.\n", instance, timer, tp_timer);
-
-    if (dpc && dpc->DeferredRoutine)
-    {
-        TRACE("Calling dpc->DeferredRoutine %p, dpc->DeferredContext %p.\n", dpc->DeferredRoutine, dpc->DeferredContext);
-        dpc->DeferredRoutine(dpc, dpc->DeferredContext, dpc->SystemArgument1, dpc->SystemArgument2);
-    }
     EnterCriticalSection( &sync_cs );
+    if (link->dead)
+    {
+        LeaveCriticalSection( &sync_cs );
+        return;
+    }
+    timer = link->timer;
+    dpc = timer->Dpc;
+    TRACE("instance %p, timer %p, tp_timer %p.\n", instance, timer, tp_timer);
+    link->tid = GetCurrentThreadId();
     timer->Header.SignalState = TRUE;
     if (timer->Header.WaitListHead.Blink)
         SetEvent(timer->Header.WaitListHead.Blink);
     LeaveCriticalSection( &sync_cs );
+
+    if (dpc && dpc->DeferredRoutine)
+    {
+#ifdef __x86_64__
+        KIRQL old = *myos_irql_slot();
+        if (old < 2) myos_irql_set( 2 );
+#endif
+        TRACE("Calling dpc->DeferredRoutine %p, dpc->DeferredContext %p.\n", dpc->DeferredRoutine, dpc->DeferredContext);
+        dpc->DeferredRoutine(dpc, dpc->DeferredContext, dpc->SystemArgument1, dpc->SystemArgument2);
+#ifdef __x86_64__
+        if (old < 2) myos_irql_set( old );
+#endif
+    }
+    EnterCriticalSection( &sync_cs );
+    link->tid = 0;
+    orphan = link->orphan;
+    LeaveCriticalSection( &sync_cs );
+    if (orphan) free( link );
 }
 
 /***********************************************************************
@@ -559,7 +589,16 @@ BOOLEAN WINAPI KeSetTimerEx( KTIMER *timer, LARGE_INTEGER duetime, LONG period, 
     timer->Header.Inserted = TRUE;
 
     if (!timer->TimerListEntry.Blink)
-        timer->TimerListEntry.Blink = (void *)CreateThreadpoolTimer(ke_timer_complete_proc, timer, NULL);
+    {
+        struct timer_link *link = calloc( 1, sizeof(*link) );
+        if (link)
+        {
+            link->timer = timer;
+            timer->TimerListEntry.Flink = (void *)link;
+            timer->TimerListEntry.Blink = (void *)CreateThreadpoolTimer(ke_timer_complete_proc, link, NULL);
+            if (!timer->TimerListEntry.Blink) free( link );
+        }
+    }
 
     if (!timer->TimerListEntry.Blink)
         ERR("Could not create thread pool timer.\n");
@@ -586,12 +625,18 @@ BOOLEAN WINAPI KeCancelTimer( KTIMER *timer )
         /* MyOS (0090): detach TP_TIMER under sync_cs before waiting/closing outside sync_cs
          * so concurrent KeCancelTimer/KeSetTimerEx calls cannot double-close or deadlock. */
         TP_TIMER *tp = (TP_TIMER *)timer->TimerListEntry.Blink;
+        struct timer_link *link = (struct timer_link *)timer->TimerListEntry.Flink;
+        BOOL self = link->tid == GetCurrentThreadId();          /* MyOS (0375): out of its own routine: nobody can wait for that */
         timer->TimerListEntry.Blink = NULL;
+        timer->TimerListEntry.Flink = NULL;
+        link->dead = TRUE;
+        link->orphan = self;
         SetThreadpoolTimer(tp, NULL, 0, 0);
 
         LeaveCriticalSection( &sync_cs );
-        WaitForThreadpoolTimerCallbacks(tp, TRUE);
+        if (!self) WaitForThreadpoolTimerCallbacks(tp, TRUE);
         CloseThreadpoolTimer(tp);
+        if (!self) free( link );
         EnterCriticalSection( &sync_cs );
     }
     timer->Header.SignalState = FALSE;
