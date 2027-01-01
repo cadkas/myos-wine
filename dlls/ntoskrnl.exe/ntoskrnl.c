@@ -4398,15 +4398,17 @@ static void myos_driver_import_overrides( HMODULE module, UNICODE_STRING *keynam
     KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buf;
     ULONG len, size, i, j;
     const IMAGE_IMPORT_DESCRIPTOR *imp;
-    BOOL wanted = FALSE;
+    /* MyOS (0374): Nvidia's driver needs it, however it was installed: nobody but us writes the value */
+    const WCHAR *leaf = wcsrchr( keyname->Buffer, '\\' );
+    BOOL wanted = leaf && !wcsicmp( leaf + 1, L"nvlddmkm" );
 
     InitializeObjectAttributes( &attr, keyname, OBJ_CASE_INSENSITIVE, NULL, NULL );
     if (!NtOpenKey( &key, KEY_QUERY_VALUE, &attr ))
     {
         RtlInitUnicodeString( &name, valueW );
         if (!NtQueryValueKey( key, &name, KeyValuePartialInformation, buf, sizeof(buf), &len ) &&
-            info->Type == REG_DWORD && *(DWORD *)info->Data)
-            wanted = TRUE;
+            info->Type == REG_DWORD)
+            wanted = *(DWORD *)info->Data != 0;
         NtClose( key );
     }
     if (!wanted) return;
