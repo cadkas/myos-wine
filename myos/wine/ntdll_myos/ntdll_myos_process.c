@@ -959,26 +959,30 @@ static char *process_env_add_sections(char *block, const int *ids, int n)
 
 /* What else a Windows child has to know of its start: which console it gets - what kernelbase made of the creation flags - and
  * STARTUPINFO's numbers and title, for which the kernel's process parameters have no room (a program started maximized or hidden
- * did not hear of it).  "=MyOSStart=K,M,C,n0..n8,TITLE" (hex): K = N a new console, H one without a window, 0 none, I the
- * creator's; M = the std handles left out on purpose; C = ConsoleFlags; n = dwX .. wShowWindow.  Native programs send none.
+ * did not hear of it).  "=MyOSStart=K,M,C,n0..n8,TITLE" (hex): K = N a new console, H one without a window, 0 none, P the first program in
+ * a pseudo console, I the
+ * creator's; M = the std handles left out on purpose (not in a pseudo console: there the console's streams stand in for each of them,
+ * and Windows Terminal starts every program so; build/apptest/apps/ptyduplex.cpp); C = ConsoleFlags; n = dwX .. wShowWindow.  Native programs send none.
  * The child takes it out again (wine_src/dlls/ntdll/env.c). */
 static char *process_env_add_start(char *block, const RTL_USER_PROCESS_PARAMETERS_PS *params, int window_program)
 {
     static const char name[] = "=MyOSStart=";
+    extern int console_pty_is_ref(HANDLE console_handle);
     const ULONG *num;
     const WCHAR *title;
     char spec[1100], *nb;
     size_t used = 0, len;
-    int ch, kind, none = 0, n, title_len, i;
+    int ch, kind, none = 0, n, title_len, i, pseudo;
 
     if (!block || !params || params->MaximumLength < offsetof(RTL_USER_PROCESS_PARAMETERS_PS, Desktop)) return block;
     num = params->StartupNumbers;
     title = params->WindowTitle.Buffer;
     title_len = title ? params->WindowTitle.Length / (int)sizeof(WCHAR) : 0;
     ch = (int)(intptr_t)params->ConsoleHandle;
-    kind = ch == -1 ? 'N' : ch == -2 ? 'H' : ch == 0 ? '0' : 'I';
+    pseudo = console_pty_is_ref(params->ConsoleHandle);
+    kind = ch == -1 ? 'N' : ch == -2 ? 'H' : ch == 0 ? '0' : pseudo ? 'P' : 'I';
     if (window_program) kind = 'I';                              /* has none in any case */
-    if (num[7] & 0x100)                                          /* STARTF_USESTDHANDLES */
+    if ((num[7] & 0x100) && !pseudo)                             /* STARTF_USESTDHANDLES */
         none = (params->StandardInput ? 0 : 1) | (params->StandardOutput ? 0 : 2) | (params->StandardError ? 0 : 4);
     n = _snprintf(spec, sizeof(spec), "%c,%x,%x", kind, none, (unsigned)(params->ConsoleFlags & 1));
     for (i = 0; i < 9; i++) n += _snprintf(spec + n, sizeof(spec) - (size_t)n, ",%x", (unsigned)num[i]);
@@ -997,6 +1001,32 @@ static char *process_env_add_start(char *block, const RTL_USER_PROCESS_PARAMETER
     memcpy(nb + used + sizeof(name) - 1, spec, len);
     nb[used + sizeof(name) - 1 + len] = 0;
     nb[used + sizeof(name) + len] = 0;
+    myos_free(block);
+    return nb;
+}
+
+/* The folder the creator named with SetDllDirectory: Windows hands it to the child in DllPath of the process parameters, and WinDbg starts itself again for that (build/apptest/apps/dlldirkid.c).
+ * The kernel writes that field itself, so the folder travels as "=MyOSDllFolder=<path>"; the child's init_user_process_params (wine_src/dlls/ntdll/env.c) puts it into DllPath. */
+static char *process_env_add_dll_folder(char *block, const RTL_USER_PROCESS_PARAMETERS_PS *params)
+{
+    static const char name[] = "=MyOSDllFolder=";
+    const WCHAR *w = params ? params->DllPath.Buffer : NULL;
+    int n = w ? params->DllPath.Length / (int)sizeof(WCHAR) : 0, i;
+    size_t used = 0;
+    char *nb, *e;
+
+    for (i = 0; i < n; i++) if (w[i] == ';') return block;       /* a whole search path, not a folder */
+    if (!block || n <= 0) return block;
+    while (block[used]) used += strlen(block + used) + 1;        /* offset of the final NUL */
+    nb = (char *)myos_alloc((uint32_t)(used + sizeof(name) + 3 * (size_t)n + 2));
+    if (!nb) return block;
+    memcpy(nb, block, used);
+    e = nb + used;
+    memcpy(e, name, sizeof(name) - 1);
+    e += sizeof(name) - 1;
+    i = myos_wide_to_utf8(w, n, e, 3 * n);
+    if (i > 0) e += i;
+    e[0] = e[1] = 0;
     myos_free(block);
     return nb;
 }
@@ -1777,9 +1807,10 @@ NTSTATUS __stdcall NtTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus)
          * ends the other workers (2026-11-25); an older kernel (and ARM, for now) refuses, and the exit
          * below runs at once with the other threads alive. */
         if (myos_terminate_other_threads(30000) >= 0) {
-            extern void ntdll_npipe_others_gone(void);
+            extern void ntdll_npipe_others_gone(void), win32srv_others_gone(void);
             ntdll_exit_others_gone = 1;
             ntdll_npipe_others_gone();
+            win32srv_others_gone();
             return STATUS_SUCCESS;
         }
     }
@@ -1820,7 +1851,12 @@ NTSTATUS __stdcall NtTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus)
      * crash, 2026-11-24).  The other threads end first (TerminateProcess(self) without the NULL call
      * too); when the kernel refuses (older kernel, ARM), nothing is freed - the kernel closes the files,
      * pipes and directory watches when the process is gone. */
-    if (!ntdll_exit_others_gone && myos_terminate_other_threads(30000) >= 0) ntdll_exit_others_gone = 1;
+    if (!ntdll_exit_others_gone && myos_terminate_other_threads(30000) >= 0)
+    {
+        extern void win32srv_others_gone(void);
+        ntdll_exit_others_gone = 1;
+        win32srv_others_gone();
+    }
     win32srv_process_exit((uint32_t)pid);
     ntdll_gfxsrv_process_exit((uint32_t)pid);
     win32srv_client_reset();
@@ -2659,8 +2695,10 @@ static NTSTATUS NtCreateUserProcess_impl(
                 nsec = ntdll_section_inheritable_ids(sec_ids, (int)(sizeof(sec_ids) / sizeof(sec_ids[0])));
             if (nsec) env_block = process_env_add_sections(env_block, sec_ids, nsec);
         }
-        if (!process_image_is_myos_native(path))
+        if (!process_image_is_myos_native(path)) {
             env_block = process_env_add_start(env_block, ProcessParameters, image_info.SubSystemType == 2);
+            env_block = process_env_add_dll_folder(env_block, ProcessParameters);
+        }
         /* lpCurrentDirectory: the kernel gives a new process the directory of
          * the task that starts it (kept per task, so other threads are not
          * affected by the switch).  Open Salamander starts utils\\salmon.exe

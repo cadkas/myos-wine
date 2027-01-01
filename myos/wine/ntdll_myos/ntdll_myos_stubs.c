@@ -1971,10 +1971,9 @@ NTSTATUS __attribute__((stdcall)) NtFlushProcessWriteBuffers(void)
     DBG_ENTER("NTDLL", "NtFlushProcessWriteBuffers");
     DBG_END_ARGS();
 
-    /* MyOS still runs a single-CPU kernel model today, so a full local
-     * sequential fence is the closest useful approximation to Wine's
-     * cross-thread write-buffer flush instead of a pure success no-op. */
+    /* for every processor that runs this program, not only for this one (kernel/syscall.c sys_flush_writes; probe fpwb.c) */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    myos_flush_writes();
     return STATUS_SUCCESS;
 }
 
@@ -3491,6 +3490,12 @@ late_call_t volatile __imp_myos_wait_packet = late_wait_packet;
 static uint64_t late_wait_packet(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
     void *at = myos_get_syscall_thunk("myos_wait_packet");
     return (__imp_myos_wait_packet = at ? (late_call_t)at : late_nobody)(a, b, c, d, e);
+}
+static uint64_t late_flush_writes(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
+late_call_t volatile __imp_myos_flush_writes = late_flush_writes;
+static uint64_t late_flush_writes(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+    void *at = myos_get_syscall_thunk("myos_flush_writes");
+    return (__imp_myos_flush_writes = at ? (late_call_t)at : late_nobody)(a, b, c, d, e);
 }
 #endif
 

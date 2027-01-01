@@ -602,3 +602,5 @@ EXPORTS
     myos_user_full_name
     myos_user_set_full_name
     myos_wait_packet
+    myos_host_ctl
+    myos_flush_writes

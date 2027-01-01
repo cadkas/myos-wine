@@ -288,6 +288,7 @@ NTDLL_WINE_PE_SRC = \
     wine_src/dlls/ntdll/atom.c \
     wine_src/dlls/ntdll/sync.c \
     wine_src/dlls/ntdll/misc.c \
+    wine_src/dlls/ntdll/myos_extra.c \
     wine_src/dlls/ntdll/path.c \
     wine_src/dlls/ntdll/env.c \
     wine_src/dlls/ntdll/reg.c \
@@ -348,6 +349,7 @@ NTDLL_MYOS_SRC = \
     ntdll_myos/ntdll_myos_crypt32.c \
     ntdll_myos/ntdll_myos_winspool.c \
     ntdll_myos/ntdll_myos_qcap.c \
+    ntdll_myos/ntdll_myos_media.c \
     ntdll_myos/ntdll_myos_bcrypt.c \
     ntdll_myos/ntdll_myos_dwrite.c \
     ntdll_myos/ntdll_myos_wow64_unix.c
@@ -892,6 +894,15 @@ FT_WINE_SRC = \
     $(FT_SRC_DIR)/cff/cff.c $(FT_SRC_DIR)/psaux/psaux.c \
     $(FT_SRC_DIR)/pshinter/pshinter.c $(FT_SRC_DIR)/raster/raster.c
 
+# its setjmp / longjmp (userland/freetype/sysinclude/setjmp.h)
+FT_SETJMP = $(USERLAND)/setjmp.S
+ifeq ($(ARCH),arm64)
+FT_SETJMP = $(USERLAND)/setjmp_arm64.S
+endif
+ifeq ($(ARCH),arm64ec)
+FT_SETJMP = ntdll_myos/arm64ec_setjmp.c
+endif
+
 FT_WINE_CFLAGS = -ffreestanding -nostdlib -fno-builtin $(STACK_PROBE) -O2 \
     $(MYOS_WINE_DEBUG_CFLAGS) \
     -isystem $(USERLAND)/freetype/sysinclude \
@@ -900,10 +911,10 @@ FT_WINE_CFLAGS = -ffreestanding -nostdlib -fno-builtin $(STACK_PROBE) -O2 \
     -Wno-unused-parameter -Wno-unused-variable -Wno-unused-function \
     -Wno-sign-compare -Wno-missing-braces
 
-$(WINE_BUILD)/freetype_wine.dll: $(FT_WINE_SRC) ../freetype/include/freetype/config/ftmodule.h freetype_wine_main.c freetype_wine_crt.c freetype_wine.def ../kernel/syscall_list.h ../kernel/syscall_abi.h $(EC_MODULE_OBJ) | dirs
+$(WINE_BUILD)/freetype_wine.dll: $(FT_WINE_SRC) $(FT_SETJMP) $(USERLAND)/freetype/sysinclude/setjmp.h ../freetype/include/freetype/config/ftmodule.h freetype_wine_main.c freetype_wine_crt.c freetype_wine.def ../kernel/syscall_list.h ../kernel/syscall_abi.h $(EC_MODULE_OBJ) | dirs
 	$(CC) $(EC_PREFIX) $(FT_WINE_CFLAGS) \
 	    -shared -Wl,--no-seh -Wl,--entry,DllMain \
-	    -o $@ $(FT_WINE_SRC) freetype_wine_main.c freetype_wine_crt.c \
+	    -o $@ $(FT_WINE_SRC) $(FT_SETJMP) freetype_wine_main.c freetype_wine_crt.c \
 	    freetype_wine.def $(EC_MODULE_OBJ) $(LIBGCC)
 	cp $@ $(DISKFILES)/FREETYPE.DLL
 

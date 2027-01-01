@@ -239,6 +239,7 @@ struct ui_languages
     WCHAR name[MAX_PREFERRED_LANGUAGES][LOCALE_NAME_MAX_LENGTH];
 };
 static struct ui_languages *process_languages;
+static ULONG process_languages_change;      /* counts the calls that set them */
 static RTL_SRWLOCK ui_languages_lock = RTL_SRWLOCK_INIT;
 
 /* "FR-fr" or, with MUI_LANGUAGE_ID, "040c" -> "fr-FR" */
@@ -498,6 +499,7 @@ NTSTATUS WINAPI RtlSetProcessPreferredUILanguages( DWORD flags, PCZZWSTR buffer,
     TRACE( "%lx, %p, %p\n", flags, buffer, count );
     RtlAcquireSRWLockExclusive( &ui_languages_lock );
     status = set_ui_languages( flags, buffer, count, &process_languages );
+    process_languages_change++;
     RtlReleaseSRWLockExclusive( &ui_languages_lock );
     return status;
 }
@@ -510,6 +512,48 @@ NTSTATUS WINAPI RtlSetThreadPreferredUILanguages( DWORD flags, PCZZWSTR buffer, 
 {
     TRACE( "%lx, %p, %p\n", flags, buffer, count );
     return set_ui_languages( flags, buffer, count, (struct ui_languages **)&NtCurrentTeb()->PreferredLanguages );
+}
+
+
+/* MyOS: the same languages as numbers, the best first: in this order somebody gets a resource who does not say which language he wants (find_entry in
+ * resource.c).  That happens for every string a program loads, so the list is kept for all threads that have no languages of their own. */
+ULONG get_resource_languages( LANGID *list, ULONG max )
+{
+    static LANGID kept[4 * MAX_PREFERRED_LANGUAGES + 8], kept_user;
+    static ULONG kept_count, kept_change;
+    BOOL own = NtCurrentTeb()->PreferredLanguages != NULL;
+    WCHAR text[ARRAY_SIZE(kept) * 5 + 1], *p;
+    ULONG n = 0, count, size = ARRAY_SIZE(text), change;
+    LANGID user;
+
+    NtQueryDefaultUILanguage( &user );
+    if (!locale_table)              /* before locale_init(), which reads the names of the languages: the loader looks for the program's manifest */
+    {
+        const LANGID first[] = { user, PRIMARYLANGID( user ), MAKELANGID( LANG_ENGLISH, SUBLANG_DEFAULT ), LANG_ENGLISH };
+        for (; n < ARRAY_SIZE(first) && n < max; n++) list[n] = first[n];
+        return n;
+    }
+    RtlAcquireSRWLockShared( &ui_languages_lock );
+    change = process_languages_change;
+    if (!own && kept_change == change && kept_user == user) for (; n < kept_count && n < max; n++) list[n] = kept[n];
+    RtlReleaseSRWLockShared( &ui_languages_lock );
+    if (n || RtlGetThreadPreferredUILanguages( MUI_LANGUAGE_ID | MUI_MERGE_SYSTEM_FALLBACK | MUI_MERGE_USER_FALLBACK, &count, text, &size )) return n;
+
+    for (p = text; *p && n < max; p += wcslen( p ) + 1)
+    {
+        LANGID lang = wcstoul( p, NULL, 16 );
+        if (lang != LANGIDFROMLCID( LOCALE_CUSTOM_UNSPECIFIED )) list[n++] = lang;       /* a language without a number */
+    }
+    if (!own && n <= ARRAY_SIZE(kept))
+    {
+        RtlAcquireSRWLockExclusive( &ui_languages_lock );
+        memcpy( kept, list, n * sizeof(*list) );
+        kept_count = n;
+        kept_user = user;
+        kept_change = change;       /* if somebody has set others meanwhile, this list is not taken again */
+        RtlReleaseSRWLockExclusive( &ui_languages_lock );
+    }
+    return n;
 }
 
 

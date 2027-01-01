@@ -13,8 +13,8 @@
  * in the property MyOSLayer.  From then on the
  * graphics process sends its pictures itself; each comes back by its name (token) when the next one is on the screen.
  *
- * A program's own window can have such a picture, too (2026-12-27, only where a picture is a surface of a virtual machine's display
- * adapter: __myos_picture).  As its own drawing would not be seen under it, that is done while pictures follow each other quickly and
+ * A program's own window can have such a picture, too (2026-12-27 where a picture is a surface of a virtual machine's display
+ * adapter: __myos_picture; since 2026-12-31 the pictures of Windows' display drivers as well: a copy of 32 MB less for each one in 4K).  As its own drawing would not be seen under it, that is done while pictures follow each other quickly and
  * nothing else is painted there; the window manager makes the last one the window's own when no other has come for a second. */
 #include "present_place.h"
 #include "../../userland/svga_uapi.h"
@@ -22,10 +22,6 @@
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #endif
-struct layer_rect { int left, top, right, bottom; };
-extern int myos_win32u_get_visible_region_fast( unsigned int window, unsigned int flags, struct layer_rect *rects, unsigned int max_reply,
-                                                unsigned int *top_win, struct layer_rect *win_rect, struct layer_rect *top_rect,
-                                                unsigned int *paint_flags, unsigned int *total_size, unsigned int *reply_size );
 
 #define WM_MYOS_LAYER_ATTACH (WM_WINE_FIRST_DRIVER_MSG + 0x42)
 #define WM_CMD_LAYER_ALLOW   46                  /* userland/gui/wm_proto.h */
@@ -125,6 +121,7 @@ struct layer_root
     int      own, follow;                        /* so many pictures have followed each other quickly */
     uint64_t follow_us, off_us;                  /* since then; the old way until then */
     int      drops;                              /* how often something was painted over it */
+    int      told_clear;                         /* the log says that its pictures have transparency */
     volatile LONG painted;
 };
 static struct layer_root layer_roots[8];
@@ -369,6 +366,8 @@ static BOOL layer_place( HWND hwnd, int w, int h, BOOL own, int *pw, int *ph )
     struct layer_root *r = NULL;
     uint64_t now = myos_timer_get_monotonic_us();
     BOOL ret = FALSE;
+    HWND mine_at = 0;
+    RECT at = { 0 };
     int i;
 
     if (off < 0) { const char *v = myos_getenv( "MYOS_LAYERS" ); off = v && v[0] == '0'; }
@@ -439,7 +438,16 @@ static BOOL layer_place( HWND hwnd, int w, int h, BOOL own, int *pw, int *ph )
         }
         goto done;
     }
-    if (now - r->placed_us >= 100000 || r->pw != w || r->ph != h) layer_work_out( r, w, h );
+    if (now - r->placed_us >= 100000 || r->pw != w || r->ph != h)
+    {
+        layer_work_out( r, w, h );
+        /* one can see through it, and that is not glass: what lies below it is in the program's surface only (their_pictures.h) */
+        if (r->ok && !r->own && ((ULONG_PTR)NtUserGetProp( hwnd, L"MyOSPictures" ) & 1) && !NtUserGetProp( r->root, L"MyOSDwmGlass" ))
+        {
+            if (!r->told_clear++) layer_note( "with transparency, over the window's own picture", hwnd, w, h );
+            r->ok = 0;
+        }
+    }
     if (!r->ok)                                  /* something lies over a part of it: the old way */
     {
         if (r->shown) layer_note( "covered in part, or another scale", hwnd, w, h );
@@ -447,11 +455,15 @@ static BOOL layer_place( HWND hwnd, int w, int h, BOOL own, int *pw, int *ph )
         goto done;
     }
     ret = TRUE;
+    if (r->own) { mine_at = r->root; at.left = r->x; at.top = r->y; at.right = r->x + r->w; at.bottom = r->y + r->h; }
 done:
     pthread_mutex_unlock( &layer_mutex );
+    if (mine_at) window_surface_set_pictures( mine_at, &at );
     return ret;
 }
 BOOL myos_layer_place( HWND hwnd, int w, int h ) { return layer_place( hwnd, w, h, FALSE, NULL, NULL ); }
+/* the same for a window of this program (2026-12-31; before only in virtual machines): *pw x *ph = the size on the screen */
+BOOL myos_layer_own_place( HWND hwnd, int w, int h, int *pw, int *ph ) { return layer_place( hwnd, w, h, TRUE, pw, ph ); }
 
 /* The finished picture in the section MyosDxgA_<section> to the window manager.  FALSE: it did not take it. */
 BOOL myos_layer_send( HWND hwnd, UINT section, UINT pitch, UINT token )

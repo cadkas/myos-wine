@@ -21,6 +21,7 @@ extern BOOL myos_dxg_present_copy( const struct myos_present_place *pl, const vo
 /* a window of ours inside another process's window (Chrome's graphics process): the picture goes to the window manager as it is
  * (myos_layer.h) */
 extern BOOL myos_layer_place( HWND hwnd, int w, int h );
+extern BOOL myos_layer_own_place( HWND hwnd, int w, int h, int *pw, int *ph );
 extern BOOL myos_layer_send( HWND hwnd, UINT section, UINT pitch, UINT token );
 extern void myos_layer_wait( HWND hwnd, int keep );
 extern int  myos_layer_returned( UINT *tokens, int max );

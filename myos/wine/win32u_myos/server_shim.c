@@ -5763,6 +5763,16 @@ static unsigned int handle_set_parent( struct __server_request_info *info )
         if (status != STATUS_SUCCESS) return status;
         reply->old_parent = (user_handle_t)server_meta.old_parent;
         reply->full_parent = (user_handle_t)server_meta.parent;
+        if (!req_parent)
+        {
+            /* The window is about to go (destroy_window of win32u takes it out of its place first; SetParent always names one): nothing comes to the front.
+             * Until December 2026 it was put on top of the desktop's windows, and what owned it came along: the window whose menu had just been closed
+             * lay over the one the menu had opened (Chrome's incognito window). */
+            window_data_t *wnd = find_window( req_handle );
+
+            if (wnd) window_set_parent( wnd, reply->full_parent );
+            return STATUS_SUCCESS;
+        }
         status = sync_server_window_parent_zorder( req_handle,
                                                    reply->full_parent );
         if (status != STATUS_SUCCESS) return status;
@@ -9195,6 +9205,14 @@ static unsigned int handle_update_window_zorder( struct __server_request_info *i
     return STATUS_SUCCESS;
 }
 
+/* This process shows pictures of the graphics card in a window (dxgi.dll says so with the property MyOSPictures, patch 0288): counted up each time a window
+ * gets or loses that property.  What is to be seen of the windows around it is another then, and a device context somebody keeps asks for that again (dce.c). */
+int myos_win32u_shows_pictures;
+static void note_pictures( atom_t atom, const void *name, data_size_t len )
+{
+    if (!atom && len >= 12 * sizeof(WCHAR) && !memcmp( name, L"MyOSPictures", 12 * sizeof(WCHAR) )) InterlockedIncrement( (LONG *)&myos_win32u_shows_pictures );
+}
+
 static unsigned int handle_set_window_property( struct __server_request_info *info )
 {
     struct set_window_property_request *req = &info->u.req.set_window_property_request;
@@ -9216,7 +9234,10 @@ static unsigned int handle_set_window_property( struct __server_request_info *in
     if (win32srv_window_property_set( req->window, req_atom, req->data,
                                       name, (uint32_t)name_len,
                                       &server_info, &status ) == 0)
+    {
+        note_pictures( req_atom, name, name_len );
         return status;
+    }
 
     DbgPrint("[SHIM] set_window_property server-unavailable hwnd=%x atom=0x%x\n",
              (unsigned)req->window, (unsigned)req_atom);
@@ -9250,6 +9271,7 @@ static unsigned int handle_remove_window_property( struct __server_request_info 
                                          name, (uint32_t)name_len,
                                          &server_info, &status ) == 0)
     {
+        note_pictures( req_atom, name, name_len );
         if (status == STATUS_SUCCESS)
             reply->data = (lparam_t)server_info.data;
         else reply->data = 0;
@@ -13514,7 +13536,7 @@ unsigned int myos_win32u_behind( user_handle_t hwnd, user_handle_t *list, unsign
         int id;
 
         order = NULL;
-        if (asked && NtGetTickCount() - asked < 2000) return 0;
+        if (asked && (int)(NtGetTickCount() - asked) < 2000) return 0;     /* (| 1: it may lie a millisecond ahead) */
         asked = NtGetTickCount() | 1;
         id = myos_shm_open( FRONT_ORDER_SHM );
         if (id < 0 || !(order = myos_shm_map( id ))) return 0;

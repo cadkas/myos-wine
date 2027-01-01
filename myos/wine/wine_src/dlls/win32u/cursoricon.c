@@ -659,6 +659,25 @@ BOOL WINAPI NtUserGetIconInfo( HICON icon, ICONINFO *info, UNICODE_STRING *modul
     return ret;
 }
 
+/* MyOS: the colours of a picture, black where it is transparent.  DrawIconEx inverts the ground with the colours it finds there, the title bar of Windows 11 does not (build/apptest/apps/icocap.c). */
+static HBITMAP color_without_ground( HDC hdc, const struct cursoricon_frame *frame )
+{
+    HDC dst = NtGdiCreateCompatibleDC( hdc ), src = NtGdiCreateCompatibleDC( hdc );
+    HBITMAP ret = NtGdiCreateCompatibleBitmap( hdc, frame->width, frame->height );
+
+    if (dst && src && ret)
+    {
+        NtGdiSelectBitmap( dst, ret );
+        NtGdiSelectBitmap( src, frame->color );
+        NtGdiStretchBlt( dst, 0, 0, frame->width, frame->height, src, 0, 0, frame->width, frame->height, SRCCOPY, 0 );
+        NtGdiSelectBitmap( src, frame->mask );
+        NtGdiStretchBlt( dst, 0, 0, frame->width, frame->height, src, 0, 0, frame->width, frame->height, 0x00220326 /* DSna */, 0 );
+    }
+    if (dst) NtGdiDeleteObjectApp( dst );
+    if (src) NtGdiDeleteObjectApp( src );
+    return ret;
+}
+
 /******************************************************************************
  *	     NtUserDrawIconEx (win32u.@)
  */
@@ -666,7 +685,7 @@ BOOL WINAPI NtUserDrawIconEx( HDC hdc, INT x0, INT y0, HICON icon, INT width,
                               INT height, UINT step, HBRUSH brush, UINT flags )
 {
     struct cursoricon_object *obj;
-    HBITMAP offscreen_bitmap = 0;
+    HBITMAP offscreen_bitmap = 0, plain = 0;
     HDC hdc_dest, mem_dc;
     COLORREF old_fg, old_bg;
     INT x, y, nStretchMode;
@@ -756,6 +775,8 @@ BOOL WINAPI NtUserDrawIconEx( HDC hdc, INT x0, INT y0, HICON icon, INT width,
         }
     }
 
+    if ((flags & DI_NO_INVERT) && obj->frame.color) plain = color_without_ground( hdc, &obj->frame );    /* (before the mask is selected below: a bitmap belongs to one DC at a time) */
+
     if (flags & DI_MASK)
     {
         DWORD rop = (flags & DI_IMAGE) ? SRCAND : SRCCOPY;
@@ -769,9 +790,14 @@ BOOL WINAPI NtUserDrawIconEx( HDC hdc, INT x0, INT y0, HICON icon, INT width,
         if (obj->frame.color)
         {
             DWORD rop = (flags & DI_MASK) ? SRCINVERT : SRCCOPY;
-            NtGdiSelectBitmap( mem_dc, obj->frame.color );
+            NtGdiSelectBitmap( mem_dc, plain ? plain : obj->frame.color );
             NtGdiStretchBlt( hdc_dest, x, y, width, height,
                              mem_dc, 0, 0, obj->frame.width, obj->frame.height, rop, 0 );
+            if (plain)
+            {
+                NtGdiSelectBitmap( mem_dc, obj->frame.color );
+                NtGdiDeleteObjectApp( plain );
+            }
         }
         else
         {

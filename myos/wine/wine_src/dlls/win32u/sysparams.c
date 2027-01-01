@@ -7350,6 +7350,10 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         }
         break;
     }
+    case SPI_MYOS_DARK_MENUS:
+        set_dark_menus( val != 0 );
+        ret = TRUE;
+        break;
     default:
 	FIXME( "Unknown action: %u\n", action );
 	RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
@@ -8071,6 +8075,10 @@ ULONG_PTR WINAPI NtUserCallOneParam( ULONG_PTR arg, ULONG code )
     case NtUserCallOneParam_GetAsyncKeyboardState:
         return get_async_keyboard_state( (void *)arg );
 
+    case 0x4d59:        /* MyOS: the stricter rule, see wine/win32u_myos/coreport.h */
+        core_port_once( (BOOL)arg );
+        return TRUE;
+
     /* temporary exports */
     case NtUserGetDeskPattern:
         return get_entry( &entry_DESKPATTERN, 256, (WCHAR *)arg );
@@ -8088,6 +8096,9 @@ ULONG_PTR WINAPI NtUserCallTwoParam( ULONG_PTR arg1, ULONG_PTR arg2, ULONG code 
 {
     switch(code)
     {
+    case 0x4d5a:        /* MyOS: is there another picture on the screen? (driver.c) */
+        return screen_picture_number( arg1, arg2 );
+
     case NtUserCallTwoParam_GetDialogProc:
         return (ULONG_PTR)get_dialog_proc( (DLGPROC)arg1, arg2 );
 
@@ -8142,7 +8153,7 @@ NTSTATUS WINAPI NtUserDisplayConfigGetDeviceInfo( DISPLAYCONFIG_DEVICE_INFO_HEAD
     if (!packet || packet->size < sizeof(*packet))
         return STATUS_UNSUCCESSFUL;
 
-    switch (packet->type)
+    switch ((int)packet->type)
     {
     case DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME:
     {
@@ -8323,6 +8334,60 @@ NTSTATUS WINAPI NtUserDisplayConfigGetDeviceInfo( DISPLAYCONFIG_DEVICE_INFO_HEAD
         unlock_display_devices();
         return ret;
     }
+    /* MyOS: what the Windows App SDK asks before it shows a picture (Microsoft.Graphics.Display); the answers are those of Windows 11 for a display without HDR */
+    case 6:                                     /* GET_TARGET_BASE_TYPE: how the monitor is connected */
+    case DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL:
+    case 12:                                    /* GET_MONITOR_SPECIALIZATION: enabled, available for the monitor, available for the system */
+    case 15:                                    /* GET_ADVANCED_COLOR_INFO_2: flags, encoding, bits, mode (0 = SDR, 1 = wide, 2 = HDR) */
+    {
+        UINT32 *value = (UINT32 *)(packet + 1);
+        struct monitor *monitor;
+
+        if (packet->size < sizeof(*packet) + (packet->type == 15 ? 4 : 1) * sizeof(*value)) return STATUS_INVALID_PARAMETER;
+        if (!lock_display_devices( FALSE )) return STATUS_UNSUCCESSFUL;
+        LIST_FOR_EACH_ENTRY(monitor, &monitors, struct monitor, entry)
+        {
+            if (packet->id != monitor->output_id || !gpu_luid_matches( monitor->source->gpu, &packet->adapterId )) continue;
+            switch ((int)packet->type)
+            {
+            case 6: value[0] = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL; break;     /* as in the name of the target */
+            case 12: value[0] &= ~7u; break;
+            case 15:
+                value[0] = monitor->hdr_enabled ? 0x33 : 0;            /* supported + active, HDR supported + switched on */
+                value[1] = DISPLAYCONFIG_COLOR_ENCODING_RGB;
+                value[2] = monitor->hdr_enabled ? 10 : 8;
+                value[3] = monitor->hdr_enabled ? 2 : 0;
+                break;
+            default: value[0] = 1000; break;                           /* 80 cd/m2 */
+            }
+            ret = STATUS_SUCCESS;
+            break;
+        }
+        unlock_display_devices();
+        return ret;
+    }
+    case -13:                                   /* not documented; the Windows App SDK reads colour space, colours and brightness out of its end */
+    {
+        static const UINT32 srgb[8] = { 671089, 346030, 314573, 629146, 157286, 62915, 327890, 344982 };   /* x and y of red, green, blue, white, times 2^20 */
+        UINT32 *value = (UINT32 *)packet;
+        struct monitor *monitor;
+
+        if (packet->size != 0x800 && packet->size != 0x808) return STATUS_INVALID_PARAMETER;
+        if (!lock_display_devices( FALSE )) return STATUS_UNSUCCESSFUL;
+        LIST_FOR_EACH_ENTRY(monitor, &monitors, struct monitor, entry)
+        {
+            if (packet->id != monitor->output_id || !gpu_luid_matches( monitor->source->gpu, &packet->adapterId )) continue;
+            memset( packet + 1, 0, packet->size - sizeof(*packet) );
+            value[0x7bc / 4] = monitor->hdr_enabled ? 12 : 0;          /* DXGI_COLOR_SPACE_TYPE */
+            memcpy( value + 0x7c0 / 4, srgb, sizeof(srgb) );
+            value[0x7e0 / 4] = 5000;                                   /* darkest, brightest, a bright screen: 1/10000 cd/m2 */
+            value[0x7e4 / 4] = value[0x7e8 / 4] = monitor->hdr_enabled ? 10000000 : 2700000;
+            ret = STATUS_SUCCESS;
+            break;
+        }
+        unlock_display_devices();
+        return ret;
+    }
     case DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO:
     {
         DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO *color_info = (DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO *)packet;
@@ -8365,11 +8430,9 @@ NTSTATUS WINAPI NtUserDisplayConfigGetDeviceInfo( DISPLAYCONFIG_DEVICE_INFO_HEAD
         return ret;
     }
     case DISPLAYCONFIG_DEVICE_INFO_SET_TARGET_PERSISTENCE:
-    case DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_BASE_TYPE:
     case DISPLAYCONFIG_DEVICE_INFO_GET_SUPPORT_VIRTUAL_RESOLUTION:
     case DISPLAYCONFIG_DEVICE_INFO_SET_SUPPORT_VIRTUAL_RESOLUTION:
     case DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE:
-    case DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL:
     default:
         FIXME( "Unimplemented packet type %u.\n", packet->type );
         return STATUS_INVALID_PARAMETER;

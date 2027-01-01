@@ -300,12 +300,36 @@ int get_clipped_rects( const dib_info *dib, const RECT *rc, HRGN clip, struct cl
     return clip_rects->count;
 }
 
+/* MyOS: the frame of a window is painted around what lies in it, and the bounds are one rectangle around it all: a picture of Direct3D in the middle was painted over with what
+ * the surface has there (Unigine Superposition went black as soon as it lost the focus, 2027-01-01).  So it is noted exactly what touches the place of such pictures. */
+static void add_painted_over( dibdrv_physdev *dev, const RECT *rect, HRGN clip )
+{
+    struct window_surface *surface = dev->surface;
+    const WINEREGION *region = NULL;
+    RECT rc;
+    int i;
+
+    if (!surface || dev->bounds != &surface->bounds || IsRectEmpty( &surface->pictures )) return;
+    if (!clip) clip = dev->clip;                /* (some callers say only how far it reaches) */
+    if (clip && !(region = get_wine_region( clip ))) return;
+    for (i = 0; i < (region ? region->numRects : 1); i++)
+    {
+        if (!region) rc = *rect;
+        else if (!rect) rc = region->rects[i];
+        else if (!intersect_rect( &rc, rect, &region->rects[i] )) continue;
+        OffsetRect( &rc, dev->dib.rect.left, dev->dib.rect.top );
+        add_over_rect( surface, &rc );
+    }
+    if (region) release_wine_region( clip );
+}
+
 void add_clipped_bounds( dibdrv_physdev *dev, const RECT *rect, HRGN clip )
 {
     const WINEREGION *region;
     RECT rc;
 
     if (!dev->bounds) return;
+    add_painted_over( dev, rect, clip );
     if (clip)
     {
         if (!(region = get_wine_region( clip ))) return;
@@ -639,6 +663,7 @@ void dibdrv_set_window_surface( DC *dc, struct window_surface *surface )
         dibdrv->dib.rect = dc->attr->vis_rect;
         OffsetRect( &dibdrv->dib.rect, -dc->device_rect.left, -dc->device_rect.top );
         dibdrv->bounds = &surface->bounds;
+        dibdrv->surface = surface;
         DC_InitDC( dc );
     }
     else if (windev)

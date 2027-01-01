@@ -210,11 +210,31 @@ struct font_private_data
 {
     FT_Face ft_face;
     struct font_mapping *mapping;
+    BOOL no_program;        /* MyOS: see has_no_program */
 };
 
 static inline FT_Face get_ft_face( struct gdi_font *font )
 {
     return ((struct font_private_data *)font->private)->ft_face;
+}
+
+/* MyOS: A font without instructions for its shapes.  FreeType's own hinter works on such a font (FT_Load_Glyph asks the same questions), and in its usual mode it moves the stems
+ * sideways, too: every letter gets another width, words became up to 16 per cent longer than on Windows.  Windows leaves the widths of such a font alone and only rounds them;
+ * the light mode does the same and places the horizontal strokes only. */
+static BOOL has_no_program( FT_Face ft_face )
+{
+    FT_ULong len = 0, version = 0;
+    WORD size = 1;
+
+    if (!FT_IS_SFNT( ft_face ) || !FT_IS_SCALABLE( ft_face )) return FALSE;
+    if (!pFT_Load_Sfnt_Table( ft_face, FT_MAKE_TAG('f','p','g','m'), 0, NULL, &len ) && len) return FALSE;
+    len = 0;
+    if (!pFT_Load_Sfnt_Table( ft_face, FT_MAKE_TAG('p','r','e','p'), 0, NULL, &len ) && len > 7) return FALSE;
+    len = 0;
+    if (pFT_Load_Sfnt_Table( ft_face, FT_MAKE_TAG('m','a','x','p'), 0, NULL, &len ) || len < 32) return FALSE;  /* (PostScript outlines have a short one, and hints of their own) */
+    len = sizeof(size);
+    if (pFT_Load_Sfnt_Table( ft_face, FT_MAKE_TAG('m','a','x','p'), 26, (void *)&size, &len )) return FALSE;      /* maxSizeOfInstructions */
+    return !size;
 }
 
 struct font_mapping
@@ -2149,6 +2169,7 @@ static BOOL freetype_load_font( struct gdi_font *font )
         return load_font_failed( font, "FreeType's error", err );
 
     data->ft_face = ft_face;
+    data->no_program = has_no_program( ft_face );
     font->scalable = FT_IS_SCALABLE( ft_face );
     if (!font->fs.fsCsb[0]) get_fontsig( ft_face, &font->fs );
     if (!font->ntmFlags) font->ntmFlags = get_ntm_flags( ft_face );
@@ -3268,7 +3289,7 @@ static unsigned int get_bezier_glyph_outline(FT_Outline *outline, unsigned int b
     return needed;
 }
 
-static FT_Int get_load_flags( UINT format )
+static FT_Int get_load_flags( struct gdi_font *font, UINT format )
 {
     FT_Int load_flags = FT_LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
 
@@ -3280,11 +3301,14 @@ static FT_Int get_load_flags( UINT format )
     case GGO_BITMAP:
         load_flags |= FT_LOAD_TARGET_MONO;
         break;
+    case GGO_METRICS:       /* MyOS: what is measured is what is drawn (FT_LOAD_TARGET_NORMAL is 0) */
+    case GGO_NATIVE:
+    case GGO_BEZIER:
     case GGO_GRAY2_BITMAP:
     case GGO_GRAY4_BITMAP:
     case GGO_GRAY8_BITMAP:
     case WINE_GGO_GRAY16_BITMAP:
-        load_flags |= FT_LOAD_TARGET_NORMAL;
+        load_flags |= ((struct font_private_data *)font->private)->no_program ? FT_LOAD_TARGET_LIGHT : FT_LOAD_TARGET_NORMAL;
         break;
     case WINE_GGO_HRGB_BITMAP:
     case WINE_GGO_HBGR_BITMAP:
@@ -3311,7 +3335,7 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT 
     FT_Glyph_Metrics metrics;
     FT_Error err;
     FT_BBox bbox;
-    FT_Int load_flags = get_load_flags(format);
+    FT_Int load_flags = get_load_flags( font, format );
     FT_Matrix transform_matrices[3], *matrices = NULL;
     BOOL vertical_metrics;
 

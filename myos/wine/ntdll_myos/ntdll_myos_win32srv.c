@@ -59,6 +59,13 @@ static void client_unlock(void)
     __sync_lock_release(&client_states_lock);
 }
 
+/* every other thread of the process has just been ended: one that held the lock will never give it back, and the last thread would wait for it until the
+ * kernel ends the process after 30 s (a program that reads films has many short threads when it ends) */
+void win32srv_others_gone(void)
+{
+    client_unlock();
+}
+
 static uint32_t current_client_id(void)
 {
     uint32_t tid = (uint32_t)ntdll_fast_tid();   /* was a syscall per RPC */

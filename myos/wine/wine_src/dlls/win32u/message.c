@@ -83,6 +83,7 @@ extern void myos_take_server_topmost( HWND hwnd );
 extern void myos_keyboard_changed( HWND hwnd );
 #define WM_WINE_MYOS_DISPATCH 0x80000ff4            /* another thread asks for a dispatch (win32u_myos/coreport.h) */
 static BOOL core_port_ask( HWND hwnd );
+static BOOL core_port_sent( const MSG *msg );
 extern LRESULT myos_take_placement( HWND hwnd, WPARAM wparam, LPARAM lparam );
 extern int myos_win32u_set_window_text_fast( user_handle_t handle,
                                              const void *text, unsigned int text_len );
@@ -3851,9 +3852,10 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
                      info.msg.hwnd, info.msg.message, (long)info.msg.wParam,
                      info.msg.lParam, info.type);
         }
-        result = call_window_proc( info.msg.hwnd, info.msg.message, info.msg.wParam,
-                                   info.msg.lParam, info.type, FALSE, WMCHAR_MAP_RECVMESSAGE,
-                                   info.type == MSG_ASCII );
+        if (core_port_sent( &info.msg )) result = 0;
+        else result = call_window_proc( info.msg.hwnd, info.msg.message, info.msg.wParam,
+                                        info.msg.lParam, info.type, FALSE, WMCHAR_MAP_RECVMESSAGE,
+                                        info.type == MSG_ASCII );
         if (thread_info->receive_info == &info)
             reply_winproc_result( result, info.msg.hwnd, info.msg.message,
                                   info.msg.wParam, info.msg.lParam );
@@ -4361,8 +4363,10 @@ DWORD WINAPI NtUserMsgWaitForMultipleObjectsEx( DWORD count, const HANDLE *handl
                                                 DWORD timeout, DWORD mask, DWORD flags )
 {
     HANDLE wait_handles[MAXIMUM_WAIT_OBJECTS];
+    const BOOL com = !!(mask & CORE_COM_WAIT);          /* MyOS: coreport.h */
     DWORD i;
 
+    mask &= ~CORE_COM_WAIT;
     if (count > MAXIMUM_WAIT_OBJECTS-1)
     {
         RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
@@ -4374,8 +4378,12 @@ DWORD WINAPI NtUserMsgWaitForMultipleObjectsEx( DWORD count, const HANDLE *handl
     wait_handles[count] = get_server_queue_handle();
 
     {
-        DWORD ret = wait_objects( count+1, wait_handles, timeout,
-                                  (flags & MWMO_INPUTAVAILABLE) ? mask : 0, mask, flags );
+        DWORD ret;
+
+        if (com) core_port_com( 1 );
+        ret = wait_objects( count+1, wait_handles, timeout,
+                            (flags & MWMO_INPUTAVAILABLE) ? mask : 0, mask, flags );
+        if (com) core_port_com( -1 );
         /* MyOS: a wait does not handle messages that other threads have sent, it only ends for them; PeekMessage and GetMessage handle them
          * (measured on Windows 11, qstat.c).  Only a program that waits once more without having looked gets it done here: Office's shutdown loop
          * waits with MsgWaitForMultipleObjects(QS_ALLINPUT) and does not peek, a pending WM_USER notification from its own worker thread kept
@@ -4482,14 +4490,17 @@ static void myos_quit_trace( const char *what, UINT_PTR a, UINT_PTR b, void *cal
 
 BOOL WINAPI NtUserPeekMessage( MSG *msg_out, HWND hwnd, UINT first, UINT last, UINT flags )
 {
-    struct peek_message_filter filter = {.hwnd = hwnd, .first = first, .last = last, .flags = flags};
+    struct peek_message_filter filter = {.hwnd = hwnd, .first = first, .last = last, .flags = flags & ~CORE_COM_PEEK};
     MSG msg;
     int ret;
 
     user_check_not_lock();
     check_for_driver_events();
 
-    if ((ret = peek_message( &msg, &filter )) <= 0)
+    if (flags & CORE_COM_PEEK) core_port_com( 1 );      /* MyOS: coreport.h */
+    ret = peek_message( &msg, &filter );
+    if (flags & CORE_COM_PEEK) core_port_com( -1 );
+    if (ret <= 0)
     {
         if (!ret)
         {

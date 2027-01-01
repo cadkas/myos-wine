@@ -341,7 +341,10 @@ typedef struct {
     ULONG_PTR completion_key;
     ULONG    io_completion_flags;     /* SetFileCompletionNotificationModes(): FILE_SKIP_* */
     int      handle_inherit;          /* HANDLE_FLAG_INHERIT (Get/SetHandleInformation) */
+    int      addr_wait;               /* SIO_ADDRESS_LIST_CHANGE was asked for */
 } afd_socket_t;
+extern NTSTATUS ntdll_nsi_address_change(HANDLE h, HANDLE event, void *io);
+extern int ntdll_nsi_cancel(HANDLE h, void *iosb_user);
 
 #ifndef MYOS_AFD_LOOPTRACE
 #define MYOS_AFD_LOOPTRACE 0   /* diagnostic: trace loopback socket traffic (Firefox PollableEvent) */
@@ -627,7 +630,13 @@ static void afd_pending_finish(afd_pending_poll_t p, NTSTATUS status, ULONG_PTR 
  * marked and their thread completed them up to 100 ms later - into an OVERLAPPED the program may
  * have freed already (Win32-OpenSSH: CancelIo, SleepEx(0, TRUE), closesocket, free). */
 static int afd_end_io(HANDLE h, void *iosb, NTSTATUS data_status);
-int ntdll_afd_cancel_io(HANDLE h, void *iosb) { return afd_end_io(h, iosb, STATUS_CANCELLED); }
+int ntdll_afd_cancel_io(HANDLE h, void *iosb)
+{
+    afd_socket_t *s = afd_from_handle(h);
+    return (s && s->addr_wait ? ntdll_nsi_cancel(h, iosb) : 0) + afd_end_io(h, iosb, STATUS_CANCELLED);
+}
+/* other addresses (ntdll_myos_nsi.c): the event of WSAEventSelect */
+void ntdll_afd_addresses_changed(HANDLE h) { afd_socket_t *s = afd_from_handle(h); if (s && s->sel_event) NtSetEvent(s->sel_event, NULL); }
 /* data_status: what a receive or send ends with */
 static int afd_end_io(HANDLE h, void *iosb, NTSTATUS data_status)
 {
@@ -709,6 +718,7 @@ NTSTATUS ntdll_afd_close(HANDLE h)
     afd_socket_t *s = afd_from_handle(h);
     int fd;
     if (!s) return STATUS_INVALID_HANDLE;
+    if (s->addr_wait) ntdll_nsi_cancel(h, NULL);
     /* what was on its way on a connection ends as "the connection was aborted" (build/apptest/apps/sockwait.c = Windows 11) */
     afd_end_io(h, NULL, s->type == 1 /* SOCK_STREAM */ ? (NTSTATUS)0xC0000241 /* STATUS_CONNECTION_ABORTED */ : STATUS_CANCELLED);
     afd_lock();
@@ -2902,8 +2912,13 @@ NTSTATUS ntdll_afd_ioctl(HANDLE FileHandle, HANDLE Event, void *ApcRoutine, PVOI
             break;
         }
         case AFD_WINE_ADDRESS_LIST_CHANGE:
-            status = STATUS_NOT_SUPPORTED;
-            break;
+            /* "tell me when this computer gets other addresses" (SIO_ADDRESS_LIST_CHANGE).  .NET asks on a socket that does not wait - Windows says
+             * "would block" and signals the event of WSAEventSelect later.  "Not supported" ended Intel's graphics program before its window was
+             * there (30.12.2026, every .NET program that listens to NetworkChange). */
+            if (!in || in_len < sizeof(int)) { status = STATUS_BUFFER_TOO_SMALL; break; }
+            s->addr_wait = 1;
+            if (s->nonblock && !*(const int *)in) { ntdll_nsi_address_change(FileHandle, NULL, NULL); status = STATUS_DEVICE_NOT_READY; break; }
+            return ntdll_nsi_address_change(FileHandle, Event, IoStatusBlock);
         case AFD_WINE_FIONBIO: {
             int v = 0;
             if (in && in_len >= sizeof(int)) v = *(const int *)in;

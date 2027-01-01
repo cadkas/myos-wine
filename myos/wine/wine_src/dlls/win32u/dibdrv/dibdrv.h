@@ -99,6 +99,7 @@ typedef struct dibdrv_physdev
 
     HRGN clip;
     RECT *bounds;
+    struct window_surface *surface;     /* MyOS: whose bounds these are */
     struct cached_font *font;
 
     /* pen */

@@ -148,6 +148,7 @@ struct user_thread_info
 
 extern void core_port_window_gone( HWND hwnd );
 extern void core_port_thread_gone(void);
+extern void core_port_once( BOOL on );
 extern void pointer_window_gone( HWND hwnd );
 extern void pointer_thread_gone(void);
 

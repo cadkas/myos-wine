@@ -822,6 +822,44 @@ static void tls_dump(struct schan_bear_session *s, int in, const unsigned char *
     myos_fclose(fd);
 }
 
+/* What a server answers, without anything of its contents: "[HTTP] 'host' answers 403" for a refusal (400 and more, the first 40 of a process); with MYOS_HTTP_STATUS=1 (environment or
+ * C:\\MYOS\\DEBUG.ENV) every answer, and what was asked: method and path, never what follows a '?', and long parts of a path (names, numbers of accounts) left out.
+ * Microsoft's Paint only said "could not be generated at the moment" (2026-12-31). */
+extern const char *myos_dbgenv(const char *key);
+static int http_all(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = myos_dbgenv("MYOS_HTTP_STATUS"); on = v && v[0] == '1'; }
+    return on;
+}
+static void note_answer(struct schan_bear_session *s, const char *b, size_t n)
+{
+    static int lines;
+    int code;
+    if (n < 12 || memcmp(b, "HTTP/1.", 7) || b[8] != ' ' || b[9] < '1' || b[9] > '5' || b[10] < '0' || b[10] > '9' || b[11] < '0' || b[11] > '9') return;
+    code = (b[9] - '0') * 100 + (b[10] - '0') * 10 + b[11] - '0';
+    if (!http_all() && (code < 400 || __sync_add_and_fetch(&lines, 1) > 40)) return;
+    schan_log("[HTTP] '%s' answers %d\n", s->target, code);
+}
+static void note_question(struct schan_bear_session *s, const char *b, size_t n)
+{
+    char line[120];
+    size_t i, k = 0, part = 0;
+    if (!http_all() || n < 16 || (memcmp(b, "GET ", 4) && memcmp(b, "POST ", 5) && memcmp(b, "PUT ", 4) && memcmp(b, "DELETE ", 7) && memcmp(b, "PATCH ", 6))) return;
+    for (i = 0; i < n && k < sizeof(line) - 6 && b[i] != '?' && b[i] != '\r' && b[i] != '\n'; i++) {
+        size_t e = i;
+        if (b[i] == ' ' && k > 7 && i > 7) break;                              /* the version */
+        if (!i || b[i - 1] == '/' || b[i - 1] == ' ') {                        /* a part of the path: how long is it? */
+            while (e < n && b[e] != '/' && b[e] != '?' && b[e] != ' ' && b[e] != '\r') e++;
+            part = e - i;
+            if (part > 24) { memcpy(line + k, "...", 3); k += 3; i = e - 1; continue; }
+        }
+        line[k++] = b[i] >= 32 && b[i] < 127 ? b[i] : '.';
+    }
+    line[k] = 0;
+    schan_log("[HTTP] '%s' is asked: %s\n", s->target, line);
+}
+
 static NTSTATUS schan_recv(void *args)
 {
     struct recv_params *p = args;
@@ -867,6 +905,7 @@ static NTSTATUS schan_recv(void *args)
     }
 
     tls_dump(s, 1, (const unsigned char *)p->buffer, got);
+    note_answer(s, (const char *)p->buffer, got);
     *p->length = (SC_ULONG)got;
     return SEC_E_OK;
 }
@@ -882,6 +921,7 @@ static NTSTATUS schan_send(void *args)
     if (!s) return SC_STATUS_INVALID_PARAMETER;
     eng = &s->sc.eng;
     bw_init(&out, p->output, (size_t)~0);
+    note_question(s, (const char *)p->buffer, p->length);
 
     while (total < p->length) {
         unsigned st = br_ssl_engine_current_state(eng);

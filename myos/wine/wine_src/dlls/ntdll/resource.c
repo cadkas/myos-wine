@@ -45,307 +45,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(resource);
 
 #define IS_INTRESOURCE(x)       (((ULONG_PTR)(x) >> 16) == 0)
 
-#define MYOS_RESCACHE_KIND_RESOURCE     3u
-#define MYOS_RESCACHE_FLAG_SHARED       0x00000001u
-#define MYOS_RESCACHE_FLAG_TYPE_STRING  0x00000002u
-#define MYOS_RESCACHE_FLAG_NAME_STRING  0x00000004u
-#define MYOS_RESCACHE_FLAG_WANT_DIR     0x00010000u
-#define MYOS_RESCACHE_FLAG_LEVEL_SHIFT  24
-#define MYOS_RESCACHE_L1_ENTRIES        1024u
-
-struct myos_rescache_key
-{
-    ULONG kind;
-    ULONG flags;
-    ULONGLONG module_key;
-    ULONGLONG type_key;
-    ULONGLONG name_key;
-    ULONG language;
-    ULONG width;
-    ULONG height;
-};
-
-struct myos_rescache_entry
-{
-    struct myos_rescache_key key;
-    ULONGLONG handle;
-    ULONG rva;
-    ULONG size;
-    ULONG codepage;
-    ULONG data;
-    ULONG value0;
-    ULONG value1;
-};
-
-struct myos_rescache_lookup_req
-{
-    const struct myos_rescache_key *key;
-    struct myos_rescache_entry *entry;
-};
-
-struct myos_rescache_store_req
-{
-    const struct myos_rescache_entry *entry;
-};
-
-extern int myos_rescache_lookup( struct myos_rescache_lookup_req *req );
-extern int myos_rescache_store( struct myos_rescache_store_req *req );
-
-struct myos_rescache_l1_slot
-{
-    BOOL valid;
-    ULONG hash;
-    struct myos_rescache_entry entry;
-};
-
-static RTL_CRITICAL_SECTION myos_rescache_l1_section;
-static RTL_CRITICAL_SECTION_DEBUG myos_rescache_l1_critsect_debug =
-{
-    0, 0, &myos_rescache_l1_section,
-    { &myos_rescache_l1_critsect_debug.ProcessLocksList, &myos_rescache_l1_critsect_debug.ProcessLocksList },
-      0, 0, { (DWORD_PTR)(__FILE__ ": myos_rescache_l1_section") }
-};
-static RTL_CRITICAL_SECTION myos_rescache_l1_section = { &myos_rescache_l1_critsect_debug, -1, 0, 0, 0, 0 };
-static struct myos_rescache_l1_slot myos_rescache_l1[MYOS_RESCACHE_L1_ENTRIES];
-
-static WCHAR myos_rescache_toupperW( WCHAR ch )
-{
-    if (ch >= 'a' && ch <= 'z') return ch - 'a' + 'A';
-    return ch;
-}
-
-static ULONGLONG myos_rescache_hashW_len( const WCHAR *str, ULONG len )
-{
-    ULONGLONG hash = 1469598103934665603ULL;
-    ULONG i;
-
-    for (i = 0; str && i < len; ++i)
-    {
-        hash ^= myos_rescache_toupperW( str[i] );
-        hash *= 1099511628211ULL;
-    }
-    return hash ? hash : 1;
-}
-
-static ULONGLONG myos_rescache_hashW_z( const WCHAR *str )
-{
-    ULONGLONG hash = 1469598103934665603ULL;
-
-    while (str && *str)
-    {
-        hash ^= myos_rescache_toupperW( *str++ );
-        hash *= 1099511628211ULL;
-    }
-    return hash ? hash : 1;
-}
-
-static ULONGLONG myos_rescache_module_key( HMODULE hmod )
-{
-    LDR_DATA_TABLE_ENTRY *pldr;
-    HMODULE base = (HMODULE)((ULONG_PTR)hmod & ~3);
-
-    if (!LdrFindEntryForAddress( base, &pldr ) &&
-        pldr->FullDllName.Buffer && pldr->FullDllName.Length)
-        return myos_rescache_hashW_len( pldr->FullDllName.Buffer,
-                                        pldr->FullDllName.Length / sizeof(WCHAR) );
-
-    /* Loader addresses can be reused after FreeLibrary.  Without a stable
-     * loader path the resource cache would be keyed by stale module state. */
-    return 0;
-}
-
-static ULONGLONG myos_rescache_identifier_key( ULONG_PTR id, ULONG *flags, ULONG string_flag )
-{
-    if (IS_INTRESOURCE(id)) return LOWORD(id);
-    if (flags) *flags |= string_flag;
-    return myos_rescache_hashW_z( (const WCHAR *)id );
-}
-
-static void myos_rescache_make_key( HMODULE hmod, const LDR_RESOURCE_INFO *info,
-                                    ULONG level, int want_dir,
-                                    struct myos_rescache_key *key )
-{
-    ULONG flags = MYOS_RESCACHE_FLAG_SHARED | ((level & 0xff) << MYOS_RESCACHE_FLAG_LEVEL_SHIFT);
-
-    memset( key, 0, sizeof(*key) );
-    key->kind = MYOS_RESCACHE_KIND_RESOURCE;
-    key->module_key = myos_rescache_module_key( hmod );
-    if (want_dir) flags |= MYOS_RESCACHE_FLAG_WANT_DIR;
-    if (info && level > 0) key->type_key = myos_rescache_identifier_key( info->Type, &flags, MYOS_RESCACHE_FLAG_TYPE_STRING );
-    if (info && level > 1) key->name_key = myos_rescache_identifier_key( info->Name, &flags, MYOS_RESCACHE_FLAG_NAME_STRING );
-    if (info && level > 2) key->language = info->Language;
-    key->flags = flags;
-}
-
-static ULONGLONG myos_rescache_mix( ULONGLONG hash, ULONGLONG value )
-{
-    return hash ^ (value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2));
-}
-
-static ULONG myos_rescache_key_hash( const struct myos_rescache_key *key )
-{
-    ULONGLONG hash = 0xcbf29ce484222325ULL;
-
-    hash = myos_rescache_mix( hash, key->kind );
-    hash = myos_rescache_mix( hash, key->flags );
-    hash = myos_rescache_mix( hash, key->module_key );
-    hash = myos_rescache_mix( hash, key->type_key );
-    hash = myos_rescache_mix( hash, key->name_key );
-    hash = myos_rescache_mix( hash, key->language );
-    hash = myos_rescache_mix( hash, key->width );
-    hash = myos_rescache_mix( hash, key->height );
-    hash ^= hash >> 32;
-    return (ULONG)hash;
-}
-
-static BOOL myos_rescache_key_equal( const struct myos_rescache_key *a,
-                                     const struct myos_rescache_key *b )
-{
-    return a->kind == b->kind &&
-           a->flags == b->flags &&
-           a->module_key == b->module_key &&
-           a->type_key == b->type_key &&
-           a->name_key == b->name_key &&
-           a->language == b->language &&
-           a->width == b->width &&
-           a->height == b->height;
-}
-
-static BOOL myos_rescache_entry_equal( const struct myos_rescache_entry *a,
-                                       const struct myos_rescache_entry *b )
-{
-    return myos_rescache_key_equal( &a->key, &b->key ) &&
-           a->handle == b->handle &&
-           a->rva == b->rva &&
-           a->size == b->size &&
-           a->codepage == b->codepage &&
-           a->data == b->data &&
-           a->value0 == b->value0 &&
-           a->value1 == b->value1;
-}
-
-static BOOL myos_rescache_l1_lookup( const struct myos_rescache_key *key,
-                                     struct myos_rescache_entry *entry )
-{
-    ULONG hash = myos_rescache_key_hash( key );
-    struct myos_rescache_l1_slot *slot = &myos_rescache_l1[hash & (MYOS_RESCACHE_L1_ENTRIES - 1)];
-    BOOL found = FALSE;
-
-    RtlEnterCriticalSection( &myos_rescache_l1_section );
-    if (slot->valid && slot->hash == hash && myos_rescache_key_equal( &slot->entry.key, key ))
-    {
-        *entry = slot->entry;
-        found = TRUE;
-    }
-    RtlLeaveCriticalSection( &myos_rescache_l1_section );
-    return found;
-}
-
-static BOOL myos_rescache_l1_store_changed( const struct myos_rescache_entry *entry )
-{
-    ULONG hash = myos_rescache_key_hash( &entry->key );
-    struct myos_rescache_l1_slot *slot = &myos_rescache_l1[hash & (MYOS_RESCACHE_L1_ENTRIES - 1)];
-    BOOL changed = TRUE;
-
-    RtlEnterCriticalSection( &myos_rescache_l1_section );
-    if (slot->valid && slot->hash == hash && myos_rescache_entry_equal( &slot->entry, entry ))
-    {
-        changed = FALSE;
-    }
-    else
-    {
-        slot->valid = FALSE;
-        slot->entry = *entry;
-        slot->hash = hash;
-        slot->valid = TRUE;
-    }
-    RtlLeaveCriticalSection( &myos_rescache_l1_section );
-    return changed;
-}
-
-static BOOL myos_rescache_lookup_resource( HMODULE hmod, const LDR_RESOURCE_INFO *info,
-                                           ULONG level, int want_dir, const void *root,
-                                           ULONG root_size, const void **ret )
-{
-    struct myos_rescache_key key;
-    struct myos_rescache_entry entry;
-    struct myos_rescache_lookup_req req;
-    const char *ptr;
-
-    if (!info || !level || level > 3 || !root || !root_size || !ret) return FALSE;
-    if (!want_dir && level < 3) return FALSE;
-    if (want_dir) return FALSE;
-
-    myos_rescache_make_key( hmod, info, level, want_dir, &key );
-    if (!key.module_key) return FALSE;
-
-    if (!myos_rescache_l1_lookup( &key, &entry ))
-    {
-        req.key = &key;
-        req.entry = &entry;
-        if (myos_rescache_lookup( &req )) return FALSE;
-        myos_rescache_l1_store_changed( &entry );
-    }
-
-    if (entry.value0 > root_size) return FALSE;
-    ptr = (const char *)root + entry.value0;
-
-    if (want_dir)
-    {
-        if (root_size - entry.value0 < sizeof(IMAGE_RESOURCE_DIRECTORY)) return FALSE;
-    }
-    else
-    {
-        const IMAGE_RESOURCE_DATA_ENTRY *data;
-        if (root_size - entry.value0 < sizeof(IMAGE_RESOURCE_DATA_ENTRY)) return FALSE;
-        data = (const IMAGE_RESOURCE_DATA_ENTRY *)ptr;
-        if (data->OffsetToData != entry.rva || data->Size != entry.size ||
-            data->CodePage != entry.codepage) return FALSE;
-    }
-
-    *ret = ptr;
-    return TRUE;
-}
-
-static void myos_rescache_store_resource( HMODULE hmod, const LDR_RESOURCE_INFO *info,
-                                          ULONG level, int want_dir, const void *res )
-{
-    ULONG root_size;
-    const void *root;
-    ULONG_PTR offset;
-    struct myos_rescache_entry entry;
-    struct myos_rescache_store_req req;
-
-    if (!info || !level || level > 3 || !res) return;
-    if (!want_dir && level < 3) return;
-    if (want_dir) return;
-    root = RtlImageDirectoryEntryToData( hmod, TRUE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &root_size );
-    if (!root || !root_size) return;
-
-    offset = (ULONG_PTR)((const char *)res - (const char *)root);
-    if (offset >= root_size || offset > 0xffffffffu) return;
-
-    memset( &entry, 0, sizeof(entry) );
-    myos_rescache_make_key( hmod, info, level, want_dir, &entry.key );
-    if (!entry.key.module_key) return;
-
-    entry.value0 = (ULONG)offset;
-    entry.value1 = level;
-    entry.data = want_dir ? 1 : 0;
-    if (!want_dir && root_size - entry.value0 >= sizeof(IMAGE_RESOURCE_DATA_ENTRY))
-    {
-        const IMAGE_RESOURCE_DATA_ENTRY *data = res;
-        entry.rva = data->OffsetToData;
-        entry.size = data->Size;
-        entry.codepage = data->CodePage;
-    }
-
-    if (!myos_rescache_l1_store_changed( &entry )) return;
-
-    req.entry = &entry;
-    myos_rescache_store( &req );
-}
-
 /**********************************************************************
  *  is_data_file_module
  *
@@ -551,91 +250,53 @@ static NTSTATUS find_entry( HMODULE hmod, const LDR_RESOURCE_INFO *info,
     ULONG size;
     const void *root;
     const IMAGE_RESOURCE_DIRECTORY *resdirptr;
-    WORD list[9];  /* list of languages to try */
+    WORD list[40];  /* list of languages to try */
     int i, pos = 0;
-    int want_type_dir, want_name_dir;
 
     root = RtlImageDirectoryEntryToData( hmod, TRUE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &size );
     if (!root) return STATUS_RESOURCE_DATA_NOT_FOUND;
     if (size < sizeof(*resdirptr)) return STATUS_RESOURCE_DATA_NOT_FOUND;
     resdirptr = root;
 
-    if (myos_rescache_lookup_resource( hmod, info, level, want_dir, root, size, ret ))
-        return STATUS_SUCCESS;
-
+    /* (Until December 2026 the answers were kept for all programs together, in the kernel.  Which language it is depends on the thread that asks: a program
+     * set to English was the first to look for the dialog "Open", and from then on everybody had it in English.) */
     if (!level--) goto done;
-    want_type_dir = want_dir || level;
-    if (!want_type_dir ||
-        !myos_rescache_lookup_resource( hmod, info, 1, TRUE, root, size, ret ))
-    {
-        if (!(*ret = find_entry_by_name( resdirptr, (LPCWSTR)info->Type, root, size, want_type_dir )))
-            return STATUS_RESOURCE_TYPE_NOT_FOUND;
-        if (want_type_dir)
-            myos_rescache_store_resource( hmod, info, 1, TRUE, *ret );
-    }
+    if (!(*ret = find_entry_by_name( resdirptr, (LPCWSTR)info->Type, root, size, want_dir || level )))
+        return STATUS_RESOURCE_TYPE_NOT_FOUND;
     if (!level--) return STATUS_SUCCESS;
 
     resdirptr = *ret;
-    want_name_dir = want_dir || level;
-    if (!want_name_dir ||
-        !myos_rescache_lookup_resource( hmod, info, 2, TRUE, root, size, ret ))
-    {
-        if (!(*ret = find_entry_by_name( resdirptr, (LPCWSTR)info->Name, root, size, want_name_dir )))
-            return STATUS_RESOURCE_NAME_NOT_FOUND;
-        if (want_name_dir)
-            myos_rescache_store_resource( hmod, info, 2, TRUE, *ret );
-    }
+    if (!(*ret = find_entry_by_name( resdirptr, (LPCWSTR)info->Name, root, size, want_dir || level )))
+        return STATUS_RESOURCE_NAME_NOT_FOUND;
     if (!level--) return STATUS_SUCCESS;
     if (level) return STATUS_INVALID_PARAMETER;  /* level > 3 */
 
     /* 1. specified language */
     pos = push_language( list, pos, info->Language );
 
-    /* 2. specified language with neutral sublanguage */
-    pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(info->Language), SUBLANG_NEUTRAL ) );
-
-    /* 3. neutral language with neutral sublanguage */
-    pos = push_language( list, pos, MAKELANGID( LANG_NEUTRAL, SUBLANG_NEUTRAL ) );
-
-    /* if no explicitly specified language, try some defaults */
-    if (PRIMARYLANGID(info->Language) == LANG_NEUTRAL)
+    if (PRIMARYLANGID(info->Language) != LANG_NEUTRAL)
     {
-        LANGID user_lang, user_neutral_lang, system_lang;
-
-        get_resource_lcids( &user_lang, &user_neutral_lang, &system_lang );
-
-        /* user defaults, unless SYS_DEFAULT sublanguage specified  */
-        if (SUBLANGID(info->Language) != SUBLANG_SYS_DEFAULT)
-        {
-            /* 4. current thread locale language */
-            pos = push_language( list, pos, LANGIDFROMLCID(NtCurrentTeb()->CurrentLocale) );
-
-            /* 5. user locale language */
-            pos = push_language( list, pos, user_lang );
-
-            /* 6. user locale language with neutral sublanguage  */
-            pos = push_language( list, pos, user_neutral_lang );
-        }
-
-        /* 7. system locale language */
-        pos = push_language( list, pos, system_lang );
-
-        /* 8. system locale language with neutral sublanguage */
-        pos = push_language( list, pos, PRIMARYLANGID( system_lang ));
-
-        /* 9. English */
-        pos = push_language( list, pos, MAKELANGID( LANG_ENGLISH, SUBLANG_DEFAULT ) );
+        /* 2. specified language with neutral sublanguage */
+        pos = push_language( list, pos, MAKELANGID( PRIMARYLANGID(info->Language), SUBLANG_NEUTRAL ) );
     }
+    else
+    {
+        /* MyOS: 2. the languages that thread, program, user and system prefer for texts, 3. the thread's locale: only when there is none of them (until
+         * December 2026 it came first, and a program that called SetThreadLocale for its numbers got foreign texts).  These rules are those of Windows 11
+         * (26200), measured with build/apptest/apps/reslangs.c. */
+        LANGID langs[ARRAY_SIZE(list) - 3];
+        int count = get_resource_languages( langs, ARRAY_SIZE(langs) );
+
+        for (i = 0; i < count; i++) pos = push_language( list, pos, langs[i] );
+        pos = push_language( list, pos, LANGIDFROMLCID(NtCurrentTeb()->CurrentLocale) );
+    }
+
+    /* 4. neutral language with neutral sublanguage, also for somebody who wants a certain language: libraries with texts of one language only often have them there */
+    pos = push_language( list, pos, MAKELANGID( LANG_NEUTRAL, SUBLANG_NEUTRAL ) );
 
     resdirptr = *ret;
     for (i = 0; i < pos; i++)
         if ((*ret = find_entry_by_id( resdirptr, list[i], root, size, want_dir ))) return STATUS_SUCCESS;
-
-    /* Resource-only language DLLs used by legacy applications often store
-     * all entries under LANG_NEUTRAL.  Windows falls back to that even when
-     * the caller requested a concrete language like en-US. */
-    if ((*ret = find_entry_by_id( resdirptr, MAKELANGID( LANG_NEUTRAL, SUBLANG_NEUTRAL ),
-                                  root, size, want_dir ))) return STATUS_SUCCESS;
 
     /* if no explicitly specified language, return the first entry */
     if (PRIMARYLANGID(info->Language) == LANG_NEUTRAL)
@@ -1048,11 +709,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResourceDirectory_U( HMODULE hmod, cons
                      level > 2 ? info->Language : 0, level );
 
         status = find_entry( hmod, info, level, &res, TRUE );
-        if (status == STATUS_SUCCESS)
-        {
-            *dir = res;
-            myos_rescache_store_resource( hmod, info, level, TRUE, res );
-        }
+        if (status == STATUS_SUCCESS) *dir = res;
     }
     __EXCEPT_PAGE_FAULT
     {
@@ -1082,11 +739,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResource_U( HMODULE hmod, const LDR_RES
 
         if (info && level == 3) cfg = get_mui_config( hmod, TRUE );     /* MyOS (0261) */
         status = cfg ? find_mui_entry( hmod, cfg, info, &res ) : find_entry( hmod, info, level, &res, FALSE );
-        if (status == STATUS_SUCCESS)
-        {
-            *entry = res;
-            if (!cfg) myos_rescache_store_resource( hmod, info, level, FALSE, res );
-        }
+        if (status == STATUS_SUCCESS) *entry = res;
     }
     __EXCEPT_PAGE_FAULT
     {

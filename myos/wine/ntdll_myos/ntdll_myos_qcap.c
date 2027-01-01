@@ -11,10 +11,12 @@
  *   avicap32: get_device_desc(index) - one device when a camera is there
  *   qcap:     create / start / destroy, the format list and negotiation, read_frame
  *
- * The camera's uncompressed (YUY2) modes are offered, each as RGB24 bottom-up - the one
+ * Each size of the camera is offered once, in its fastest mode, as RGB24 bottom-up - the one
  * format Wine's own library offers too, so the filter's users (browsers' DirectShow
  * capture, capture programs) get what they are written for.  read_frame waits for the next
- * picture of the kernel driver and converts it.  The camera has one user at a time; the
+ * picture of the kernel driver and converts it: uncompressed (YUY2) or, where only Motion JPEG
+ * is fast enough (1280 x 720 through USB 2: 30 pictures a second instead of 10), decoded
+ * (ntdll_myos_mjpeg.h).  The camera has one user at a time; the
  * stream starts with the filter's first read and stops when the device is destroyed.
  * Picture controls (brightness ...) are not there.
  */
@@ -65,13 +67,13 @@ static const qc_guid_t FMT_Video   = { 0x05589f80, 0xc356, 0x11ce, { 0xbf, 0x01,
 #define QC_VFW_S_NO_MORE_ITEMS ((NTSTATUS)0x00040103)
 #define QC_BUSY ((NTSTATUS)0x800705AA)          /* HRESULT_FROM_WIN32(ERROR_NO_SYSTEM_RESOURCES) */
 
-typedef struct { int mode; uint32_t w, h, fps; qc_media_type_t mt; qc_video_info_t vi; qc_stream_caps_t cfg; } qc_caps_t;
+typedef struct { int mode, mjpeg; uint32_t w, h, fps; qc_media_type_t mt; qc_video_info_t vi; qc_stream_caps_t cfg; } qc_caps_t;
 typedef struct {
-    qc_caps_t caps[8];
+    qc_caps_t caps[32];
     int ncaps, cur, streaming;
     uint32_t seq;
-    uint8_t *yuy2;
-    uint32_t yuy2_cap;
+    uint8_t *pic;                                            /* what the camera sent: YUY2 or a JPEG file */
+    uint32_t pic_cap;
 } qc_dev_t;
 
 static int qc_same(const qc_guid_t *a, const qc_guid_t *b) { return memcmp(a, b, sizeof(*a)) == 0; }
@@ -119,10 +121,15 @@ static NTSTATUS qc_create(void *args)
     d = myos_alloc(sizeof(*d));
     if (!d) return QC_E_FAIL;
     memset(d, 0, sizeof(*d));
-    for (int i = 0; i < n && i < 32 && d->ncaps < 8; i++) {
+    for (int i = 0; i < n && i < 32; i++) {                  /* each size once: the fastest mode, of two equal ones the uncompressed (nothing to decode, nothing lost) */
         const uint32_t *m = info + 3 + i * 4;
-        if (m[3]) continue;                                  /* MJPEG: the uncompressed modes are offered */
-        qc_fill(&d->caps[d->ncaps++], i, m[0], m[1], m[2]);
+        int k = 0;
+        if (!m[0] || !m[1] || m[0] > 8192 || m[1] > 8192) continue;
+        while (k < d->ncaps && (d->caps[k].w != m[0] || d->caps[k].h != m[1])) k++;
+        if (k < d->ncaps && (m[2] < d->caps[k].fps || (m[2] == d->caps[k].fps && m[3] >= (uint32_t)d->caps[k].mjpeg))) continue;
+        qc_fill(&d->caps[k], i, m[0], m[1], m[2]);
+        d->caps[k].mjpeg = m[3] != 0;
+        if (k == d->ncaps) d->ncaps++;
     }
     if (!d->ncaps) { myos_free(d); return QC_E_FAIL; }
     d->cur = 0;
@@ -146,7 +153,7 @@ static NTSTATUS qc_destroy(void *args)
 {
     qc_dev_t *d = qc_dev(args);
     qc_stop(d);
-    if (d->yuy2) myos_free(d->yuy2);
+    if (d->pic) myos_free(d->pic);
     myos_free(d);
     return QC_S_OK;
 }
@@ -217,6 +224,19 @@ static NTSTATUS qc_get_frame_intervals(void *args)
 
 static NTSTATUS qc_no_prop(void *args) { (void)args; return QC_E_NOTIMPL; }
 
+#include "ntdll_myos_mjpeg.h"
+static void *qc_more(size_t n) { return myos_alloc((uint32_t)n); }
+static void qc_less(void *p) { myos_free(p); }
+static volatile int qc_decoding;                             /* one picture at a time: its memory is the library's */
+static int qc_jpeg(uint8_t *pic, uint32_t n, uint8_t *to, uint32_t w, uint32_t h)
+{
+    int ok;
+    while (__sync_lock_test_and_set(&qc_decoding, 1)) myos_task_yield();
+    ok = mjpeg_picture(pic, n, to, w, h, qc_more, qc_less);
+    __sync_lock_release(&qc_decoding);
+    return ok;
+}
+
 static inline uint8_t qc_clip(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
 /* Returns TRUE with the next picture as RGB24, bottom-up, FALSE when the camera delivers none. */
@@ -225,26 +245,33 @@ static NTSTATUS qc_read_frame(void *args)
     struct { uint64_t device; void *data; } *p = args;
     qc_dev_t *d = qc_dev(args);
     const qc_caps_t *c = &d->caps[d->cur];
-    uint32_t need = c->w * c->h * 2;
+    uint32_t need = c->w * c->h * 2 + (c->mjpeg ? 65536 : 0);
     struct { void *buf; uint32_t cap, seq; } f;
     int n = 0;
     if (!d->streaming && qc_start(args) != QC_S_OK) return 0;
-    if (d->yuy2_cap < need) {
-        if (d->yuy2) myos_free(d->yuy2);
-        d->yuy2 = myos_alloc(need);
-        d->yuy2_cap = d->yuy2 ? need : 0;
-        if (!d->yuy2) return 0;
+    if (d->pic_cap < need) {
+        if (d->pic) myos_free(d->pic);
+        d->pic = myos_alloc(need);
+        d->pic_cap = d->pic ? need : 0;
+        if (!d->pic) return 0;
     }
     for (int tries = 0; tries < 200; tries++) {              /* up to 2 s for the next picture */
-        f.buf = d->yuy2; f.cap = d->yuy2_cap; f.seq = d->seq;
+        f.buf = d->pic; f.cap = d->pic_cap - (c->mjpeg ? (uint32_t)sizeof(mjpeg_tables) : 0); f.seq = d->seq;
         n = myos_camera_ctl(3, &f);
-        if (n != 0) break;
+        if (n < 0) break;
+        if (n > 0) {
+            d->seq = f.seq;
+            if (!c->mjpeg || qc_jpeg(d->pic, (uint32_t)n, p->data, c->w, c->h)) break;
+            n = 0;
+            continue;                                        /* a damaged one: the next */
+        }
         myos_sleep(1);
     }
-    if (n < (int)need) return 0;
-    d->seq = f.seq;
+    if (n <= 0) return 0;
+    if (c->mjpeg) return 1;
+    if (n < (int)(c->w * c->h * 2)) return 0;
     for (uint32_t y = 0; y < c->h; y++) {
-        const uint8_t *s = d->yuy2 + (size_t)y * c->w * 2;
+        const uint8_t *s = d->pic + (size_t)y * c->w * 2;
         uint8_t *o = (uint8_t *)p->data + (size_t)(c->h - 1 - y) * c->w * 3;
         for (uint32_t x = 0; x + 1 < c->w; x += 2, s += 4, o += 6) {
             int u = s[1] - 128, v = s[3] - 128;
@@ -394,4 +421,11 @@ NTSTATUS ntdll_qcap_wow64_call(unsigned int code, void *args)
 NTSTATUS ntdll_avicap_wow64_call(unsigned int code, void *args)
 {
     return code == 0 ? av_get_device_desc(args) : (NTSTATUS)0xC0000002;
+}
+
+/* The kernel's camera for what is no Unix library: Windows.Media.Capture (wine/myosrt/mediacapture.h) and the list of devices (cfgmgr32).  0 info, 1 start a mode, 2 stop, 3 the newest
+ * picture: kernel/syscall.c, sys_camera_ctl */
+int __cdecl __myos_camera_ctl(int op, void *arg)
+{
+    return (int)myos_camera_ctl(op, arg);
 }

@@ -2888,11 +2888,22 @@ NTSTATUS WINAPI LdrGetProcedureAddress(HMODULE module, const ANSI_STRING *name,
  * Create a random security cookie for buffer overflow protection. Make
  * sure it does not accidentally match the default cookie value.
  */
-static void set_security_cookie( ULONG_PTR *cookie )
+static void set_security_cookie( ULONG_PTR *cookie, BOOL writable )
 {
     static ULONG seed;
+    void *page = cookie;
+    SIZE_T size = sizeof(*cookie);
+    ULONG old = 0;
 
     TRACE( "initializing security cookie %p\n", cookie );
+
+    if (*cookie != DEFAULT_SECURITY_COOKIE_16 && *cookie != DEFAULT_SECURITY_COOKIE_32
+#ifdef DEFAULT_SECURITY_COOKIE_64
+        && *cookie != DEFAULT_SECURITY_COOKIE_64
+#endif
+        ) return;
+    /* MyOS: .NET Native has it in a read-only section; Windows gives it a value there, too (build/apptest/apps/rocookie.c) */
+    if (!writable && NtProtectVirtualMemory( NtCurrentProcess(), &page, &size, PAGE_READWRITE, &old )) return;
 
     if (!seed) seed = NtGetTickCount() ^ GetCurrentProcessId();
     for (;;)
@@ -2912,6 +2923,7 @@ static void set_security_cookie( ULONG_PTR *cookie )
         else
             break;
     }
+    if (!writable) NtProtectVirtualMemory( NtCurrentProcess(), &page, &size, old, &old );
 }
 
 
@@ -2931,7 +2943,8 @@ static void update_load_config( void *module )
         cfg->SecurityCookie > (ULONG_PTR)module &&
         cfg->SecurityCookie < (ULONG_PTR)module + nt->OptionalHeader.SizeOfImage)
     {
-        set_security_cookie( (ULONG_PTR *)cfg->SecurityCookie );
+        const IMAGE_SECTION_HEADER *sec = RtlImageRvaToSection( nt, module, cfg->SecurityCookie - (ULONG_PTR)module );
+        set_security_cookie( (ULONG_PTR *)cfg->SecurityCookie, sec && (sec->Characteristics & IMAGE_SCN_MEM_WRITE) );
     }
 #ifdef __arm64ec__
     if (size > offsetof( IMAGE_LOAD_CONFIG_DIRECTORY, CHPEMetadataPointer ) &&
@@ -3121,6 +3134,16 @@ static NTSTATUS build_module( LPCWSTR load_path, const UNICODE_STRING *nt_name, 
     if (id) wm->id = *id;
     if (image_info->LoaderFlags) wm->ldr.Flags |= LDR_COR_IMAGE;
     if (image_info->ComPlusILOnly) wm->ldr.Flags |= LDR_COR_ILONLY;
+#ifdef MYOS_WINE
+    /* Windows maps a library that holds nothing but .NET code and does nothing more: no mscoree.dll, no entry point (build/apptest/apps/ilload.c).  .NET loads its libraries this way, and with
+     * mscoree.dll came dbghelp.dll, which WinDbg takes for a foreign one: it started itself again and again. */
+    if (image_info->ComPlusILOnly && (nt->FileHeader.Characteristics & IMAGE_FILE_DLL))
+    {
+        wm->ldr.EntryPoint = NULL;
+        if (!(flags & LDR_DONT_RESOLVE_REFS)) wm->ldr.Flags &= ~LDR_DONT_RESOLVE_REFS;
+        flags |= LDR_DONT_RESOLVE_REFS;                                       /* nothing to do for the imports below */
+    }
+#endif
     if (redirected) wm->ldr.Flags |= LDR_REDIRECTED;
     wm->system = system;
 
@@ -3456,7 +3479,7 @@ static int package_path_len;        /* 0: not in a package */
 
 static void init_package_path(void)
 {
-    static const WCHAR apps[] = L"C:\\Program Files\\WindowsApps\\";
+    static const WCHAR apps[][30] = { L":\\Program Files\\WindowsApps\\", L":\\WindowsApps\\" };     /* (0272) on any drive: the Windows beside MyOS */
     static const WCHAR repo[] = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\";
     const WCHAR *image = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer, *end;
     UNICODE_STRING name = RTL_CONSTANT_STRING( L"LibraryPath" ), str;
@@ -3464,10 +3487,12 @@ static void init_package_path(void)
     WCHAR key[ARRAY_SIZE(repo) + 130];
     HANDLE root, hkey;
     OBJECT_ATTRIBUTES attr;
-    ULONG size = 0x3000, len;
+    ULONG size = 0x3000, len, i;
 
-    if (!image || wcsnicmp( image, apps, ARRAY_SIZE(apps) - 1 )) return;
-    image += ARRAY_SIZE(apps) - 1;
+    if (!image || !image[0]) return;
+    for (i = 0; i < ARRAY_SIZE(apps); i++) if (!wcsnicmp( image + 1, apps[i], wcslen( apps[i] ) )) break;
+    if (i == ARRAY_SIZE(apps)) return;
+    image += 1 + wcslen( apps[i] );
     if (!(end = wcschr( image, '\\' )) || end - image > 127) return;
     wcscpy( key, repo );
     memcpy( key + ARRAY_SIZE(repo) - 1, image, (end - image) * sizeof(WCHAR) );
@@ -3567,8 +3592,8 @@ static NTSTATUS get_dll_load_path( LPCWSTR module, LPCWSTR dll_dir, ULONG safe_m
 
     if (package_path_len) p = append_path( p, package_path, package_path_len - 1 );
     p = append_path( p, module, mod_end - module );
-    if (dll_dir) p = append_path( p, dll_dir, -1 );
-    else if (!safe_mode) p = append_path( p, L".", -1 );
+    if (dll_dir && dll_dir[0]) p = append_path( p, dll_dir, -1 );       /* (an empty name leaves out the current folder and puts nothing in its place) */
+    else if (!dll_dir && !safe_mode) p = append_path( p, L".", -1 );
     p = append_path( p, system_path, -1 );
     if (!dll_dir && safe_mode) p = append_path( p, L".", -1 );
 
@@ -4984,6 +5009,8 @@ void* WINAPI LdrResolveDelayLoadedAPI( void* base, const IMAGE_DELAYLOAD_DESCRIP
                                        PDELAYLOAD_FAILURE_SYSTEM_ROUTINE syshook,
                                        IMAGE_THUNK_DATA* addr, ULONG flags )
 {
+    const IMAGE_NT_HEADERS *nt = RtlImageNtHeader( base );
+    const IMAGE_IMPORT_BY_NAME *iibn = NULL;
     IMAGE_THUNK_DATA *pIAT, *pINT;
     DELAYLOAD_INFO delayinfo;
     UNICODE_STRING mod;
@@ -4992,14 +5019,21 @@ void* WINAPI LdrResolveDelayLoadedAPI( void* base, const IMAGE_DELAYLOAD_DESCRIP
     NTSTATUS nts;
     FARPROC fp;
     INT_PTR id;
+    WORD ordinal = 0;
 
     TRACE( "(%p, %p, %p, %p, %p, 0x%08lx)\n", base, desc, dllhook, syshook, addr, flags );
+
+    /* MyOS (0307, measured: build/apptest/apps/delayapi.c): what is no longer a place in the library itself was found already */
+    fp = (FARPROC)(ULONG_PTR)addr->u1.Function;
+    if (fp && nt && (ULONG_PTR)fp - (ULONG_PTR)base >= nt->OptionalHeader.SizeOfImage) return fp;
 
     phmod = get_rva(base, desc->ModuleHandleRVA);
     pIAT = get_rva(base, desc->ImportAddressTableRVA);
     pINT = get_rva(base, desc->ImportNameTableRVA);
     name = get_rva(base, desc->DllNameRVA);
     id = addr - pIAT;
+    if (IMAGE_SNAP_BY_ORDINAL(pINT[id].u1.Ordinal)) ordinal = LOWORD(pINT[id].u1.Ordinal);
+    else iibn = get_rva(base, pINT[id].u1.AddressOfData);
 
     if (!*phmod)
     {
@@ -5013,16 +5047,14 @@ void* WINAPI LdrResolveDelayLoadedAPI( void* base, const IMAGE_DELAYLOAD_DESCRIP
         if (nts) goto fail;
     }
 
-    if (IMAGE_SNAP_BY_ORDINAL(pINT[id].u1.Ordinal))
-        nts = LdrGetProcedureAddress(*phmod, NULL, LOWORD(pINT[id].u1.Ordinal), (void**)&fp);
-    else
+    if (iibn)
     {
-        const IMAGE_IMPORT_BY_NAME* iibn = get_rva(base, pINT[id].u1.AddressOfData);
         ANSI_STRING fnc;
 
         RtlInitAnsiString(&fnc, (char*)iibn->Name);
         nts = LdrGetProcedureAddress(*phmod, &fnc, 0, (void**)&fp);
     }
+    else if ((nts = LdrGetProcedureAddress(*phmod, NULL, ordinal, (void**)&fp))) nts = STATUS_ORDINAL_NOT_FOUND;
     if (!nts)
     {
         pIAT[id].u1.Function = (ULONG_PTR)fp;
@@ -5034,25 +5066,18 @@ fail:
     delayinfo.DelayloadDescriptor = desc;
     delayinfo.ThunkAddress = addr;
     delayinfo.TargetDllName = name;
-    delayinfo.TargetApiDescriptor.ImportDescribedByName = !IMAGE_SNAP_BY_ORDINAL(pINT[id].u1.Ordinal);
-    delayinfo.TargetApiDescriptor.Description.Ordinal = LOWORD(pINT[id].u1.Ordinal);
+    delayinfo.TargetApiDescriptor.ImportDescribedByName = iibn != NULL;
+    if (iibn) delayinfo.TargetApiDescriptor.Description.Name = (const char *)iibn->Name;
+    else delayinfo.TargetApiDescriptor.Description.Ordinal = ordinal;
     delayinfo.TargetModuleBase = *phmod;
     delayinfo.Unused = NULL;
-    delayinfo.LastError = nts;
+    delayinfo.LastError = RtlNtStatusToDosError( nts );
 
-    if (dllhook)
-        return dllhook(4, &delayinfo);
-
-    if (IMAGE_SNAP_BY_ORDINAL(pINT[id].u1.Ordinal))
-    {
-        DWORD_PTR ord = LOWORD(pINT[id].u1.Ordinal);
-        return syshook(name, (const char *)ord);
-    }
-    else
-    {
-        const IMAGE_IMPORT_BY_NAME* iibn = get_rva(base, pINT[id].u1.AddressOfData);
-        return syshook(name, (const char *)iibn->Name);
-    }
+    /* the library's own hook first, then the system's (it raises ERROR_DELAY_LOAD_FAILED) */
+    fp = dllhook ? dllhook(4, &delayinfo) : NULL;
+    if (!fp && syshook) fp = syshook(name, iibn ? (const char *)iibn->Name : (const char *)(DWORD_PTR)ordinal);
+    if (fp && !iibn && *phmod) pIAT[id].u1.Function = (ULONG_PTR)fp;
+    return fp;
 }
 
 /******************************************************************
@@ -5104,6 +5129,8 @@ NTSTATUS myos_loader_init_current_thread(void)
     NTSTATUS status = STATUS_SUCCESS;
     BOOL already_initialized;
 
+    /* like the first thread (loader_init): the user's locale, not the en-US the kernel writes into every TEB */
+    if (teb) NtQueryDefaultLocale( TRUE, &teb->CurrentLocale );
     if (!teb || teb->SkipLoaderInit) return STATUS_SUCCESS;
     if (process_detaching) return STATUS_PROCESS_IS_TERMINATING;
 
@@ -6107,6 +6134,15 @@ void loader_init( CONTEXT *context, void **entry )
 
         init_package_path();
         default_load_path = peb->ProcessParameters->DllPath.Buffer;
+#ifdef MYOS_WINE
+        /* a folder alone is not the kernel's list but what the creator named with SetDllDirectory: it counts in the child, too (build/apptest/apps/dlldirkid.c) */
+        if (default_load_path && default_load_path[0] && !wcschr( default_load_path, ';' ))
+        {
+            LdrSetDllDirectory( &peb->ProcessParameters->DllPath );
+            get_dll_load_path( peb->ProcessParameters->ImagePathName.Buffer, dll_directory.Buffer, dll_safe_mode, &default_load_path );
+        }
+        else
+#endif
         if (!default_load_path || !default_load_path[0] || package_path_len)
             get_dll_load_path( peb->ProcessParameters->ImagePathName.Buffer, NULL, dll_safe_mode, &default_load_path );
         else
@@ -6476,7 +6512,7 @@ NTSTATUS WINAPI LdrSetDllDirectory( const UNICODE_STRING *dir )
     UNICODE_STRING new;
 
     if (!dir->Buffer) RtlInitUnicodeString( &new, NULL );
-    else if ((status = RtlDuplicateUnicodeString( 1, dir, &new ))) return status;
+    else if ((status = RtlDuplicateUnicodeString( 3, dir, &new ))) return status;        /* (3: an empty name stays one) */
 
     RtlEnterCriticalSection( &dlldir_section );
     RtlFreeUnicodeString( &dll_directory );
@@ -6587,7 +6623,7 @@ NTSTATUS WINAPI LdrGetDllPath( PCWSTR module, ULONG flags, PWSTR *path, PWSTR *u
     }
     else
     {
-        const WCHAR *dlldir = dll_directory.Length ? dll_directory.Buffer : NULL;
+        const WCHAR *dlldir = dll_directory.Buffer;                     /* L"" after SetDllDirectory("") (build/apptest/apps/dlldirkid.c) */
         if (!(flags & LOAD_WITH_ALTERED_SEARCH_PATH) || !wcschr( module, L'\\' ))
             module = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
         status = get_dll_load_path( module, dlldir, dll_safe_mode, path );

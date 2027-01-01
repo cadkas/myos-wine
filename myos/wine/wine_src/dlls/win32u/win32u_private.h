@@ -40,6 +40,7 @@ extern void release_clipboard_owner( HWND hwnd );
 extern BOOL process_wine_setcursor( HWND hwnd, HWND window, HCURSOR handle );
 extern HICON alloc_cursoricon_handle( BOOL is_icon );
 extern ULONG_PTR get_icon_param( HICON handle );
+#define DI_NO_INVERT 0x8000            /* MyOS: NtUserDrawIconEx for a title bar: what is transparent stays as it is, also where the picture has a colour there */
 extern ULONG_PTR set_icon_param( HICON handle, const struct free_icon_params *params );
 
 /* dce.c */
@@ -74,6 +75,8 @@ extern BOOL myos_window_paints_own_frame( HWND hwnd );
 extern int winpos_trace_on(void);      /* window.c: MYOS_WINPOS_TRACE=1 */
 extern BOOL draw_rect_edge( HDC hdc, RECT *rc, UINT uType, UINT uFlags, UINT width );
 extern void fill_rect( HDC dc, const RECT *rect, HBRUSH hbrush );
+#define SPI_MYOS_DARK_MENUS 0x4d59     /* MyOS: SystemParametersInfo from our uxtheme.dll: popup menus of this process are dark (1) or not (0) */
+extern void set_dark_menus( BOOL dark );
 extern void get_sys_popup_pos( HWND hwnd, RECT *rect );
 extern LRESULT handle_nc_hit_test( HWND hwnd, POINT pt );
 

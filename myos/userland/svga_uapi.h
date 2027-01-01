@@ -90,6 +90,11 @@ typedef struct {
 } svga_plane_t;
 #define SVGA_FRAME 32
 typedef struct { uint32_t n, pad; svga_plane_t plane[SVGA_PLANES]; } svga_planes_t;
+/* The same for a real graphics card (drivers/card_planes.c): .surface = the section MyosDxgA_<surface> of the display driver's host the picture lies in, map = the window manager's
+ * number of that mapping, pitch = bytes to a row.  No part reaches beyond the picture. */
+#define SVGA_OP_CARD_PLANES 0x110u      /* card_planes_t *: negative = the window manager draws them itself */
+typedef struct { svga_plane_t p; int32_t map; uint32_t pitch; } card_plane_t;
+typedef struct { uint32_t n, pad; card_plane_t plane[SVGA_PLANES]; } card_planes_t;
 
 typedef struct {
     uint64_t to;                    /* user pointer, w * h pixels in rows of pitch bytes; w == 0: only the question what it is */

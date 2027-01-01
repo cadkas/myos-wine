@@ -400,6 +400,7 @@ extern void combine_transform( XFORM *result, const XFORM *xform1,
 extern BOOL is_display_device( LPCWSTR name );
 extern BOOL is_screen_dc( DC *dc );
 extern BOOL is_foreign_window_dc( DC *dc );
+extern unsigned int screen_picture_number( unsigned int have, unsigned int wait_ms );
 extern DWORD get_screen_image( DC *dc, BITMAPINFO *info, struct gdi_image_bits *bits, struct bitblt_coords *src );
 
 /* path.c */
@@ -610,6 +611,17 @@ static inline void add_bounds_rect( RECT *bounds, const RECT *rect )
     bounds->top    = min( bounds->top, rect->top );
     bounds->right  = max( bounds->right, rect->right );
     bounds->bottom = max( bounds->bottom, rect->bottom );
+}
+
+/* MyOS: this part of a window's surface is painted (surface locked): on the place where a program puts its finished pictures? */
+static inline void add_over_rect( struct window_surface *surface, const RECT *rect )
+{
+    RECT rc;
+    rc.left   = max( rect->left, surface->pictures.left );
+    rc.top    = max( rect->top, surface->pictures.top );
+    rc.right  = min( rect->right, surface->pictures.right );
+    rc.bottom = min( rect->bottom, surface->pictures.bottom );
+    add_bounds_rect( &surface->over, &rc );
 }
 
 static inline int get_bitmap_stride( int width, int bpp )

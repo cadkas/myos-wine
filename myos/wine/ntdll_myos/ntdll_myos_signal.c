@@ -170,10 +170,11 @@ static void myos_log_nt_exception(const char *tag, PEXCEPTION_RECORD record, PCO
                                   UCHAR first_chance, NTSTATUS status);
 #if defined(__x86_64__) && !defined(__arm64ec__)
 /* MYOS_BP=module.dll+RVA[,module.dll+RVA...] (hex, up to 8): logging breakpoints for code without
- * sources or debug output.  When the module is loaded an int3 is written at each address; every
+ * sources or debug output.  module.dll@WORD+RVA: only the one with WORD in its path (when two
+ * libraries have one name).  When the module is loaded an int3 is written at each address; every
  * time one is reached the registers are logged ("[BP] module+rva rax=..."; at the instruction
  * behind a call, rax is what the callee returned) and the breakpoint is set again.  At most 40 lines per breakpoint. */
-typedef struct { char mod[40]; unsigned int rva; unsigned char *addr; unsigned char orig; unsigned char len; unsigned int hits; } myos_bp_t;
+typedef struct { char mod[80]; unsigned int rva; unsigned char *addr; unsigned char orig; unsigned char len; unsigned int hits; } myos_bp_t;
 static myos_bp_t myos_bps[8];
 static int myos_bp_count = -1;
 static myos_bp_t *volatile myos_bp_rearm;
@@ -232,7 +233,7 @@ static void myos_bp_parse(void)
     {
         myos_bp_t *b = &myos_bps[myos_bp_count];
         int n = 0;
-        while (*e && *e != '+' && *e != ',' && n < 39) { char c = *e++; b->mod[n++] = (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+        while (*e && *e != '+' && *e != ',' && n < 79) { char c = *e++; b->mod[n++] = (c >= 'A' && c <= 'Z') ? c + 32 : c; }
         b->mod[n] = 0;
         if (*e != '+') break;
         e++;
@@ -264,9 +265,9 @@ void myos_bp_module_loaded(const WCHAR *name, void *base)
     {
         extern NTSTATUS __stdcall LdrGetDllHandle(const WCHAR *path, ULONG flags, const UNICODE_STRING *name, void **base);
         myos_bp_t *b = &myos_bps[i];
-        WCHAR wname[40]; UNICODE_STRING us; void *mbase = NULL; int k;
-        if (b->addr) continue;
-        for (k = 0; b->mod[k] && k < 39; k++) wname[k] = (WCHAR)(unsigned char)b->mod[k];
+        WCHAR wname[80]; UNICODE_STRING us; void *mbase = NULL; int k;
+        if (b->addr || strchr(b->mod, '@')) continue;
+        for (k = 0; b->mod[k] && k < 79; k++) wname[k] = (WCHAR)(unsigned char)b->mod[k];
         wname[k] = 0;
         us.Buffer = wname; us.Length = (USHORT)(k * sizeof(WCHAR)); us.MaximumLength = (USHORT)((k + 1) * sizeof(WCHAR));
         if (LdrGetDllHandle(NULL, 0, &us, &mbase) != 0 || !mbase) continue;
@@ -283,7 +284,13 @@ void myos_bp_module_loaded(const WCHAR *name, void *base)
         int k = 0;
         if (b->addr) continue;
         while (b->mod[k] && leaf[k] && (char)((leaf[k] >= 'A' && leaf[k] <= 'Z') ? leaf[k] + 32 : leaf[k]) == b->mod[k]) k++;
-        if (b->mod[k] || leaf[k]) continue;
+        if ((b->mod[k] && b->mod[k] != '@') || leaf[k]) continue;
+        if (b->mod[k])
+        {
+            const char *want = b->mod + k + 1; int yes = 0;
+            for (p = name; *p && !yes; p++) { int j = 0; while (want[j] && p[j] && (char)((p[j] >= 'A' && p[j] <= 'Z') ? p[j] + 32 : p[j]) == want[j]) j++; yes = !want[j]; }
+            if (!yes) continue;
+        }
         b->addr = (unsigned char *)base + b->rva;
         b->orig = *b->addr;
         myos_bp_poke(b->addr, 0xCC);
@@ -300,9 +307,9 @@ static const char *myos_bp_operand(const char *q, PCONTEXT c, uintptr_t *out)
                                          "r10", "r11", "r12", "r13", "r14", "r15", "r8", "r9" };
     const uintptr_t vals[] = { c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->Rsp, c->Rbp,
                                c->R10, c->R11, c->R12, c->R13, c->R14, c->R15, c->R8, c->R9 };
-    int deref = *q == '*', ok = 0;
+    int deref = 0, ok = 0;
     uintptr_t a = 0;
-    if (deref) q++;
+    while (*q == '*' && deref < 4) { deref++; q++; }
     for (unsigned n = 0; n < sizeof(names) / sizeof(names[0]) && !ok; n++)
     {
         size_t l = strlen(names[n]);
@@ -321,7 +328,18 @@ static const char *myos_bp_operand(const char *q, PCONTEXT c, uintptr_t *out)
         }
         a = neg ? a - off : a + off;
     }
-    if (deref) a = myos_signal_user_range_mapped(a, 8) ? *(uintptr_t *)a : 0;
+    while (deref--) a = myos_signal_user_range_mapped(a, 8) ? *(uintptr_t *)a : 0;
+    while (*q == '>')                            /* >HEX: the pointer that many bytes behind what was found ("*rsp+38>8": the second member of the structure an argument points at) */
+    {
+        uintptr_t off = 0;
+        for (q++; ; q++)
+        {
+            int d = *q >= '0' && *q <= '9' ? *q - '0' : *q >= 'a' && *q <= 'f' ? *q - 'a' + 10 : -1;
+            if (d < 0) break;
+            off = off * 16 + (uintptr_t)d;
+        }
+        a = a && myos_signal_user_range_mapped(a + off, 8) ? *(uintptr_t *)(a + off) : 0;
+    }
     *out = a;
     return q;
 }
@@ -387,41 +405,29 @@ int myos_bp_exception(void *rec, void *context)
             }
             /* MYOS_BP_MEM=[*]REG[+HEX|-HEX]: 96 bytes at the register's value plus the offset (rax rbx
              * rcx rdx rsi rdi rsp rbp r8..r15); with a leading '*' the 8 bytes there are a pointer and
-             * the dump shows what it points at (a local that holds an object: *rbp-41).
+             * the dump shows what it points at (a local that holds an object: *rbp-41); up to four '*'.
              * MYOS_BP_WATCH=<the same form>: a hardware write watchpoint on the 8 bytes there, armed at
              * every hit (the newest one counts): "who clears this member later" - the [WATCH] lines of
              * the kernel log name the writer. */
-            for (int pass = 0; pass < 2; pass++)
+            const char *m = myos_dbgenv("MYOS_BP_WATCH"), *next;
+            uintptr_t a = 0;
+            if (m && myos_bp_operand(m, c, &a) && a)
             {
-                const char *m = myos_dbgenv(pass ? "MYOS_BP_WATCH" : "MYOS_BP_MEM");
-                uintptr_t a = 0;
-                int ok = m && myos_bp_operand(m, c, &a) != NULL;
-                if (pass)
-                {
-                    extern int myos_debug_watch_write(unsigned long long addr);
-                    if (ok && a)
-                    {
-                        myos_debug_watch_write(a & ~7ULL);
-                        snprintf(line, sizeof(line), "[BP]   watch %s=%llx armed (now %llx)", m, (unsigned long long)a,
-                                 myos_signal_user_range_mapped(a, 8) ? (unsigned long long)*(uintptr_t *)(a & ~7ULL) : 0ULL);
-                        myos_print(line);
-                        myos_print("\n");
-                    }
-                    continue;
-                }
-                if (ok && a && myos_signal_user_range_mapped(a, 96))
-                {
-                    int k = snprintf(line, sizeof(line), "[BP]   %s=%llx:", m, (unsigned long long)a);
+                extern int myos_debug_watch_write(unsigned long long addr);
+                myos_debug_watch_write(a & ~7ULL);
+                snprintf(line, sizeof(line), "[BP]   watch %s=%llx armed (now %llx)\n", m, (unsigned long long)a,
+                         myos_signal_user_range_mapped(a, 8) ? (unsigned long long)*(uintptr_t *)(a & ~7ULL) : 0ULL);
+                myos_print(line);
+            }
+            for (m = myos_dbgenv("MYOS_BP_MEM"); m && (next = myos_bp_operand(m, c, &a)) != NULL; m = *next == ',' ? next + 1 : NULL)      /* (several places: with commas between them) */
+            {
+                int k = snprintf(line, sizeof(line), "[BP]   %.*s=%llx:", (int)(next - m), m, (unsigned long long)a);
+                if (a && myos_signal_user_range_mapped(a, 96))
                     for (int j = 0; j < 96 && k < (int)sizeof(line) - 4; j++)
                         k += snprintf(line + k, sizeof(line) - k, j % 8 ? "%02x" : " %02x", ((unsigned char *)a)[j]);
-                    snprintf(line + k, sizeof(line) - k, "\n");
-                    myos_print(line);
-                }
-                else if (ok)
-                {
-                    snprintf(line, sizeof(line), "[BP]   %s=%llx: not readable\n", m, (unsigned long long)a);
-                    myos_print(line);
-                }
+                else k += snprintf(line + k, sizeof(line) - k, " not readable");
+                snprintf(line + k, sizeof(line) - k, "\n");
+                myos_print(line);
             }
         }
         myos_bp_poke(b->addr, b->orig);
@@ -446,11 +452,41 @@ int myos_bp_exception(void *rec, void *context) { (void)rec; (void)context; retu
 static void myos_log_clr_messages(PCONTEXT context, unsigned int hr);
 #endif
 
+/* a C++ exception: the name of its type, the first numbers in it (C++/WinRT and WIL keep their HRESULT there), the text of a std::exception */
+static void myos_log_cpp_exception(PEXCEPTION_RECORD r)
+{
+    uintptr_t object = r->ExceptionInformation[1], info = r->ExceptionInformation[2], base, list, one, type, text;
+    char line[420], name[90] = "?", what[120] = "";
+    unsigned int n[8] = {0}, i;
+
+    if (r->ExceptionCode != 0xe06d7363 || r->NumberParameters < 4) return;
+    if (!info) { snprintf(line, sizeof(line), "[NTDLL-EXC-CPP] tid=%u thrown again\n", (unsigned)myos_thread_self()); myos_print(line); return; }
+    base = r->ExceptionInformation[3];
+    if (myos_signal_user_range_mapped(info, 16) && myos_signal_user_range_mapped(list = base + *(unsigned int *)(info + 12), 8)
+            && myos_signal_user_range_mapped(one = base + *(unsigned int *)(list + 4), 8) && myos_signal_user_range_mapped(type = base + *(unsigned int *)(one + 4), 20))
+    {
+        for (i = 0; i < sizeof(name) - 1 && myos_signal_user_range_mapped(type + 16 + i, 1) && *(char *)(type + 16 + i); i++) name[i] = *(char *)(type + 16 + i);
+        name[i] = 0;
+    }
+    if (object && myos_signal_user_range_mapped(object, sizeof(n))) for (i = 0; i < 8; i++) n[i] = ((unsigned int *)object)[i];
+    text = (uintptr_t)n[3] << 32 | n[2];
+    if (text >= 0x10000 && myos_signal_user_range_mapped(text, 1))
+    {
+        for (i = 0; i < sizeof(what) - 1 && myos_signal_user_range_mapped(text + i, 1) && *(unsigned char *)(text + i) >= 0x20 && *(unsigned char *)(text + i) < 0x7f; i++) what[i] = *(char *)(text + i);
+        what[i] = 0;
+        if (i < 3) what[0] = 0;
+    }
+    snprintf(line, sizeof(line), "[NTDLL-EXC-CPP] tid=%u %s: %08x %08x %08x %08x %08x %08x %08x %08x \"%s\"\n", (unsigned)myos_thread_self(), name,
+             n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], what);
+    myos_print(line);
+}
+
 /* MYOS_EXC_TRACE=1: an exception at its first dispatch, with the stack of the throw */
 void myos_log_first_chance(void *rec, void *context)
 {
     PEXCEPTION_RECORD r = rec;
     myos_log_nt_exception("first-chance", r, context, 1, r ? (NTSTATUS)r->ExceptionCode : 0);
+    if (r) myos_log_cpp_exception(r);
     if (context) myos_log_exception_backtrace(context);
 #if defined(__x86_64__) && !defined(__arm64ec__)
     if (r && r->ExceptionCode == 0xe0434352 && context) myos_log_clr_messages(context, r->NumberParameters ? (unsigned int)r->ExceptionInformation[0] : 0);

@@ -1091,16 +1091,16 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
          * value and the last wake seen on that address (lost wake-up vs. a
          * wait nobody signals: Firefox main thread hung in a condvar). */
         LARGE_INTEGER slice;
-        unsigned int slices = 0;
+        /* readable, and little: the process's main thread after 20 s, the others after 2 min, then each three times later (an idle day wrote 30 MB of these) */
+        unsigned int slices = 0, tell = entry.tid == (DWORD)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess ? 1 : 6;
         for (;;)
         {
             slice.QuadPart = -20 * 10000000LL;
             ret = NtWaitForAlertByThreadId( NULL, &slice );
             if (ret != STATUS_TIMEOUT) break;
             if (!__atomic_load_n( &entry.addr, __ATOMIC_ACQUIRE )) { ret = STATUS_ALERTED; break; }
-            slices++;
-            /* keep it readable: the process main thread every slice, other threads every 2 min */
-            if (entry.tid != (DWORD)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess && (slices % 6) != 0) continue;
+            if (++slices < tell) continue;
+            tell = slices * 3;
             {
                 const struct waddr_trace *w = &waddr_addr_last[((ULONG_PTR)addr >> 4) % ARRAY_SIZE(waddr_addr_last)];
                 char line[240];

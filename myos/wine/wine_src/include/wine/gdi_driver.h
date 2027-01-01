@@ -312,6 +312,8 @@ struct window_surface
     HRGN                               shape_region; /* shape of the window surface, unshaped if 0 */
     HBITMAP                            shape_bitmap; /* bitmap for the surface shape (1bpp) */
     HBITMAP                            color_bitmap; /* bitmap for the surface colors */
+    RECT                               pictures;     /* MyOS: Direct3D or OpenGL put finished pictures there, which are not in the surface (empty: nowhere) */
+    RECT                               over;         /* ... and what GDI has painted on that place since the last flush */
     /* driver-specific fields here */
 };
 

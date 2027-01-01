@@ -5408,8 +5408,10 @@ static BOOL set_window_pos_ex( WINDOWPOS *winpos, int parent_x, int parent_y, BO
         /* MyOS: the server places the window, the ones it owns and its owners; it has to hear what was asked for, not the place behind some owned window
          * ("always on top" of a program with a tool window) */
         if (!(winpos->flags & SWP_NOZORDER) && winpos->hwndInsertAfter == HWND_TOP && (winpos->flags & SWP_NOACTIVATE) &&
+            !(get_window_long( winpos->hwnd, GWL_EXSTYLE ) & WS_EX_TOPMOST) &&
             NtUserGetAncestor( winpos->hwnd, GA_PARENT ) == get_desktop_window())
-        {   /* a program in the background does not get in front of the window the user works with (Windows; xwinop.c front) */
+        {   /* a program in the background does not get in front of the window the user works with (Windows; xwinop.c front).  Its topmost ones do: behind an
+             * ordinary window they were topmost no more, and nobody saw the notice of a program in the background (topover.cpp). */
             HWND front = NtUserGetForegroundWindow(), owner;
             DWORD pid = 0, own = 0;
 

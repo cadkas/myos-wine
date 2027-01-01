@@ -1618,7 +1618,7 @@ BOOL draw_nc_sys_button( HWND hwnd, HDC hdc, BOOL down )
         pt.y = rect.top + (get_system_metrics( SM_CYCAPTION ) - get_system_metrics( SM_CYSMICON )) / 2;
         NtUserDrawIconEx( hdc, pt.x, pt.y, icon,
                           get_system_metrics( SM_CXSMICON ),
-                          get_system_metrics( SM_CYSMICON ), 0, 0, DI_NORMAL );
+                          get_system_metrics( SM_CYSMICON ), 0, 0, DI_NORMAL | DI_NO_INVERT );
     }
 
     return icon != 0;

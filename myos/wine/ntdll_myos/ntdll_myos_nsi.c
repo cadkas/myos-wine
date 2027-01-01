@@ -1126,6 +1126,7 @@ NTSTATUS ntdll_nsi_open(HANDLE *out)
 extern void myos_store_iosb_guarded(void *stored, NTSTATUS status, ULONG_PTR information);     /* wine_src/dlls/ntdll/sync.c */
 
 /* complete the requests picked by `pick` (handle, request or changed configuration) */
+extern void ntdll_afd_addresses_changed(HANDLE h);
 static int nsi_complete(HANDLE h, void *iosb_user, int changed_only, uint32_t fp, NTSTATUS status)
 {
     nsi_notify_t done[NSI_MAX_NOTIFY];
@@ -1145,7 +1146,8 @@ static int nsi_complete(HANDLE h, void *iosb_user, int changed_only, uint32_t fp
     }
     nsi_unlock();
     for (int i = 0; i < n; i++) {
-        myos_store_iosb_guarded(done[i].iosb, status, 0);
+        if (done[i].iosb) myos_store_iosb_guarded(done[i].iosb, status, 0);
+        else if (status == STATUS_SUCCESS) ntdll_afd_addresses_changed(done[i].handle);
         if (done[i].event) NtSetEvent(done[i].event, NULL);
     }
     return n;
@@ -1167,19 +1169,19 @@ static void nsi_watcher(void *arg)
     }
 }
 
-static NTSTATUS nsi_request_notification(HANDLE h, HANDLE event, void *io, const void *inbuf, ULONG in_len)
+/* also for a socket (SIO_ADDRESS_LIST_CHANGE, ntdll_myos_afd.c); without an IOSB the socket itself is told */
+NTSTATUS ntdll_nsi_address_change(HANDLE h, HANDLE event, void *io)
 {
-    const nsi_notify_in_t *in = inbuf;
-    void *stored = myos_iosb_async_ptr(io);
+    void *stored = io ? myos_iosb_async_ptr(io) : NULL;
     int start = 0, slot = -1;
     nsi_snap_t snap;
 
-    if (!in || in_len < sizeof(*in) || !nsi_find_table(&in->module, in->table)) return STATUS_INVALID_PARAMETER;
     nsi_snapshot(&snap);
     if (event) NtResetEvent(event, NULL);                                     /* before the watcher can see it */
     nsi_lock();
     for (int i = 0; i < NSI_MAX_NOTIFY; i++)
         if (!nsi_notify[i].used) { slot = i; break; }
+        else if (!io && nsi_notify[i].handle == h && !nsi_notify[i].iosb) { nsi_unlock(); return STATUS_PENDING; }        /* asked already */
     if (slot >= 0) {
         nsi_notify[slot].used = 1;
         nsi_notify[slot].handle = h;
@@ -1195,8 +1197,14 @@ static NTSTATUS nsi_request_notification(HANDLE h, HANDLE event, void *io, const
         nsi_watcher_started = 0;
         nsi_unlock();
     }
-    myos_iosb_async_pending(io, stored);
+    if (io) myos_iosb_async_pending(io, stored);
     return STATUS_PENDING;
+}
+static NTSTATUS nsi_request_notification(HANDLE h, HANDLE event, void *io, const void *inbuf, ULONG in_len)
+{
+    const nsi_notify_in_t *in = inbuf;
+    if (!in || in_len < sizeof(*in) || !nsi_find_table(&in->module, in->table)) return STATUS_INVALID_PARAMETER;
+    return ntdll_nsi_address_change(h, event, io);
 }
 
 int ntdll_nsi_cancel(HANDLE h, void *iosb_user)

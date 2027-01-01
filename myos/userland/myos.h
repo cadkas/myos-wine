@@ -2342,6 +2342,10 @@ __declspec(dllimport) int myos_camera_ctl(int op, void *arg);
  * both stay as they are over a restart (C:\MYOS\RADIO.CFG) */
 /* the built-in display: op 0 = brightness in percent (-1 = cannot be set), op 1 = set it to value; op 18 = the interface's scale in percent the desktop counts with (0 = there is no
  * desktop; a value: the desktop itself tells it) */
+/* files dragged between MyOS and the computer in whose window it runs (host_uapi.h); the desktop alone */
+__declspec(dllimport) int64_t myos_host_ctl(int op, void *arg);
+/* every processor that runs this program has finished its writes when this returns (FlushProcessWriteBuffers) */
+__declspec(dllimport) int64_t myos_flush_writes(void);
 __declspec(dllimport) int myos_display_ctl(int op, uint32_t value);
 typedef struct {
     uint8_t kind;               /* 1 paired, 2 found by the search */
@@ -2376,7 +2380,8 @@ __declspec(dllimport) int myos_screen_capture(void *buf, uint32_t cap, uint32_t 
 __declspec(dllimport) int myos_input_inject(int kind, int a, int b, int c);
 /* the last finished frame, kept up to date in the caller's buffer (width * height * 4 bytes): only what changed
  * since io[0] (0 = everything) is copied.  Out: io[0] this frame, io[1] width | height << 32, io[2] x0 | y0 << 32,
- * io[3] x1 | y1 << 32 of the changed part.  1 = something new, 0 = nothing; buf 0 = the size only.  Administrators. */
+ * io[3] x1 | y1 << 32 of the changed part.  1 = something new, 0 = nothing.  buf 0: only the size and io[2] = the number of
+ * the last frame, after waiting at most cap milliseconds for one newer than io[0].  Administrators and the desktop's account. */
 __declspec(dllimport) int myos_screen_changes(void *buf, uint64_t cap, uint64_t io[4]);
 /* a part of the screen for every program of the signed-in account: at = x | y << 32, size = w | h << 32, 4 bytes per pixel; 0 = done, -2 = not allowed */
 __declspec(dllimport) int myos_screen_read(void *buf, uint64_t row_bytes, uint64_t at, uint64_t size);
@@ -2404,7 +2409,8 @@ typedef struct { int32_t x, y, w, h; uint32_t px[MYOS_UNDER_SIDE * MYOS_UNDER_SI
 /* GPU (Intel Gen11): op + argument, see userland/gpu_uapi.h; negative = error */
 __declspec(dllimport) int64_t myos_gpu_ctl(int op, uint64_t arg);
 /* sampling profiler (administrators): op 1 start (arg = pid, 0 = all), op 2 stop + [PROF] top-`arg`
- * list on the serial log / C:\KERNEL.LOG, op 0 samples so far (-1 = off) */
+ * list on the serial log / C:\KERNEL.LOG, op 0 samples so far (-1 = off).  For the kernel's tests: 5 locks and 7 queues of waiters, damaged on
+ * purpose (0 = fine), 6 / 9 how many of them had to be repaired since the start, 8 the next process gets the number arg or a greater one */
 __declspec(dllimport) int64_t myos_prof_ctl(int op, uint64_t arg);
 __declspec(dllimport) int myos_device_enum(uint32_t index, myos_device_info_t *info);   /* 0 = filled, -1 = past the last; index 0 rescans */
 __declspec(dllimport) int myos_disk_enum(int index, myos_disk_info_t *info);      /* -1 past the last slot */

@@ -443,6 +443,7 @@ enum {
 #define WSR_DCX_WINDOW             0x00000001u
 #define WSR_DCX_CLIPCHILDREN       0x00000008u
 #define WSR_DCX_CLIPSIBLINGS       0x00000010u
+#define WSR_DCX_THEIR_PICTURES     0x08000000u   /* MyOS: a program takes over a picture another one has drawn into its window (myos_driver.c) */
 #define WSR_SET_WINPOS_PAINT_SURFACE 0x00000001u
 
 #define WSR_WINDOW_DESTROY_SESSION_ENTRY 0x00000001u
@@ -586,7 +587,7 @@ enum {
 
 #define WSR_SESSION_HEADER_SIZE \
     (WSR_SESSION_MAX_USER_HANDLES * WSR_SESSION_USER_ENTRY_SIZE)
-#define WSR_SESSION_SHARED_OBJECT_LIMIT   4096u
+#define WSR_SESSION_SHARED_OBJECT_LIMIT   8192u         /* windows, window classes and message queues of all programs together */
 #define WSR_SESSION_SHARED_OBJECT_SIZE    1024u
 #define WSR_SESSION_MEM_SIZE \
     (WSR_SESSION_HEADER_SIZE + \

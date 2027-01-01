@@ -321,6 +321,15 @@ static DWORD nulldrv_GetGlyphOutline( PHYSDEV dev, UINT ch, UINT format, LPGLYPH
 /* MyOS: the screen as the source of a copy (GetDC(0), CreateDC("DISPLAY")): the kernel hands out the last finished frame.  The places are the
  * screen's own pixels, also for programs that know nothing of DPI (measured: build/apptest/apps/scrcap.c). */
 __declspec(dllimport) int myos_screen_read( void *buf, unsigned long long row_bytes, unsigned long long at, unsigned long long size );
+__declspec(dllimport) int myos_screen_changes( void *buf, unsigned long long cap, unsigned long long io[4] );
+
+/* the number of the picture the screen has now; while it is still `have`, up to wait_ms milliseconds are waited for the next one.  0 = not known, or this
+ * program may not see the screen.  For Windows.Graphics.Capture (wine/myosrt/capture.h: NtUserCallTwoParam, code 0x4d5a). */
+unsigned int screen_picture_number( unsigned int have, unsigned int wait_ms )
+{
+    unsigned long long io[4] = { have, 0, 0, 0 };
+    return myos_screen_changes( NULL, wait_ms, io ) < 0 ? 0 : (unsigned int)io[2];
+}
 
 static void free_screen_bits( struct gdi_image_bits *bits )
 {

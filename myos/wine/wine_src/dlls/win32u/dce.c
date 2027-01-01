@@ -162,6 +162,7 @@ struct dce
     HDC         hdc;
     struct window_surface *present_surface; /* referenced while this DC draws into another process */
     unsigned int   sight;         /* MyOS: a window inside another process' one: the number of changes its visible region belongs to */
+    int            pictures;      /* MyOS: the visible region belongs to this count of windows with pictures (server_shim.c) */
     HWND        hwnd;
     HRGN        clip_rgn;
     UINT        flags;
@@ -291,6 +292,21 @@ static void scaled_surface_set_clip( struct window_surface *window_surface, cons
 
 void *window_surface_get_color( struct window_surface *surface, BITMAPINFO *info );      /* myos_driver.c, too */
 
+/* MyOS: what was painted over the program's pictures, on the target's scale (both surfaces locked) */
+static void scaled_surface_over( struct scaled_surface *surface )
+{
+    const RECT *over = &surface->header.over;
+    int from = surface->dpi_from, to = surface->dpi_to;
+    RECT rc;
+
+    if (over->left >= over->right || over->top >= over->bottom || !from) return;
+    rc.left = max( 0, (over->left - 2) * to / from - 1 );
+    rc.top = max( 0, (over->top - 2) * to / from - 1 );
+    rc.right = ((over->right + 2) * to + from - 1) / from + 1;
+    rc.bottom = ((over->bottom + 2) * to + from - 1) / from + 1;
+    add_over_rect( surface->target_surface, &rc );
+}
+
 /* MyOS: the usual case of a stretched window - 32 bit, no alpha - goes from surface to surface in one pass
  * (win32u_myos/stretch32.h) instead of through device contexts, a temporary bitmap and a float mix per colour.  Every
  * target pixel is computed from its place in the whole window, so a partial update equals the full picture. */
@@ -341,6 +357,7 @@ static BOOL scaled_surface_stretch( struct scaled_surface *surface, const RECT *
     free( work );
     if (to > from) dibdrv_sharp_show( src_bits, from, to, (DWORD *)out, info->bmiHeader.biHeight > 0 ? -width : width, dst );
     add_bounds_rect( &target->bounds, dst );
+    scaled_surface_over( surface );
     window_surface_unlock( target );
     return TRUE;
 
@@ -396,6 +413,7 @@ static BOOL scaled_surface_flush( struct window_surface *window_surface, const R
 
     window_surface_lock( surface->target_surface );
     add_bounds_rect( &surface->target_surface->bounds, &dst );
+    scaled_surface_over( surface );
     window_surface_unlock( surface->target_surface );
 
 stretched:
@@ -528,6 +546,38 @@ struct window_surface *get_driver_window_surface( struct window_surface *surface
     if (surface->funcs != &scaled_surface_funcs) return surface;
     if (get_scaled_surface( surface )->dpi_to != monitor_dpi) return &dummy_surface;
     return get_scaled_surface( surface )->target_surface;
+}
+
+/* MyOS: a program's finished picture goes to this place of its window (pixels of the screen, from the window's corner).  What the surface has there is older: it is shown again
+ * only where GDI paints after this (see add_painted_over()). */
+void window_surface_set_pictures( HWND hwnd, const RECT *part )
+{
+    struct window_surface *surface = NULL, *target;
+    WND *win = get_win_ptr( hwnd );
+
+    if (!win || win == WND_OTHER_PROCESS || win == WND_DESKTOP) return;
+    if (win->surface && win->surface != &dummy_surface) window_surface_add_ref( (surface = win->surface) );
+    release_win_ptr( win );
+    if (!surface) return;
+
+    window_surface_lock( surface );
+    if (surface->funcs != &scaled_surface_funcs) surface->pictures = *part;
+    else if ((target = get_scaled_surface( surface )->target_surface) && target != &dummy_surface)
+    {
+        int from = get_scaled_surface( surface )->dpi_from, to = get_scaled_surface( surface )->dpi_to;
+        if (to)
+        {                                       /* only whole pixels: the frame beside it does not touch it */
+            surface->pictures.left = (part->left * from + to - 1) / to;
+            surface->pictures.top = (part->top * from + to - 1) / to;
+            surface->pictures.right = part->right * from / to;
+            surface->pictures.bottom = part->bottom * from / to;
+        }
+        window_surface_lock( target );
+        target->pictures = *part;
+        window_surface_unlock( target );
+    }
+    window_surface_unlock( surface );
+    window_surface_release( surface );
 }
 
 /* window surface common helpers */
@@ -691,6 +741,7 @@ struct window_surface *window_surface_create( UINT size, const struct window_sur
     surface->alpha_bits = -1;
     surface->alpha_mask = 0;
     reset_bounds( &surface->bounds );
+    reset_bounds( &surface->over );
 
     if (!bitmap) bitmap = NtGdiCreateDIBSection( 0, NULL, 0, info, DIB_RGB_COLORS, 0, 0, 0, NULL );
     if (!(surface->color_bitmap = bitmap))
@@ -779,9 +830,9 @@ void window_surface_flush( struct window_surface *surface )
         flushed = surface->funcs->flush( surface, &surface->rect, &dirty, color_info, color_bits,
                                          shape_changed, shape_info, shape_bits );
         info->surface_flush--;
-        if (flushed) reset_bounds( &surface->bounds );
+        if (flushed) { reset_bounds( &surface->bounds ); reset_bounds( &surface->over ); }
     }
-    else reset_bounds( &surface->bounds );
+    else { reset_bounds( &surface->bounds ); reset_bounds( &surface->over ); }
 
     window_surface_unlock( surface );
 
@@ -981,7 +1032,9 @@ static void dump_rdw_flags(UINT flags)
 static void update_visible_region( struct dce *dce )
 {
     extern unsigned int myos_win32u_sight_number(void);
+    extern int myos_win32u_shows_pictures;
     const unsigned int sight = myos_win32u_sight_number();
+    const int pictures = myos_win32u_shows_pictures;
     struct window_surface *surface = NULL, *previous;
     BOOL foreign = FALSE;
     NTSTATUS status;
@@ -1050,6 +1103,7 @@ static void update_visible_region( struct dce *dce )
 
     if (status || !vis_rgn) return;
     dce->sight = is_current_process_window( top_win ? top_win : dce->hwnd ) ? 0 : sight;
+    dce->pictures = pictures;
 
     user_driver->pGetDC( dce->hdc, dce->hwnd, top_win, &win_rect, &top_rect, flags );
 
@@ -1171,9 +1225,14 @@ void update_dc( DC *dc )
     {
         /* MyOS: nobody tells this process when a window of another one is shown, moved, resized or covered.  A program that keeps
          * its device context - wined3d for a swap chain - drew for ever with what was to be seen when it got it: nothing, when
-         * the window was still hidden (Dropbox' window stayed white on computers without a driver for the graphics card). */
+         * the window was still hidden (Dropbox' window stayed white on computers without a driver for the graphics card).
+         * The same within a process when a window around it begins or ends to show pictures: wined3d got its context for the
+         * title bar buttons of WinUI 3 while only the page below them showed any, could see nothing of its own window, and the
+         * buttons lay in a light box for good. */
         extern unsigned int myos_win32u_sight_number(void);
-        if (!dc->dce || !dc->dce->sight || dc->dce->sight == myos_win32u_sight_number()) return;
+        extern int myos_win32u_shows_pictures;
+        if (!dc->dce || (dc->dce->pictures == myos_win32u_shows_pictures
+                && (!dc->dce->sight || dc->dce->sight == myos_win32u_sight_number()))) return;
     }
     dc->dirty = 0;
     if (dc->dce)
@@ -1497,7 +1556,8 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
  */
 HDC WINAPI NtUserGetDCEx( HWND hwnd, HRGN clip_rgn, DWORD flags )
 {
-    const DWORD clip_flags = DCX_PARENTCLIP | DCX_CLIPSIBLINGS | DCX_CLIPCHILDREN | DCX_WINDOW;
+    /* MyOS: 0x08000000 = the driver takes over the picture another program has drawn into the window (WSR_DCX_THEIR_PICTURES) */
+    const DWORD clip_flags = DCX_PARENTCLIP | DCX_CLIPSIBLINGS | DCX_CLIPCHILDREN | DCX_WINDOW | 0x08000000;
     const DWORD user_flags = clip_flags | DCX_NORESETATTRS; /* flags that can be set by user */
     BOOL update_vis_rgn = TRUE;
     struct dce *dce;

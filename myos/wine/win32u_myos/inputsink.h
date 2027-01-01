@@ -58,7 +58,7 @@ static UINT pointer_from_mouse( const MSG *msg, HWND target, struct pointer_stat
     WORD buttons = pointer_buttons_from_mouse_buttons( LOWORD( msg->wParam ));
     POINTER_INFO *info = &state->info;
     LARGE_INTEGER counter;
-    UINT message, dpi, raw;
+    UINT message, dpi;
     WORD flags = POINTER_MESSAGE_FLAG_INRANGE | POINTER_MESSAGE_FLAG_PRIMARY;
 
     memset( state, 0, sizeof(*state) );
@@ -127,7 +127,7 @@ static UINT pointer_from_mouse( const MSG *msg, HWND target, struct pointer_stat
     info->sourceDevice = INVALID_HANDLE_VALUE;
     info->hwndTarget   = target;
     info->ptPixelLocation = info->ptPixelLocationRaw = msg->pt;
-    if (!(dpi = get_win_monitor_dpi( target, &raw ))) dpi = USER_DEFAULT_SCREEN_DPI;
+    dpi = get_system_dpi();                 /* (whoever makes pixels of it again takes that one: ninput) */
     info->ptHimetricLocation.x = muldiv( msg->pt.x, 2540, dpi );
     info->ptHimetricLocation.y = muldiv( msg->pt.y, 2540, dpi );
     info->ptHimetricLocationRaw = info->ptHimetricLocation;

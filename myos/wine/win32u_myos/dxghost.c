@@ -2253,6 +2253,20 @@ NTSTATUS WINAPI NtGdiDdDDIUpdateGpuVirtualAddress( void *arg )
     for (UINT i = 0; i < p->NumOperations && p->Operations && !st; i++) {
         const DXG_UPDATEVA_OP *op = &p->Operations[i];
         kmt_va_req_t *vr = (kmt_va_req_t *)rq->data;
+        {   /* each kind of change and each protection once (numbers only) */
+            static struct { UINT type; UINT64 prot; } seen[24];
+            static UINT nseen;
+            UINT64 dp = op->OperationType == 3 ? op->Map.DrvProt : 0;
+            UINT k = 0;
+            while (k < nseen && (seen[k].type != (UINT)op->OperationType || seen[k].prot != dp)) k++;
+            if (k == nseen && nseen < 24) {
+                char line[200];
+                seen[nseen].type = op->OperationType; seen[nseen++].prot = dp;
+                _snprintf(line, sizeof(line), "[DXGHOST] UpdateGpuVA: kind of change %u, protection 0x%llx, words %llx %llx %llx %llx %llx\n", (UINT)op->OperationType, (unsigned long long)dp,
+                          ((const UINT64 *)op)[1], ((const UINT64 *)op)[2], ((const UINT64 *)op)[3], ((const UINT64 *)op)[4], ((const UINT64 *)op)[5]);
+                dxg_log(line);
+            }
+        }
         memset(rq_buf, 0, sizeof(rq_buf));
         rq->size = sizeof(kmt_va_req_t);
         if (op->OperationType == 0 || op->OperationType == 3) {
@@ -2859,6 +2873,12 @@ NTSTATUS WINAPI NtGdiDdDDIPresent( void *arg )
     BOOL direct = p->hWindow && myos_dxg_present_place(p->hWindow, w, h, &pw, &ph, &place);
     BOOL layer = !direct && p->hWindow && dxg_is_ctx(p->hContext) && myos_layer_place(p->hWindow, w, h);
     UINT sec_id = 0;
+    /* A window of our own: pictures that follow each other quickly go to the window manager without the copy into the canvas.  The place stays known: the way back when it
+       does not take one. */
+    if (direct && dxg_is_ctx(p->hContext)) {
+        int lw = 0, lh = 0;
+        layer = myos_layer_own_place(p->hWindow, w, h, &lw, &lh) && lw == pw && lh == ph;
+    }
     if (!direct) { pw = w; ph = h; }
     async = (direct || layer) && dxg_is_ctx(p->hContext) && dxg_fence_sec && dxg_pres_ready();
 
@@ -2888,7 +2908,7 @@ NTSTATUS WINAPI NtGdiDdDDIPresent( void *arg )
         memcpy(rq->data, &pq, sizeof(pq));
         bst = dxg_call_ex(rq_buf, sizeof(rq_buf), rp_buf, sizeof(rp_buf));
         if (bst && (pw != w || ph != h)) {                     /* a driver that does not stretch: the window's drawing path does */
-            direct = FALSE; pw = w; ph = h; async = 0;
+            direct = FALSE; layer = FALSE; pw = w; ph = h; async = 0;
             memset(&pq, 0, sizeof(pq));
             memcpy(rq->data, &pq, sizeof(pq));
             bst = dxg_call_ex(rq_buf, sizeof(rq_buf), rp_buf, sizeof(rp_buf));

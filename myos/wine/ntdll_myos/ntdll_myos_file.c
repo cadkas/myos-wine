@@ -1271,7 +1271,11 @@ static void evstat_tick(void)
 {
     extern int __attribute__((cdecl)) _snprintf(char *, size_t, const char *, ...);
     static int n;
+    static LONG told;
+    const LONG live = ntdll_evstat_created - ntdll_evstat_closed;
     if (++n % 10) return;
+    if (n % 1800 && live - told < 256 && told - live < 256) return;         /* half an hour, or a number that moves: each program wrote it every 10 s */
+    told = live;
     char line[160];
     _snprintf(line, sizeof(line) - 1, "[EVSTAT] pid %d: kernel events created %ld closed %ld close-failed %ld live %ld\n",
               myos_get_pid(), (long)ntdll_evstat_created, (long)ntdll_evstat_closed, (long)ntdll_evstat_close_fail,

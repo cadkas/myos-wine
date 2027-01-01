@@ -6,11 +6,27 @@
  * NtUserInitThreadCoreMessagingIocp2 gives up to two windows of a thread one completion port.  What arrives there ends a wait for messages, too;
  * it is put into a list in a block the program keeps in its thread (the key is the entry, the second value says which window's it is, 0 or 1),
  * and the window hears of it: message 0x60 with 1, behind the posted messages, before timers and painting.  NtUserScheduleDispatchNotification
- * asks for a call of its own: 0x60 with 0, behind the input, too.  The rules were measured on Windows 11 (build/apptest/apps/coremsg.c). */
+ * asks for a call of its own: 0x60 with 0, behind the input, too.  The rules were measured on Windows 11 (build/apptest/apps/coremsg.c).
+ *
+ * A wait of COM (combase says so: CORE_COM_PEEK, CORE_COM_WAIT) lets a dispatch happen that was asked for and leaves alone what has arrived
+ * (build/apptest/apps/cowaitdq.cpp).  Windows' own dispatcher queue is stricter: work of it is never done inside of other work of it, whoever takes
+ * messages there, nor in a wait of COM.  XAML of the Store's programs counts on that, WinUI 3 ends the program when it happens.  So a thread whose
+ * Windows.UI.Xaml is WinUI 3 (wine/myosxaml) asks for the stricter rule: NtUserCallOneParam( 1, 0x4d59 ).
+ * What is most urgent CoreMessagingXP.dll does not leave to all that: it sends the window a 0x60 with 5 (SendMessageCallback without a function, data 1), and a sent message
+ * is handled in every wait.  Under the stricter rule it waits for its turn, too (core_port_sent; probe build/apptest/apps/coresent.c). */
 
 #define WM_CORE_DISPATCH 0x60
+#define CORE_COM_PEEK 0x4000        /* PeekMessage: a wait of COM looks for messages */
+#define CORE_COM_WAIT 0x40000000    /* the kinds of messages a wait is for: it is one of COM */
 #define CORE_NEWS  1            /* something has arrived that a window has not heard of */
 #define CORE_ASKED 2            /* a window has asked for a dispatch */
+
+struct core_asked
+{
+    HWND   hwnd;
+    WPARAM wparam;
+    LPARAM lparam;
+};
 
 struct core_port
 {
@@ -19,9 +35,11 @@ struct core_port
     BOOL      news[2];
     ULONG_PTR stray[8];         /* second values that are nobody's: every window hears of them (0x60 with 8) */
     UINT      strays;
-    HWND     *asked;            /* windows that have asked for a dispatch, in this order, one of them maybe several times */
+    struct core_asked *asked;   /* windows that have asked for a dispatch, in this order, one of them maybe several times, and with which 0x60 */
     UINT      count, room;
     const struct peek_message_filter *filter;   /* the GetMessage that waits takes only this */
+    BOOL      once;             /* nothing of it is done in the middle of its own work, nor in a wait of COM */
+    UINT      inside, com;      /* how deep the thread is in the one and in the other */
 };
 
 /* The block: one of the last places of the thread's memory for the window library, of its 32-bit half in a 32-bit program. */
@@ -34,6 +52,21 @@ static struct core_port *core_port_of( BOOL make )
 
     if (!info->core_port && make) info->core_port = calloc( 1, sizeof(*info->core_port) );
     return info->core_port;
+}
+
+void core_port_once( BOOL on )
+{
+    struct core_port *core = core_port_of( TRUE );
+
+    if (core) core->once = on;
+}
+
+/* COM begins (1) or ends (-1) to look for messages or to wait for them */
+static void core_port_com( int step )
+{
+    struct core_port *core = get_user_thread_info()->core_port;
+
+    if (core && (step > 0 || core->com)) core->com += step;
 }
 
 static BOOL core_port_put( UINT index, ULONG_PTR entry )
@@ -104,8 +137,8 @@ static UINT core_port_due( HWND hwnd, UINT first, UINT last, UINT flags, UINT ma
     struct core_port *core = get_user_thread_info()->core_port;
     UINT kinds = flags >> 16 ? flags >> 16 : QS_ALLINPUT, ret = 0, i;
 
-    if (!core) return 0;
-    if ((kinds & QS_POSTMESSAGE) && first <= WM_CORE_DISPATCH && last >= WM_CORE_DISPATCH)
+    if (!core || (core->once && (core->inside || core->com))) return 0;
+    if (!core->com && (kinds & QS_POSTMESSAGE) && first <= WM_CORE_DISPATCH && last >= WM_CORE_DISPATCH)
     {
         core_port_drain( core );
         for (i = 0; i < 2; i++) if (core->news[i] && (!hwnd || hwnd == core->win[i])) ret |= CORE_NEWS;
@@ -117,10 +150,17 @@ static UINT core_port_due( HWND hwnd, UINT first, UINT last, UINT flags, UINT ma
 
 static void core_port_call( HWND hwnd, WPARAM wparam, LPARAM lparam )
 {
+    struct core_port *core = get_user_thread_info()->core_port;
     struct win_proc_params params;
+    UINT com = core->com;
 
-    if (init_window_call_params( &params, hwnd, WM_CORE_DISPATCH, wparam, lparam, FALSE, WMCHAR_MAP_DISPATCHMESSAGE ))
-        dispatch_win_proc_params( &params, sizeof(params), NULL, NULL );
+    if (!init_window_call_params( &params, hwnd, WM_CORE_DISPATCH, wparam, lparam, FALSE, WMCHAR_MAP_DISPATCHMESSAGE )) return;
+    core->inside++;
+    core->com = 0;                              /* (what happens in there is no wait of COM until it begins one) */
+    dispatch_win_proc_params( &params, sizeof(params), NULL, NULL );
+    if (!(core = get_user_thread_info()->core_port)) return;
+    core->com = com;
+    if (core->inside) core->inside--;
 }
 
 /* The window hears of what has arrived: it is called, and then the caller gets a message that says so once more.  A caller that only looks gets the
@@ -160,16 +200,15 @@ static BOOL core_port_tell( HWND hwnd, UINT flags, MSG *msg )
 static void core_port_dispatch(void)
 {
     struct core_port *core = get_user_thread_info()->core_port;
-    HWND hwnd;
+    struct core_asked ask;
 
     if (!core->count) return;
-    hwnd = core->asked[0];
+    ask = core->asked[0];
     memmove( core->asked, core->asked + 1, --core->count * sizeof(*core->asked) );
-    if (is_window( hwnd )) core_port_call( hwnd, 0, 0 );
+    if (is_window( ask.hwnd )) core_port_call( ask.hwnd, ask.wparam, ask.lparam );
 }
 
-/* a window of this thread asks for a dispatch */
-static BOOL core_port_ask( HWND hwnd )
+static BOOL core_port_later( HWND hwnd, WPARAM wparam, LPARAM lparam )
 {
     struct core_port *core = core_port_of( TRUE );
 
@@ -177,13 +216,33 @@ static BOOL core_port_ask( HWND hwnd )
     if (core->count == core->room)
     {
         UINT room = core->room ? core->room * 2 : 8;
-        HWND *asked = realloc( core->asked, room * sizeof(*asked) );
+        struct core_asked *asked = realloc( core->asked, room * sizeof(*asked) );
 
         if (!asked) return FALSE;
         core->asked = asked;
         core->room = room;
     }
-    core->asked[core->count++] = hwnd;
+    core->asked[core->count].hwnd = hwnd;
+    core->asked[core->count].wparam = wparam;
+    core->asked[core->count++].lparam = lparam;
+    return TRUE;
+}
+
+/* a window of this thread asks for a dispatch */
+static BOOL core_port_ask( HWND hwnd )
+{
+    return core_port_later( hwnd, 0, 0 );
+}
+
+/* A message that was sent to a window of this thread: TRUE when it was a 0x60 for the stricter rule.  In the middle of the queue's own work and while COM waits it is only
+ * noted down, else it is done now, as work of the queue. */
+static BOOL core_port_sent( const MSG *msg )
+{
+    struct core_port *core = get_user_thread_info()->core_port;
+
+    if (msg->message != WM_CORE_DISPATCH || !core || !core->once || !msg->hwnd || (msg->hwnd != core->win[0] && msg->hwnd != core->win[1])) return FALSE;
+    if ((core->inside || core->com) && core_port_later( msg->hwnd, msg->wParam, msg->lParam )) return TRUE;
+    core_port_call( msg->hwnd, msg->wParam, msg->lParam );
     return TRUE;
 }
 
@@ -192,8 +251,9 @@ static BOOL core_port_ready( struct core_port *core, UINT mask )
 {
     if (core->filter) return core_port_due( core->filter->hwnd, core->filter->first, core->filter->last ? core->filter->last : ~0u,
                                             core->filter->flags, core->filter->mask ) != 0;
-    core_port_drain( core );
-    if ((core->news[0] || core->news[1] || core->strays) && (mask & (QS_POSTMESSAGE | QS_ALLPOSTMESSAGE))) return TRUE;
+    core_port_drain( core );                    /* (also when nobody is told: the port has to be empty for the wait to go on) */
+    if (core->once && (core->inside || core->com)) return FALSE;
+    if (!core->com && (core->news[0] || core->news[1] || core->strays) && (mask & (QS_POSTMESSAGE | QS_ALLPOSTMESSAGE))) return TRUE;
     return core->count && (mask & QS_SENDMESSAGE);
 }
 

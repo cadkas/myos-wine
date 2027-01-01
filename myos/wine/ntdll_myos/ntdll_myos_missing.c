@@ -183,27 +183,6 @@ typedef struct {
     uint32_t address_of_name_ordinals;
 } __attribute__((packed)) export_directory_t;
 
-/* Delay-load descriptor (IMAGE_DELAYLOAD_DESCRIPTOR) */
-typedef struct {
-    uint32_t AllAttributes;        /* Must be 1 (RVA-based) */
-    uint32_t DllNameRVA;
-    uint32_t ModuleHandleRVA;
-    uint32_t ImportAddressTableRVA;
-    uint32_t ImportNameTableRVA;
-    uint32_t BoundImportAddressTableRVA;
-    uint32_t UnloadInformationTableRVA;
-    uint32_t TimeDateStamp;
-} __attribute__((packed)) delay_load_desc_t;
-
-/* Import by name */
-typedef struct {
-    uint16_t Hint;
-    char     Name[1]; /* variable length */
-} __attribute__((packed)) import_by_name_t;
-
-/* IMAGE_SNAP_BY_ORDINAL for 64-bit */
-#define IMAGE_SNAP_BY_ORDINAL64(o) (((uint64_t)(o) & 0x8000000000000000ULL) != 0)
-
 #define DATA_DIR_EXPORT    0
 
 /* Helper: get pointer from RVA */
@@ -1203,94 +1182,6 @@ NTSTATUS __attribute__((stdcall)) NtCreateProcessEx(
 }
 
 /* =====================================================================
- * PRIO 3: LdrResolveDelayLoadedAPI — delay-load DLL resolution
- * ===================================================================== */
-
-/* Forward declarations for loader functions */
-extern NTSTATUS __attribute__((stdcall)) LdrLoadDll(
-    const WCHAR *search_path, ULONG *dll_flags, void *name, void **base_addr);
-extern NTSTATUS __attribute__((stdcall)) LdrGetProcedureAddress(
-    void *module, void *name, ULONG ordinal, void **address);
-
-void * __attribute__((stdcall)) LdrResolveDelayLoadedAPI(
-    void *base, const void *desc_opaque, void *dllhook,
-    void *syshook, void *addr, ULONG flags)
-{
-    /* @DBG_AUTO@ */
-    DBG_ENTER("NTDLL", "LdrResolveDelayLoadedAPI");
-    DBG_ARG_HEX("base", base);
-    DBG_SEP(); DBG_ARG_HEX("desc_opaque", desc_opaque);
-    DBG_SEP(); DBG_ARG_HEX("dllhook", dllhook);
-    DBG_SEP(); DBG_ARG_HEX("syshook", syshook);
-    DBG_SEP(); DBG_ARG_HEX("addr", addr);
-    DBG_SEP(); DBG_ARG_UINT("flags", flags);
-    DBG_END_ARGS();
-    (void)dllhook; (void)syshook; (void)flags;
-
-    const delay_load_desc_t *desc = (const delay_load_desc_t *)desc_opaque;
-    if (!base || !desc || !addr) return NULL;
-
-    uint64_t *pIAT = rva_to_va(base, desc->ImportAddressTableRVA);
-    uint64_t *pINT = rva_to_va(base, desc->ImportNameTableRVA);
-    void **phmod = rva_to_va(base, desc->ModuleHandleRVA);
-    const char *dll_name = rva_to_va(base, desc->DllNameRVA);
-
-    /* Calculate index: which entry in the IAT is being resolved */
-    int64_t id = (uint64_t *)addr - pIAT;
-    if (id < 0) return NULL;
-
-    /* Load the DLL if not yet loaded: through the Wine loader (the module the
-     * process already uses - kernel32/kernelbase/ntdll are delay-loaded by the
-     * MSVC runtime DLLs).  myos_dlopen() went to the KERNEL loader, which mapped
-     * a second, uninitialised private copy of kernel32+kernelbase into every
-     * Firefox process ("[PE-ARM] dlopen kernel32.dll: DllMain not called"). */
-    if (!*phmod) {
-        WCHAR wname[260];
-        UNICODE_STRING_S us;
-        void *mod = NULL;
-        unsigned int n = 0;
-        while (dll_name[n] && n < 259) { wname[n] = (WCHAR)(unsigned char)dll_name[n]; n++; }
-        wname[n] = 0;
-        us.Length = (USHORT)(n * sizeof(WCHAR));
-        us.MaximumLength = (USHORT)((n + 1) * sizeof(WCHAR));
-        us.Buffer = wname;
-        {
-            NTSTATUS st = LdrLoadDll(NULL, 0, &us, &mod);
-            if (st == STATUS_SUCCESS && mod) *phmod = mod;
-            else { char l[200]; snprintf(l, sizeof(l), "[DELAYLOAD] LdrLoadDll(%s) failed 0x%x - kernel loader fallback\n", dll_name, (unsigned)st); myos_print(l); }
-        }
-    }
-    if (!*phmod) {
-        /* Use myos_dlopen to load the DLL */
-        int handle = myos_dlopen(dll_name);
-        if (handle <= 0) return NULL;
-        { extern void ntdll_myos_image_layout_changed(void); ntdll_myos_image_layout_changed(); }   /* VirtualQuery's image-free windows */
-        uint64_t mod_base = myos_get_module_handle(dll_name);
-        if (!mod_base) return NULL;
-        *phmod = (void *)(uintptr_t)mod_base;
-    }
-
-    /* Resolve the function */
-    void *func = NULL;
-    if (IMAGE_SNAP_BY_ORDINAL64(pINT[id])) {
-        /* Ordinal import — not common for delay-load */
-        return NULL;
-    } else {
-        /* Name import */
-        import_by_name_t *iibn = rva_to_va(base, (uint32_t)(pINT[id] & 0x7FFFFFFF));
-        /* Use RtlFindExportedRoutineByName on the loaded module */
-        func = RtlFindExportedRoutineByName(*phmod, iibn->Name);
-    }
-
-    if (func) {
-        /* Patch the IAT entry so subsequent calls go directly */
-        pIAT[id] = (uint64_t)(uintptr_t)func;
-    }
-
-    return func;
-}
-
-/* =====================================================================
  * "Sicher als Stub" — now with better implementations
  * ===================================================================== */
 
@@ -1810,13 +1701,151 @@ void * __attribute__((stdcall)) RtlLookupFunctionTable(
  * CRT / math functions
  * ===================================================================== */
 
-double __attribute__((cdecl)) sin(double x) { return __builtin_sin(x); }
-double __attribute__((cdecl)) cos(double x) { return __builtin_cos(x); }
-double __attribute__((cdecl)) tan(double x) { return __builtin_tan(x); }
-double __attribute__((cdecl)) atan(double x) { return __builtin_atan(x); }
-double __attribute__((cdecl)) atan2(double y, double x) { return __builtin_atan2(y, x); }
-double __attribute__((cdecl)) log(double x) { return __builtin_log(x); }
-double __attribute__((cdecl)) pow(double x, double y) { return __builtin_pow(x, y); }
+/* Written out here: the compiler's __builtin_sin is a call of sin - of this very function, without end.
+ * Series on a small range around zero (the rest of the argument goes into a table, a quarter turn or a power of two); good to one to three units in the last
+ * place, angles up to 2^90. */
+static unsigned long long f64_bits(double x) { union { double d; unsigned long long u; } v; v.d = x; return v.u; }
+static double f64_make(unsigned long long u) { union { double d; unsigned long long u; } v; v.u = u; return v.d; }
+#define F64_NAN f64_make(0x7ff8000000000000ull)
+#define F64_INF f64_make(0x7ff0000000000000ull)
+static int f64_odd(double y) {                       /* 0 = no whole number, 1 = odd, 2 = even */
+    double a = __builtin_fabs(y);
+    if (!(a < 9007199254740992.0)) return a == a ? 2 : 0;
+    if ((double)(long long)a != a) return 0;
+    return (long long)a & 1 ? 1 : 2;
+}
+/* x without its quarter turns: hi + lo between -pi/4 and pi/4; answers the number of quarters (0..3) */
+static int quarter_turns(double x, double *hi, double *lo) {
+    static const double p[4] = { 0x1.921fb544p+0, 0x1.0b4611a6p-34, 0x1.3198a2ep-69, 0x1.b839a252049c1p-104 };     /* pi / 2 in pieces of 33 bits */
+    double h = x, l = 0;
+    int q = 0;
+    while (__builtin_fabs(h) > 0.7853981633974483) {
+        double k = h * 0.6366197723675814;
+        if (__builtin_fabs(k) >= 1048576.0) k = f64_make(f64_bits(k) & 0xffffffff00000000ull);               /* the first 20 bits: every product below is exact */
+        else k = (double)(long long)(k + (k < 0 ? -0.5 : 0.5));
+        for (int i = 0; i < 4; i++) { double b = -k * p[i], s = h + b, z = s - h; l += (h - (s - z)) + (b - z); h = s; }
+        { double s = h + l; l -= s - h; h = s; }
+        if (__builtin_fabs(k) < 9007199254740992.0) q += (int)((long long)k & 3);
+    }
+    *hi = h; *lo = l;
+    return q & 3;
+}
+static double sin_small(double x, double l) {
+    double z = x * x;
+    return x + (x * z * (-1.0 / 6 + z * (1.0 / 120 + z * (-1.0 / 5040 + z * (1.0 / 362880 + z * (-1.0 / 39916800 + z * (1.0 / 6227020800.0 + z * (-1.0 / 1307674368000.0))))))) + l * (1 - z / 2));
+}
+static double cos_small(double x, double l) {
+    double z = x * x, h = z / 2, w = 1 - h;
+    return w + (((1 - w) - h) + (z * z * (1.0 / 24 + z * (-1.0 / 720 + z * (1.0 / 40320 + z * (-1.0 / 3628800 + z * (1.0 / 479001600 + z * (-1.0 / 87178291200.0 + z * (1.0 / 20922789888000.0))))))) - x * l));
+}
+double __attribute__((cdecl)) sin(double x) {
+    double h, l;
+    if (__builtin_fabs(x) < 1e-9 || x != x) return x;
+    if (__builtin_fabs(x) == F64_INF) return F64_NAN;
+    switch (quarter_turns(x, &h, &l)) { case 0: return sin_small(h, l); case 1: return cos_small(h, l); case 2: return -sin_small(h, l); default: return -cos_small(h, l); }
+}
+double __attribute__((cdecl)) cos(double x) {
+    double h, l;
+    if (x != x) return x;
+    if (__builtin_fabs(x) == F64_INF) return F64_NAN;
+    switch (quarter_turns(x, &h, &l)) { case 0: return cos_small(h, l); case 1: return -sin_small(h, l); case 2: return -cos_small(h, l); default: return sin_small(h, l); }
+}
+double __attribute__((cdecl)) tan(double x) {
+    double h, l, s, c;
+    if (__builtin_fabs(x) < 1e-9 || x != x) return x;
+    if (__builtin_fabs(x) == F64_INF) return F64_NAN;
+    if (quarter_turns(x, &h, &l) & 1) { s = -cos_small(h, l); c = sin_small(h, l); } else { s = sin_small(h, l); c = cos_small(h, l); }
+    return s / c;
+}
+double __attribute__((cdecl)) atan(double x) {
+    static const double at[9] = { 0, 0.12435499454676144, 0.24497866312686414, 0.3587706702705722, 0.4636476090008061, 0.5585993153435624, 0.6435011087932844, 0.7188299996216245, 0.7853981633974483 };
+    double a = __builtin_fabs(x), t, z, r;
+    int k, over = a > 1;
+    if (x != x || a < 1e-9) return x;
+    if (over) a = 1 / a;
+    k = (int)(a * 8 + 0.5);
+    t = (a - k * 0.125) / (1 + a * k * 0.125); z = t * t;
+    r = at[k] + (t + t * z * (-1.0 / 3 + z * (1.0 / 5 + z * (-1.0 / 7 + z * (1.0 / 9 + z * (-1.0 / 11 + z * (1.0 / 13)))))));
+    if (over) r = 1.5707963267948966 - (r - 6.123233995736766e-17);
+    return x < 0 ? -r : r;
+}
+double __attribute__((cdecl)) atan2(double y, double x) {
+    int left = (long long)f64_bits(x) < 0, down = (long long)f64_bits(y) < 0;
+    double ay = __builtin_fabs(y), ax = __builtin_fabs(x), r;
+    if (x != x || y != y) return F64_NAN;
+    if (ay == 0) r = left ? 3.141592653589793 : 0;
+    else if (ax == 0) r = 1.5707963267948966;
+    else if (ax == F64_INF) r = ay == F64_INF ? (left ? 2.356194490192345 : 0.7853981633974483) : left ? 3.141592653589793 : 0;
+    else if (ay == F64_INF) r = 1.5707963267948966;
+    else { r = atan(ay / ax); if (left) r = 3.141592653589793 - (r - 1.2246467991473532e-16); }
+    return down ? -r : r;
+}
+/* log(x) = hi + lo, x > 0 and finite */
+static void log_parts(double x, double *hi, double *lo) {
+    static const double ln2_hi = 0x1.62e42feep-1, ln2_lo = 0x1.a39ef35793c76p-33;
+    unsigned long long u;
+    int k = 0;
+    double f, s, z, r, a, b, c, t;
+    if (x < 2.2250738585072014e-308) { x *= 18014398509481984.0; k = -54; }
+    u = f64_bits(x); k += (int)(u >> 52) - 1023; x = f64_make((u & 0xfffffffffffffull) | 0x3ff0000000000000ull);
+    if (x > 1.4142135623730951) { x *= 0.5; k++; }
+    f = x - 1; s = f / (2 + f); z = s * s;
+    r = z * (2.0 / 3 + z * (2.0 / 5 + z * (2.0 / 7 + z * (2.0 / 9 + z * (2.0 / 11 + z * (2.0 / 13 + z * (2.0 / 15 + z * (2.0 / 17 + z * (2.0 / 19 + z * (2.0 / 21))))))))));
+    a = k * ln2_hi; b = f; c = k * ln2_lo - s * (f - r);
+    t = a + b; b = k ? b - (t - a) : 0;                   /* (a is the larger one as soon as there is a power of two) */
+    *hi = t + (b + c); *lo = (t - *hi) + (b + c);
+}
+double __attribute__((cdecl)) log(double x) {
+    double h, l;
+    if (x != x || x == F64_INF) return x;
+    if (x == 0) return -F64_INF;
+    if (x < 0) return F64_NAN;
+    log_parts(x, &h, &l);
+    return h;
+}
+static double exp_parts(double h, double l) {
+    double k, r, p, two;
+    int n;
+    if (h > 709.79) return F64_INF;
+    if (h < -745.2) return 0;
+    k = (double)(int)(h * 1.4426950408889634 + (h < 0 ? -0.5 : 0.5)); n = (int)k;
+    r = (h - k * 0x1.62e42feep-1) - (k * 0x1.a39ef35793c76p-33 - l);
+    p = 1.0 / 479001600; p = p * r + 1.0 / 39916800; p = p * r + 1.0 / 3628800; p = p * r + 1.0 / 362880; p = p * r + 1.0 / 40320; p = p * r + 1.0 / 5040; p = p * r + 1.0 / 720; p = p * r + 1.0 / 120;
+    p = p * r + 1.0 / 24; p = p * r + 1.0 / 6; p = p * r + 0.5; p = 1 + (r + r * r * p);
+    if (n > 1023) { p *= 2; n--; }
+    two = 1; if (n < -1022) { two = 0x1p-60; n += 60; }                /* (results below the smallest normal number are rounded once, at the end) */
+    return p * f64_make((unsigned long long)(n + 1023) << 52) * two;
+}
+static double product_rest(double a, double b, double p) {     /* a * b - p without rounding, p = a * b rounded */
+    double c = 134217729.0, t = a * c, ah = t - (t - a), al = a - ah, bh, bl;
+    t = b * c; bh = t - (t - b); bl = b - bh;
+    return ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+}
+double __attribute__((cdecl)) pow(double x, double y) {
+    double ax = __builtin_fabs(x), ay = __builtin_fabs(y), h, l, r, sign = 1;
+    int whole = f64_odd(y);
+    if (y == 0 || x == 1) return 1;
+    if (x != x || y != y) return F64_NAN;
+    if (ay == F64_INF) return ax == 1 ? 1 : (ax > 1) == (y > 0) ? F64_INF : 0;
+    if ((long long)f64_bits(x) < 0 && whole == 1) sign = -1;
+    if (ax == 0 || ax == F64_INF) return sign * ((ax == 0) == (y > 0) ? 0 : F64_INF);
+    if (x < 0 && !whole) return F64_NAN;
+    if (ax == 1) return sign;
+    if (whole && ay <= 1024) {                            /* whole powers by multiplying, with the rest of every product: pow(10, 3) has to be 1000 */
+        double b = ax, bl = 0, rl = 0, e;
+        int n = (int)ay;
+        for (r = 1; n && b < 1e150 && b > 1e-150 && r < 1e150 && r > 1e-150;) {
+            if (n & 1) { double t = r * b; e = product_rest(r, b, t) + r * bl + rl * b; r = t + e; rl = e - (r - t); }
+            if (n >>= 1) { double t = b * b; e = product_rest(b, b, t) + 2 * b * bl; b = t + e; bl = e - (b - t); }
+        }
+        if (!n && y > 0) return sign * r;
+        if (!n && r < 1e150 && r > 1e-150) { double t = 1 / r; e = t * r; return sign * (t + t * (((1 - e) - product_rest(t, r, e)) - t * rl)); }
+    }
+    log_parts(ax, &h, &l);
+    if (ay > 1e19) return sign * ((h > 0) == (y > 0) ? F64_INF : 0);
+    r = y * h;
+    return sign * exp_parts(r, product_rest(y, h, r) + y * l);
+}
 double __attribute__((cdecl)) sqrt(double x) { return __builtin_sqrt(x); }
 double __attribute__((cdecl)) ceil(double x) { return __builtin_ceil(x); }
 double __attribute__((cdecl)) floor(double x) { return __builtin_floor(x); }

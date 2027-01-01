@@ -398,6 +398,7 @@ int console_is_dead(void) { return con_none && !con_left; }
 #define CON_IN_LINE    0x0002
 #define CON_IN_ECHO    0x0004
 #define CON_OUT_VT     0x0004             /* ENABLE_VIRTUAL_TERMINAL_PROCESSING */
+#define CON_OUT_PLAIN_LF 0x0008           /* DISABLE_NEWLINE_AUTO_RETURN */
 
 /* where output goes (myos_stdio_redirected): bit 2 = the GUI terminal (VT, UTF-8), bit 1 = a pipe
  * or file, neither = the text console */
@@ -503,10 +504,25 @@ static void pty_track(const char *s, int n) {
 
 /* ---------------------------------------------------------------- output */
 
+/* A line feed goes to the beginning of the next line unless the program has said DISABLE_NEWLINE_AUTO_RETURN: on Windows conhost
+ * does that in its own screen buffer and tells the terminal the result.  Here the terminal behind a pseudo console gets what the program
+ * writes, and to a terminal LF is only "one line down": PowerShell's answers began below the end of what was typed (Windows Terminal). */
 static void con_put(const char *s, int n) {
+    static char last;
+    int from = 0, i;
     if (n <= 0) return;
-    myos_stdout_write(s, n);
-    if (con_is_pty()) pty_track(s, n);
+    if (!con_is_pty()) { myos_stdout_write(s, n); return; }
+    if (!(console_output_mode & CON_OUT_PLAIN_LF)) {
+        for (i = 0; i < n; i++) {
+            if (s[i] != '\n' || (i ? s[i - 1] : last) == '\r') continue;
+            if (i > from) { myos_stdout_write(s + from, i - from); pty_track(s + from, i - from); }
+            myos_stdout_write("\r\n", 2);
+            pty_track("\r\n", 2);
+            from = i + 1;
+        }
+    }
+    last = s[n - 1];
+    if (from < n) { myos_stdout_write(s + from, n - from); pty_track(s + from, n - from); }
 }
 static void con_puts(const char *s) { int n = 0; while (s[n]) n++; con_put(s, n); }
 static int con_utf8(uint32_t c, char *o) {
@@ -553,6 +569,16 @@ static const uint16_t con_cp437[128] = {
 static const uint16_t con_cp1252[32] = {
     0x20AC,0x81,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,0x02C6,0x2030,0x0160,0x2039,0x0152,0x8D,0x017D,0x8F,
     0x90,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x02DC,0x2122,0x0161,0x203A,0x0153,0x9D,0x017E,0x0178 };
+
+/* a typed character for a program that reads bytes in the console's input code page (437, 1252; the others as 1252) */
+static char con_to_cp(uint16_t c) {
+    int i;
+    if (c < 0x80) return (char)c;
+    if (console_input_cp == 437) { for (i = 0; i < 128; i++) if (con_cp437[i] == c) return (char)(0x80 + i); return '?'; }
+    if (c >= 0xA0 && c < 0x100) return (char)c;
+    for (i = 0; i < 32; i++) if (con_cp1252[i] == c) return (char)(0x80 + i);
+    return '?';
+}
 
 /* valid UTF-8 (a sequence cut off at the very end counts: the next write continues it) */
 static int con_utf8_ok(const unsigned char *s, ULONG n) {
@@ -648,13 +674,31 @@ static void con_moveto(int x, int y) {
  * Keys arrive as bytes: characters (Latin-1), control characters and, for the special keys, the VT
  * sequences the GUI terminal sends (ESC [ A, ESC O P, ESC [ 3 ~ ...).  They become KEY_EVENT
  * records; with ENABLE_VIRTUAL_TERMINAL_INPUT every byte is a record of its own (Windows does the
- * same), the program reads the sequences itself. */
+ * same), the program reads the sequences itself.
+ * The terminal behind a pseudo console sends its characters as UTF-8: one character, one record (two for a surrogate pair). */
 typedef struct { uint16_t type, pad; uint32_t down; uint16_t repeat, vk, scan; uint16_t ch; uint32_t ctrl; } con_rec;
 typedef char con_rec_size_check[sizeof(con_rec) == 20 ? 1 : -1];
 #define CK_ALT   0x0002
 #define CK_CTRL  0x0008
 #define CK_SHIFT 0x0010
 #define CK_ENH   0x0100
+
+/* the character at b[0..n) as it was typed: its code, and how many bytes it takes (0: the rest has not come yet) */
+static uint32_t con_typed_char(const unsigned char *b, int n, int *used) {
+    uint32_t c = b[0];
+    int k, i;
+    *used = 1;
+    if (c < 0xC2 || c > 0xF4 || !con_is_pty()) return c;
+    k = c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3;
+    c &= 0x3F >> k;
+    for (i = 1; i <= k; i++) {
+        if (i >= n) { *used = 0; return 0; }
+        if ((b[i] & 0xC0) != 0x80) return b[0];
+        c = c << 6 | (b[i] & 0x3F);
+    }
+    *used = k + 1;
+    return c;
+}
 
 static void con_key_char(con_rec *r, unsigned char c) {
     r->type = 1; r->pad = 0; r->down = 1; r->repeat = 1; r->ch = c; r->ctrl = 0; r->scan = 0; r->vk = 0;
@@ -676,9 +720,17 @@ static int con_vt_mods(int m) {           /* xterm modifier parameter -> control
     if (m & 4) s |= CK_CTRL;
     return s;
 }
-/* one key from b[0..n); returns the bytes it used (>= 1) */
-static int con_parse_key(const unsigned char *b, int n, con_rec *r) {
+/* one key from b[0..n); returns the bytes it used (>= 1).  *second: the other half of a surrogate pair, or 0 */
+static int con_parse_key(const unsigned char *b, int n, con_rec *r, WCHAR *second) {
+    int used;
+    uint32_t typed = con_typed_char(b, n, &used);
+    *second = 0;
     con_key_char(r, b[0]);
+    if (used > 1) {
+        if (typed >= 0x10000) { *second = (WCHAR)(0xDC00 + (typed & 0x3FF)); typed = 0xD7C0 + (typed >> 10); }
+        r->ch = (uint16_t)typed;
+        return used;
+    }
     if (console_input_mode & CON_IN_VT) return 1;
     if (b[0] != 27 || n < 2) return 1;
     if (b[1] == '[' || b[1] == 'O') {
@@ -738,9 +790,12 @@ static void con_wants_keys(void) {
     if (s) { con_show_on_read = 0; myos_console_ctl(MYOS_CONSOLE_SHOW, (uint64_t)s, 0, 0); }
 }
 /* the next key: from the bytes waiting (taken), blocking for the first one if `block` */
+static WCHAR con_second;                    /* the second half of a surrogate pair waits for the next read */
 static int con_next_key(con_rec *r, int block) {
     unsigned char b[64];
-    int n = myos_console_peek((char *)b, sizeof(b)), used, taken = 0;
+    int n, used, taken = 0;
+    if (con_second) { con_key_char(r, 0); r->ch = con_second; con_second = 0; return 1; }
+    n = myos_console_peek((char *)b, sizeof(b));
     if (n <= 0) {
         if (!block) return 0;
         con_wants_keys();
@@ -752,7 +807,18 @@ static int con_next_key(con_rec *r, int block) {
         int more = myos_console_peek((char *)b + 1, sizeof(b) - 1);
         if (more > 0) n += more;
     }
-    used = con_parse_key(b, n, r);
+    con_typed_char(b, n, &used);
+    if (!used) {                                    /* the rest of a character: its bytes are written at once, but may come in two pieces */
+        while (taken < n) { myos_getkey(); taken++; }
+        while (!used && n < 4) {
+            int c = (unsigned char)myos_getkey();
+            if (con_input_end(c)) return 0;
+            b[n++] = (unsigned char)c;
+            taken = n;
+            con_typed_char(b, n, &used);
+        }
+    }
+    used = con_parse_key(b, n, r, &con_second);
     for (int i = taken; i < used; i++) myos_getkey();
     return 1;
 }
@@ -763,6 +829,26 @@ static char con_line[4096];
 static int con_line_len, con_line_pos;
 static void con_echo(const char *s, int n) {
     if ((console_input_mode & CON_IN_ECHO) && !(con_redir() & 1)) con_put(s, n);
+}
+static int con_read_line_bytes(char *out, int cap);
+/* the same as characters: what cannot be shown whole stays for the next read */
+static int con_read_line_wide(WCHAR *out, int cap) {
+    char t[1024];
+    int n = con_read_line_bytes(t, cap < (int)sizeof(t) ? cap : (int)sizeof(t)), i = 0, k = 0, used;
+    while (i < n) {
+        uint32_t c = con_typed_char((const unsigned char *)t + i, n - i, &used);
+        if (!used && con_line_pos < con_line_len && i) break;      /* cut in the middle by the size of the buffer */
+        if (!used) { c = (unsigned char)t[i]; used = 1; }
+        if (c >= 0x10000) {
+            if (k + 2 > cap) break;
+            out[k++] = (WCHAR)(0xD7C0 + (c >> 10));
+            c = 0xDC00 + (c & 0x3FF);
+        }
+        out[k++] = (WCHAR)c;
+        i += used;
+    }
+    con_line_pos -= n - i;
+    return k;
 }
 static int con_read_line_bytes(char *out, int cap) {
     if (con_line_pos >= con_line_len) {
@@ -786,7 +872,11 @@ static int con_read_line_bytes(char *out, int cap) {
                     break;
                 }
                 if (c == 8 || c == 0x7F) {
-                    if (con_line_len > 0) { con_line_len--; con_echo("\b \b", 3); }
+                    if (con_line_len > 0) {
+                        con_line_len--;
+                        while (con_line_len > 0 && con_is_pty() && ((unsigned char)con_line[con_line_len] & 0xC0) == 0x80) con_line_len--;
+                        con_echo("\b \b", 3);
+                    }
                     continue;
                 }
                 if (c == 27) {                                /* a special key's sequence: swallowed */
@@ -1001,6 +1091,35 @@ static int con_path_is(const char *path, int plen, const char *name) {
     return 1;
 }
 
+static void con_set_title(const WCHAR *title, ULONG n)
+{
+    char buf[1100];
+    int k = 0;
+    if (n > 255) n = 255;
+    if (n) memcpy(console_title, title, n * sizeof(WCHAR));
+    console_title[n] = 0;
+    console_title_len = (unsigned)n;
+    k = n ? myos_wide_to_utf8(console_title, (int)n, buf, 779) : 0;
+    buf[k > 0 ? k : 0] = 0;
+    myos_console_ctl(MYOS_CONSOLE_SET_TITLE, (uint64_t)-1, (uint64_t)(uintptr_t)buf, 0);
+    if (!con_is_term()) return;
+    k = 0;
+    buf[k++] = 27; buf[k++] = ']'; buf[k++] = '0'; buf[k++] = ';';
+    for (ULONG i = 0; i < n; i++) {
+        uint16_t c = (uint16_t)console_title[i];
+        if (c < 0x20) continue;
+        k += con_utf8(c, buf + k);
+    }
+    buf[k++] = 7;
+    con_put(buf, k);
+}
+/* the first program in a pseudo console: the console is called as its creator said or, without that, as the program's file, and conhost
+ * tells the terminal so at once (Windows Terminal writes it on the tab) */
+void ntdll_console_first_title(const WCHAR *title, int chars)
+{
+    if (con_is_pty() && title && chars > 0) con_set_title(title, (ULONG)chars);
+}
+
 /* ---------------------------------------------------------------- which console a process has (2026-12-25)
  * Windows' rules, measured with build/apptest/apps/conspawn.c: a console program shares the console of the program that starts it;
  * when that one has none - as every program with windows - or asks for a new one (CREATE_NEW_CONSOLE), it gets a console and a
@@ -1021,7 +1140,7 @@ static void con_fresh(void) {             /* a console with nothing in it yet */
     pty_cx = pty_cy = pty_pend = pty_esc = 0;
 }
 
-/* kind: 'N' a new console, 'H' one without a window, '0' none, 'I' the creator's, 0: a native program started this one, in its own
+/* kind: 'N' a new console, 'H' one without a window, '0' none, 'I' the creator's, 'P' a pseudo console of the creator's, 0: a native program started this one, in its own
  * window or pipe.  no_std: the streams the creator left out on purpose (STARTF_USESTDHANDLES with zeros).  num: STARTUPINFO's
  * numbers or NULL.  Returns ConsoleHandle for the process parameters; std[] = its three streams */
 HANDLE ntdll_console_start(int kind, int window_program, int no_std, HANDLE std[3], ULONG *flags, const ULONG *num)
@@ -1216,6 +1335,12 @@ static int console_pty_resize(HANDLE h, int cols, int rows) {
     return 1;
 }
 
+/* 1 = the ConsoleHandle of a child's parameters is a pseudo console of this process */
+int console_pty_is_ref(HANDLE console_handle) {
+    int i = con_pty_index((HANDLE)myos_nth_canon(console_handle), CON_PTY_REF);
+    return i >= 0 && con_pty[i].ready;
+}
+
 /* before a child starts: a pseudo console reference as its ConsoleHandle hands it the pipes */
 void console_pty_prepare_child(HANDLE console_handle) {
     console_handle = (HANDLE)myos_nth_canon(console_handle);   /* tag bits (A4 step 3) */
@@ -1296,13 +1421,8 @@ NTSTATUS console_ioctl(
         if (ctl) { if (!outp || cap < 4) return STATUS_BUFFER_TOO_SMALL; *(uint32_t *)outp = 0; outp += 4; cap -= 4; }
         if (!outp || cap < sizeof(WCHAR)) return STATUS_BUFFER_TOO_SMALL;
         if (con_pty_gone && con_line_pos >= con_line_len) return con_broken(IoStatusBlock);
-        char tmp[1024];
-        ULONG want = cap / sizeof(WCHAR);
-        if (want > sizeof(tmp)) want = sizeof(tmp);
-        int n = con_read_line_bytes(tmp, (int)want);
+        int n = con_read_line_wide((WCHAR *)outp, cap / sizeof(WCHAR) > 1024 ? 1024 : (int)(cap / sizeof(WCHAR)));
         if (n == 0 && con_pty_gone) return con_broken(IoStatusBlock);
-        WCHAR *w = (WCHAR *)outp;
-        for (int i = 0; i < n; i++) w[i] = (WCHAR)(unsigned char)tmp[i];
         return con_done(IoStatusBlock, (ULONG)n * sizeof(WCHAR) + (ctl ? 4 : 0));
     }
 
@@ -1310,7 +1430,15 @@ NTSTATUS console_ioctl(
         if (!OutputBuffer || OutputBufferLength < 1)
             return STATUS_BUFFER_TOO_SMALL;
         int n;
-        if (console_input_cp == 65001) {                    /* Latin-1 keys -> UTF-8 */
+        if (con_is_pty()) {                                 /* typed as UTF-8: as it is, or one byte for a character */
+            if (console_input_cp == 65001) n = con_read_line_bytes((char *)OutputBuffer, (int)OutputBufferLength);
+            else {
+                WCHAR w[512];
+                char *o = (char *)OutputBuffer;
+                n = con_read_line_wide(w, OutputBufferLength < 512 ? (int)OutputBufferLength : 512);
+                for (int i = 0; i < n; i++) o[i] = con_to_cp((uint16_t)w[i]);
+            }
+        } else if (console_input_cp == 65001) {             /* Latin-1 keys -> UTF-8 */
             char tmp[512];
             ULONG want = OutputBufferLength / 2;
             if (want < 1) want = 1;
@@ -1346,13 +1474,16 @@ NTSTATUS console_ioctl(
         if (console_is_output(FileHandle)) return STATUS_INVALID_HANDLE;
         int count_only = IoControlCode == MY_IOCTL_GET_INPUT_COUNT;
         con_rec tmp, *r = count_only ? 0 : (con_rec *)OutputBuffer;
+        WCHAR second = con_second;
         ULONG max = count_only ? 0x7FFFFFFF : OutputBufferLength / sizeof(con_rec), got = 0;
         if (count_only && (!OutputBuffer || OutputBufferLength < sizeof(ULONG))) return STATUS_BUFFER_TOO_SMALL;
         unsigned char b[64];
         int n = myos_console_peek((char *)b, sizeof(b)), i = 0;
         if (n <= 0 && con_pty_check_gone()) return con_broken(IoStatusBlock);
-        while (i < n && got < max) {
-            i += con_parse_key(b + i, n - i, r ? &r[got] : &tmp);
+        while ((second || i < n) && got < max) {
+            con_rec *to = r ? &r[got] : &tmp;
+            if (second) { con_key_char(to, 0); to->ch = second; second = 0; }
+            else i += con_parse_key(b + i, n - i, to, &second);
             got++;
         }
         if (count_only) { *(ULONG *)OutputBuffer = got; return con_done(IoStatusBlock, sizeof(ULONG)); }
@@ -1365,6 +1496,7 @@ NTSTATUS console_ioctl(
         while ((n = myos_console_peek((char *)b, sizeof(b))) > 0)
             for (int i = 0; i < n; i++) myos_getkey();
         con_line_len = con_line_pos = 0;
+        con_second = 0;
         return con_done(IoStatusBlock, 0);
     }
 
@@ -1616,32 +1748,9 @@ NTSTATUS console_ioctl(
         return con_done(IoStatusBlock, 8 + avail);
     }
 
-    case MY_IOCTL_SET_TITLE: {                               /* SetConsoleTitleW: the window title */
-        ULONG n = InputBuffer ? InputBufferLength / sizeof(WCHAR) : 0;
-        if (n > 255) n = 255;
-        if (n) memcpy(console_title, InputBuffer, n * sizeof(WCHAR));
-        console_title[n] = 0;
-        console_title_len = (unsigned)n;
-        {
-            char t[780];
-            int tn = n ? myos_wide_to_utf8(console_title, (int)n, t, sizeof(t) - 1) : 0;
-            t[tn > 0 ? tn : 0] = 0;
-            myos_console_ctl(MYOS_CONSOLE_SET_TITLE, (uint64_t)-1, (uint64_t)(uintptr_t)t, 0);
-        }
-        if (con_is_term()) {
-            char buf[1100];
-            int k = 0;
-            buf[k++] = 27; buf[k++] = ']'; buf[k++] = '0'; buf[k++] = ';';
-            for (ULONG i = 0; i < n; i++) {
-                uint16_t c = (uint16_t)console_title[i];
-                if (c < 0x20) continue;
-                k += con_utf8(c, buf + k);
-            }
-            buf[k++] = 7;
-            con_put(buf, k);
-        }
+    case MY_IOCTL_SET_TITLE:                                 /* SetConsoleTitleW: the window title */
+        con_set_title((const WCHAR *)InputBuffer, InputBuffer ? InputBufferLength / sizeof(WCHAR) : 0);
         return con_done(IoStatusBlock, 0);
-    }
 
     case MY_IOCTL_BEEP:
     case MY_IOCTL_ACTIVATE:

@@ -1044,6 +1044,7 @@ static void myos_take_section_info( WCHAR *env )
 /* MyOS: how this process was started - its console, STARTUPINFO's numbers and title - arrives as "=MyOSStart=..."
  * (process_env_add_start in ntdll_myos_process.c); ntdll_console_start (ntdll_myos_console.c) sets the console up */
 extern HANDLE ntdll_console_start( int kind, int window_program, int no_std, HANDLE std[3], ULONG *flags, const ULONG *num );
+extern void ntdll_console_first_title( const WCHAR *title, int chars );
 struct myos_start_info
 {
     int kind, no_std;
@@ -1088,12 +1089,36 @@ static void myos_take_start_info( WCHAR *env, struct myos_start_info *st )
     }
 }
 
+/* MyOS: the folder the creator named with SetDllDirectory arrives as "=MyOSDllFolder=<path>" (process_env_add_dll_folder in ntdll_myos_process.c) */
+static void myos_take_dll_folder( WCHAR *env, UNICODE_STRING *folder, WCHAR **buffer )
+{
+    static const WCHAR prefix[] = {'=','M','y','O','S','D','l','l','F','o','l','d','e','r','='};
+    const size_t plen = ARRAY_SIZE(prefix);
+    WCHAR *p, *next, *end;
+
+    for (p = env; *p; p = next)
+    {
+        size_t len = wcslen( p );
+
+        next = p + len + 1;
+        if (len <= plen || memcmp( p, prefix, sizeof(prefix) )) continue;
+        if ((*buffer = RtlAllocateHeap( GetProcessHeap(), 0, (len - plen + 1) * sizeof(WCHAR) )))
+        {
+            memcpy( *buffer, p + plen, (len - plen + 1) * sizeof(WCHAR) );
+            RtlInitUnicodeString( folder, *buffer );
+        }
+        for (end = next; *end; end += wcslen( end ) + 1) ;
+        memmove( p, next, (end - next + 1) * sizeof(WCHAR) );
+        return;
+    }
+}
+
 /* The kernel's own copy of the environment goes to the native programs this process starts and from there to their Windows
  * children: what was meant for this process alone must not travel on. */
 static void myos_drop_start_variables(void)
 {
     extern int myos_setenv( const char *name, const char *value );
-    static const char * const names[] = { "=MyOSStart", "=MyOSRuntimeInfo", "=MyOSSockets", "=MyOSSections" };
+    static const char * const names[] = { "=MyOSStart", "=MyOSRuntimeInfo", "=MyOSSockets", "=MyOSSections", "=MyOSDllFolder" };
     unsigned int i;
     for (i = 0; i < ARRAY_SIZE(names); i++) myos_setenv( names[i], NULL );
 }
@@ -1110,8 +1135,9 @@ void init_user_process_params(void)
     SIZE_T size = 0, env_size;
     RTL_USER_PROCESS_PARAMETERS *new_params, *params = NtCurrentTeb()->Peb->ProcessParameters;
     UNICODE_STRING curdir, initial_curdir;
-    UNICODE_STRING runtime = params->RuntimeInfo;
+    UNICODE_STRING runtime = params->RuntimeInfo, dll_path = params->DllPath;
     void *runtime_buf = NULL;
+    WCHAR *folder_buf = NULL;
 #ifdef MYOS_WINE
     ULONG_PTR socket_std[3] = { 0, 0, 0 };
     struct myos_start_info start = { 0 };
@@ -1137,6 +1163,7 @@ void init_user_process_params(void)
         myos_take_socket_info( env, socket_std );
         myos_take_section_info( env );
         myos_take_start_info( env, &start );
+        myos_take_dll_folder( env, &dll_path, &folder_buf );
         myos_drop_start_variables();
     }
     if (!start.kind) start.title = params->WindowTitle.Length ? params->WindowTitle : params->ImagePathName;
@@ -1148,7 +1175,7 @@ void init_user_process_params(void)
     if (initial_curdir.MaximumLength < MAX_PATH * sizeof(WCHAR))
         initial_curdir.MaximumLength = MAX_PATH * sizeof(WCHAR);
 
-    new_params = alloc_process_params( 1, &params->ImagePathName, &params->DllPath,
+    new_params = alloc_process_params( 1, &params->ImagePathName, &dll_path,
                                        &initial_curdir, &params->CommandLine,
 #ifdef MYOS_WINE
                                        NULL, &start.title, &params->Desktop,
@@ -1157,6 +1184,7 @@ void init_user_process_params(void)
 #endif
                                        &params->ShellInfo, &runtime );
     if (runtime_buf) RtlFreeHeap( GetProcessHeap(), 0, runtime_buf );   /* copied into new_params */
+    RtlFreeHeap( GetProcessHeap(), 0, folder_buf );
     if (!new_params) return;
 
     new_params->Environment     = env;
@@ -1207,6 +1235,8 @@ void init_user_process_params(void)
         new_params->hStdInput  = std[0];
         new_params->hStdOutput = std[1];
         new_params->hStdError  = std[2];
+        if (start.kind == 'P')
+            ntdll_console_first_title( new_params->WindowTitle.Buffer, new_params->WindowTitle.Length / sizeof(WCHAR) );
     }
 #endif
     new_params->ProcessGroupId  = params->ProcessGroupId;

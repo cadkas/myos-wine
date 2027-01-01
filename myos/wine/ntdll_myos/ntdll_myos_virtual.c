@@ -244,14 +244,20 @@ static int myos_section_meta_is_current(int mapping_id)
  * dcomp.dll makes such a section with a flag Windows does not know (SECTION_KIND_*); the kernel keeps it above the protection, so every copy in every process
  * has it.  Measured: build/apptest/apps/objkind.c */
 #define SECTION_KIND_FLAGS       0x00300000u
-#define SECTION_KIND_COMPOSITION 0x00100000u
+#define SECTION_KIND_COMPOSITION 0x00100000u    /* a visual two programs share */
+#define SECTION_KIND_SURFACE     0x00200000u    /* the place for the pictures of a swap chain (DCompositionCreateSurfaceHandle) */
 #define SECTION_KIND_OF(protect) (((protect) << 4) & SECTION_KIND_FLAGS)
 
 const WCHAR *ntdll_section_type_name(HANDLE handle)
 {
     myos_file_mapping_info_t info;
 
-    if (myos_query_file_mapping(myos_nth_section_id(handle), &info) >= 0 && SECTION_KIND_OF(info.protect) == SECTION_KIND_COMPOSITION) return L"Composition";
+    if (myos_query_file_mapping(myos_nth_section_id(handle), &info) < 0) return L"Section";
+    switch (SECTION_KIND_OF(info.protect))
+    {
+        case SECTION_KIND_COMPOSITION: return L"Composition";
+        case SECTION_KIND_SURFACE:     return L"DxgkCompositionObject";
+    }
     return L"Section";
 }
 
@@ -1372,6 +1378,7 @@ static void myos_private_reset_write_watch_pages(int slot, uint32_t start_page, 
 
         if (!alloc->committed[start_page + p]) continue;
         page = (uintptr_t)alloc->base + (((uintptr_t)start_page + p) << 12);
+        if (!(myos_vmm_get_page_flags((uint64_t)page) & MYOS_PTE_DIRTY)) continue;      /* (to take it back costs a message to every processor that runs the program) */
         myos_vmm_clear_dirty((uint64_t)page);
     }
 }
@@ -4398,7 +4405,7 @@ NTSTATUS __stdcall NtGetWriteWatch(
     PULONG_PTR Count,
     PULONG Granularity)
 {
-    uintptr_t base, end, page, scanned_end;
+    uintptr_t base, end, page;
     ULONG_PTR max_count, pos = 0;
     int slot;
     myos_private_alloc_t *alloc;
@@ -4428,22 +4435,23 @@ NTSTATUS __stdcall NtGetWriteWatch(
         return STATUS_INVALID_PARAMETER;
 
     alloc = &myos_private_allocs[slot];
-    scanned_end = base;
     for (page = base; page < end && pos < max_count; page += 0x1000)
     {
         uint32_t page_index = (uint32_t)(((page - (uintptr_t)alloc->base) >> 12));
         uint64_t page_flags;
 
-        scanned_end = page + 0x1000;
         if (page_index >= alloc->page_count || !alloc->committed[page_index]) continue;
         page_flags = myos_vmm_get_page_flags((uint64_t)page);
-        if (page_flags & MYOS_PTE_DIRTY) UserAddresses[pos++] = (PVOID)page;
+        if (!(page_flags & MYOS_PTE_DIRTY)) continue;
+        UserAddresses[pos++] = (PVOID)page;
+        /* Only what is told of is forgotten, at once.  The whole range used to be reset at the end: whatever another thread wrote in between into a page that had been clean when it was looked at was
+         * never told, and the collectors of .NET that work beside the program threw objects away that were in use (a program for Windows 10 started with an empty window, one time in three;
+         * build/apptest/apps/wwrace.c). */
+        if (Flags & WRITE_WATCH_FLAG_RESET) myos_vmm_clear_dirty((uint64_t)page);
     }
 
     *Count = pos;
     *Granularity = 0x1000;
-    if ((Flags & WRITE_WATCH_FLAG_RESET) && scanned_end > base)
-        myos_private_reset_write_watch_committed_range(slot, (void *)base, scanned_end - base);
     return STATUS_SUCCESS;
 }
 
@@ -5149,7 +5157,7 @@ static NTSTATUS myos_wine_register_win32u_syscalls(void *module)
 /* Generic unix libraries: handle == address of the module's exported
  * __wine_unix_call_funcs[] table (see myos_wine_init_unixlib_for_module).
  * The dispatcher asks here whether a handle is such a table. */
-#define MYOS_GENERIC_UNIXLIB_MAX 16
+#define MYOS_GENERIC_UNIXLIB_MAX 32
 static const void *myos_generic_unixlibs[MYOS_GENERIC_UNIXLIB_MAX];
 static int myos_generic_unixlib_count;
 
@@ -5254,6 +5262,17 @@ static NTSTATUS myos_wine_init_unixlib_for_module(void *module, unixlib_handle_t
         if (ntdll_winspool_module_is_winspool(module)) {
             myos_generic_unixlib_register(ntdll_winspool_unix_handle());
             if (handle_out) *handle_out = (unixlib_handle_t)(uintptr_t)ntdll_winspool_unix_handle();
+            return STATUS_SUCCESS;
+        }
+    }
+
+    /* winegstreamer.dll, winedmo.dll: sound and film files (ntdll_myos_media.c, myosmedia.dll) */
+    {
+        extern const void *ntdll_media_unix_handle(void *module, int wow64);
+        const void *funcs = ntdll_media_unix_handle(module, 0);
+        if (funcs) {
+            myos_generic_unixlib_register(funcs);
+            if (handle_out) *handle_out = (unixlib_handle_t)(uintptr_t)funcs;
             return STATUS_SUCCESS;
         }
     }

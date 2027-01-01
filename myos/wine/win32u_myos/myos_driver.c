@@ -215,7 +215,7 @@ static uint64_t myos_driver_monotonic_us(void)
 #define WM_CMD_SET_FRAMED  54
 #define WM_CMD_GET_DROP_FILES   32      /* fetch the files dropped on one of our host windows */
 #define WM_REPLY_DROP_FILES    107
-#define WM_DROP_FILES_MAX      400
+#define WM_DROP_FILES_MAX      4000
 typedef struct {
     unsigned int reply_type;
     int  x, y;
@@ -1567,6 +1567,7 @@ typedef struct wine_wm_window {
     int      own_caption;         /* the client area reaches up to the window's top: the program draws its title bar */
     int      edge_l, edge_r, edge_b;      /* then: the frame beside and below the client area (finish_own_caption) */
     int      glass_top;           /* then: how far the frame was extended into it (DwmExtendFrameIntoClientArea) */
+    int      picture_top;         /* rows above the picture of the GPU that fills the rest of the window (note_picture) */
     uint32_t glass_checked, glass_color;
     int      backdrop;            /* it asked for one of Windows 11's backdrops: glass_color is its tone, see glass_pixel */
     int      composed;            /* composed_popup: its picture has its own transparency from the first pixel on */
@@ -1579,6 +1580,8 @@ typedef struct wine_wm_window {
     BOOL     on_part;             /* the window manager has put it on a part of the screen (a half), and it is still there; ... */
     RECT     before_part;         /* ... its place before, in its own coordinates */
     uint32_t layer_pid;           /* the graphics process that may put pictures into this window (myos_layer.h) */
+    struct their_pictures *pictures;             /* pictures of another program with transparency (their_pictures.h) */
+    unsigned int no_pictures_sight, no_pictures_pid;     /* looked for, none there: at this count of the window server */
 } wine_wm_window_t;
 
 static wine_wm_window_t **wm_windows;
@@ -2618,6 +2621,14 @@ static int read_glass( wine_wm_window_t *ww )
         layer_allow_send( ww );
     }
     ww->glass_color = tone;
+    if (h >= 16 && raw && dpi)
+    {
+        /* the strip may hold more than a title bar (Windows 11's Notepad: tabs and tool bar): the buttons keep the title bar's height, a lower strip cuts
+         * them (measured: build/apptest/apps/capbtn.c) */
+        int bar = NtUserGetSystemMetricsForDpi( 4, dpi ) + NtUserGetSystemMetricsForDpi( (ww->style & WS_THICKFRAME_) ? 33 : 8, dpi ) + NtUserGetSystemMetricsForDpi( 92, dpi );
+        bar = (bar * (int)raw + (int)dpi / 2) / (int)dpi;
+        if (bar >= 16 && h > bar) h = bar;
+    }
     return h >= 16 && (ww->style & (WS_CAPTION_ | WS_SYSMENU_)) == (WS_CAPTION_ | WS_SYSMENU_) ? -h : 0;
 }
 
@@ -2633,6 +2644,47 @@ static inline uint32_t glass_pixel( uint32_t p, uint32_t tone )
     return 0xff000000u | (((p & 0xff00ff) + (((tone & 0xff00ff) * n >> 8) & 0xff00ff)) & 0xff00ff) | (((p & 0xff00) + (((tone & 0xff00) * n >> 8) & 0xff00)) & 0xff00);
 }
 
+/* A program with a title bar of its own leaves the upper line of its window free (WinUI 3: one pixel): Windows draws the edge of the window there.  Some say so with a line of
+ * glass, others only begin their picture below it; what they leave in the line is black or white.  Returns how many rows that are. */
+static inline int glass_line( const wine_wm_window_t *ww )
+{
+    if (!ww->own_caption || ww->backdrop) return 0;
+    return ww->glass_top > 0 && ww->glass_top <= 4 ? ww->glass_top : ww->picture_top;
+}
+/* a picture of the GPU came into this part of the window: does it fill the window but for that line? */
+extern void window_surface_set_pictures( HWND hwnd, const RECT *part );      /* dce.c */
+static inline void note_picture( wine_wm_window_t *ww, const RECT *r )
+{
+    if (ww->own_caption && r->left <= ww->edge_l && r->right >= (int)ww->canvas_w - ww->edge_r && r->bottom >= (int)ww->canvas_h - ww->edge_b - 1)
+        ww->picture_top = r->top > 0 && r->top <= 4 ? r->top : 0;
+}
+
+/* nothing of the program's own: black, white, or the tone that finish_own_caption() put there itself */
+static inline BOOL free_pixel( const wine_wm_window_t *ww, uint32_t p )
+{
+    p &= 0xffffff;
+    return !p || p == 0xffffff || p == (ww->glass_color & 0xffffff);
+}
+
+/* The same for what GDI brought (pictures of the GPU come that way, too, when the window has others inside).  It may be a program's own painting, so more is asked for: one row
+ * only, and nothing of the program in it. */
+static void note_painting( wine_wm_window_t *ww, const RECT *r )
+{
+    const uint32_t *c;
+    int w = (int)ww->canvas_w, i;
+
+    if (!ww->own_caption || w < 64 || r->left > ww->edge_l || r->right < w - ww->edge_r || r->bottom < (int)ww->canvas_h - ww->edge_b - 1) return;
+    if (r->top > 1 || (r->top == 1 && ww->picture_top == 1)) return;
+    if (r->top <= 0) { ww->picture_top = 0; return; }
+    InterlockedIncrement( &ww->canvas_users );
+    if (!ww->dying && (c = ww->canvas))
+    {
+        for (i = 1; i < 5; i++) if (!free_pixel( ww, c[w * i / 5] )) break;
+        if (i == 5) ww->picture_top = 1;
+    }
+    InterlockedDecrement( &ww->canvas_users );
+}
+
 /* What Windows' compositor adds to such a window.  The frame beside and below the client area is invisible there: the
  * pixels next to it are continued (a dark program had white edges).  A pixel the program left untouched in the extended
  * frame shows the caption's colour (it was black).  The rectangle grows by what was added. */
@@ -2642,7 +2694,7 @@ static void finish_own_caption( wine_wm_window_t *ww, RECT *r )
     uint32_t *c;
 
     if (!ww->own_caption || ww->layered_active || ww->see_through || ww->shaped) return;
-    if (!ww->edge_l && !ww->edge_r && !ww->edge_b && !ww->glass_top) return;
+    if (!ww->edge_l && !ww->edge_r && !ww->edge_b && !ww->glass_top && !ww->picture_top) return;
     InterlockedIncrement( &ww->canvas_users );
     if (ww->dying || !(c = ww->canvas)) goto done;
     w = (int)ww->canvas_w; h = (int)ww->canvas_h;
@@ -2651,7 +2703,16 @@ static void finish_own_caption( wine_wm_window_t *ww, RECT *r )
     if (r->right > w) r->right = w;
     if (r->bottom > h) r->bottom = h;
     if (w < 64 || h < 64 || r->left >= r->right || r->top >= r->bottom) goto done;
-    for (y = r->top; y < r->bottom && y < ww->glass_top; y++)
+    if ((bottom = glass_line( ww )))                            /* the line is continued upwards like the other edges */
+    {
+        if (r->top <= bottom)
+        {
+            r->top = 0;
+            if (r->bottom < bottom) r->bottom = bottom;
+            for (y = 0; y < bottom; y++) memcpy( c + y * w + r->left, c + bottom * w + r->left, (r->right - r->left) * sizeof(*c) );
+        }
+    }
+    else for (y = r->top; y < r->bottom && y < ww->glass_top; y++)
         for (x = r->left; x < r->right; x++) if (!c[y * w + x]) c[y * w + x] = ww->glass_color;
     bottom = h - ww->edge_b;
     if (r->left <= ww->edge_l) r->left = 0;
@@ -3739,6 +3800,7 @@ BOOL myos_dxg_present_place( HWND hwnd, int w, int h, int *pw, int *ph, struct m
 
     pl->hwnd = hwnd; pl->canvas = ww->canvas; pl->stride = canvas_stride; pl->height = (int)ww->canvas_h;
     pl->dst_x = dst_x; pl->dst_y = dst_y; pl->src_x = src_x; pl->src_y = src_y; pl->w = cw; pl->h = ch;
+    { RECT part = { dst_x, dst_y, dst_x + cw, dst_y + ch }; window_surface_set_pictures( ww->hwnd, &part ); }
     return TRUE;
 }
 
@@ -3776,7 +3838,12 @@ BOOL myos_dxg_present_copy( const struct myos_present_place *pl, const void *bit
         }
     }
     InterlockedDecrement( &ww->canvas_users );
-    invalidate_wm_window_rect( ww, pl->dst_x, pl->dst_y, pl->w, pl->h );
+    {
+        RECT part = { pl->dst_x, pl->dst_y, pl->dst_x + pl->w, pl->dst_y + pl->h };
+        note_picture( ww, &part );
+        finish_own_caption( ww, &part );                        /* its outer pixels go on into the frame, as those of GDI's pictures do */
+        invalidate_wm_window_rect( ww, part.left, part.top, part.right - part.left, part.bottom - part.top );
+    }
     return TRUE;
 }
 
@@ -3832,7 +3899,13 @@ static BOOL myos_gl_present_client_pixels( HWND hwnd, const uint32_t *src,
                     row += src_width;
                     out += canvas_stride;
                 }
-                invalidate_wm_window_rect( ww, dst_x, dst_y, copy_width, copy_height );
+                {
+                    RECT part = { dst_x, dst_y, dst_x + copy_width, dst_y + copy_height };
+                    window_surface_set_pictures( ww->hwnd, &part );
+                    note_picture( ww, &part );
+                    finish_own_caption( ww, &part );
+                    invalidate_wm_window_rect( ww, part.left, part.top, part.right - part.left, part.bottom - part.top );
+                }
                 return TRUE;
             }
         }
@@ -4262,16 +4335,17 @@ static void myos_surface_copy_rect( wine_wm_window_t *ww, const BITMAPINFO *colo
      * continues the pixels next to it, and untouched pixels of the extended frame get their colour in the copy.  When both
      * were painted over afterwards, the edges of a dark Chrome flashed white with every frame (user, 2026-12-23). */
     int plain = !ww->layered_active && !ww->see_through && !ww->shaped, own = ww->own_caption && plain, glass = own || (ww->backdrop && plain) ? ww->glass_top : 0;
+    int top = own ? max( copy_rect->top, glass_line( ww ) ) : copy_rect->top;
     int left = own ? max( copy_rect->left, ww->edge_l ) : copy_rect->left, right = own ? min( copy_rect->right, (int)ww->canvas_w - ww->edge_r ) : copy_rect->right;
     int bottom = own ? min( copy_rect->bottom, (int)ww->canvas_h - ww->edge_b ) : copy_rect->bottom;
     int src_stride = color_info->bmiHeader.biWidth;
     int src_height = color_info->bmiHeader.biHeight;
     int src_x = left;
-    int src_y = copy_rect->top;
+    int src_y = top;
     int dst_x = left;
-    int dst_y = copy_rect->top;
+    int dst_y = top;
     int cw = right - left;
-    int ch = bottom - copy_rect->top;
+    int ch = bottom - top;
     int canvas_stride = (int)ww->canvas_w;
     uint32_t *canvas = ww->canvas;
     const uint32_t *src;
@@ -4390,6 +4464,25 @@ done_zero_scan:
     InterlockedDecrement( &ww->canvas_users );
 }
 
+#include "their_pictures.h"
+
+/* `part` of a surface without the place where the program puts its pictures, but with what GDI has painted there: at most five pieces.  *over: that one, if there is any */
+static int around_pictures( const struct window_surface *surface, const RECT *part, RECT *piece, const RECT **over )
+{
+    const RECT *pic = &surface->pictures;
+    RECT in;
+    int n = 0;
+
+    *over = NULL;
+    if (pic->left >= pic->right || pic->top >= pic->bottom || !myos_intersect_rect( &in, part, pic )) { piece[0] = *part; return 1; }
+    if (part->top < in.top)       { piece[n] = *part; piece[n++].bottom = in.top; }
+    if (in.bottom < part->bottom) { piece[n] = *part; piece[n++].top = in.bottom; }
+    if (part->left < in.left)     { piece[n].left = part->left; piece[n].top = in.top; piece[n].right = in.left; piece[n++].bottom = in.bottom; }
+    if (in.right < part->right)   { piece[n].left = in.right; piece[n].top = in.top; piece[n].right = part->right; piece[n++].bottom = in.bottom; }
+    if (surface->over.left < surface->over.right && surface->over.top < surface->over.bottom && myos_intersect_rect( &piece[n], &in, &surface->over )) *over = &piece[n++];
+    return n;
+}
+
 static BOOL myos_surface_flush( struct window_surface *surface, const RECT *rect, const RECT *dirty,
                                  const BITMAPINFO *color_info, const void *color_bits,
                                  BOOL shape_changed, const BITMAPINFO *shape_info, const void *shape_bits )
@@ -4399,7 +4492,9 @@ static BOOL myos_surface_flush( struct window_surface *surface, const RECT *rect
     int src_stride, copy_width, copy_height;
     int src_x, src_y;
     BOOL full_copy = FALSE;
-    RECT copy_rect, dirty_local;
+    RECT copy_rect, dirty_local, piece[5];
+    const RECT *over = NULL;
+    int pieces = 1;
 
     /* The caller holds the surface mutex. The UI thread can hold the USER
      * lock while drawing, so use metadata captured during window updates. */
@@ -4446,13 +4541,15 @@ static BOOL myos_surface_flush( struct window_surface *surface, const RECT *rect
         if (trace_state > 0 && color_info->bmiHeader.biWidth >= 400 && copy_width >= 64 && copy_height >= 32 &&
             InterlockedIncrement( &trace_count ) <= 60 * trace_state)
         {
-            char line[220];
+            char line[360];
             int bw = color_info->bmiHeader.biWidth;
             const unsigned int *px = (const unsigned int *)color_bits;
             int x0 = src_x + 8, y0 = src_y + 8, x1 = src_x + copy_width - 9, y1 = src_y + copy_height - 9;
-            snprintf( line, sizeof(line), "[DRV-FLUSH] pid %d tid %d hwnd=%p dirty=(%d,%d)-(%d,%d) px %08x %08x %08x %08x mid %08x\n",
+            snprintf( line, sizeof(line), "[DRV-FLUSH] pid %d tid %d hwnd=%p dirty=(%d,%d)-(%d,%d) pictures (%d,%d)-(%d,%d) over (%d,%d)-(%d,%d)%s px %08x %08x %08x %08x mid %08x\n",
                       (int)myos_get_pid(), (int)myos_thread_self(), surface->hwnd,
                       dirty_local.left, dirty_local.top, dirty_local.right, dirty_local.bottom,
+                      surface->pictures.left, surface->pictures.top, surface->pictures.right, surface->pictures.bottom,
+                      surface->over.left, surface->over.top, surface->over.right, surface->over.bottom, ww && ww->force_full_flush ? " ALL" : "",
                       px[y0 * bw + x0], px[y0 * bw + x1], px[y1 * bw + x0], px[y1 * bw + x1],
                       px[((y0 + y1) / 2) * bw + (x0 + x1) / 2] );
             myos_print( line );
@@ -4617,7 +4714,10 @@ static BOOL myos_surface_flush( struct window_surface *surface, const RECT *rect
             wine_startup_log_event(logbuf);
         }
 
-        if (ww->layer_pid && !myos_surface->clip_empty) layer_painted( ww, &copy_rect, color_info, color_bits );
+        if (full_copy || surface->alpha_mask) { piece[0] = copy_rect; pieces = 1; over = NULL; }
+        else pieces = around_pictures( surface, &copy_rect, piece, &over );
+        if (ww->layer_pid && !myos_surface->clip_empty && (over || (pieces == 1 && EqualRect( &piece[0], &copy_rect ))))
+            layer_painted( ww, over ? over : &copy_rect, color_info, color_bits );
         if (myos_surface->clip_empty)
         {
             DbgPrint("[DRV] surface_flush hwnd=%p empty clip skip dirty=(%d,%d)-(%d,%d)\n",
@@ -4629,14 +4729,16 @@ static BOOL myos_surface_flush( struct window_surface *surface, const RECT *rect
             for (i = 0; i < myos_surface->clip_count; i++)
             {
                 RECT clipped;
-                if (!myos_intersect_rect( &clipped, &copy_rect, &myos_surface->clip_rects[i] ))
-                    continue;
-                myos_surface_copy_rect( ww, color_info, color_bits, &clipped, FALSE );
+                int p;
+                for (p = 0; p < pieces; p++)
+                    if (myos_intersect_rect( &clipped, &piece[p], &myos_surface->clip_rects[i] ))
+                        surface_to_canvas( ww, color_info, color_bits, &clipped, FALSE );
             }
         }
-        else myos_surface_copy_rect( ww, color_info, color_bits, &copy_rect, full_copy );
+        else for (int p = 0; p < pieces; p++) surface_to_canvas( ww, color_info, color_bits, &piece[p], full_copy );
 
         ww->shape = NULL;
+        note_painting( ww, &copy_rect );
         finish_own_caption( ww, &copy_rect );
         report_alpha_to_wm( ww, !!surface->alpha_mask );
 
@@ -4696,6 +4798,7 @@ static void mark_myos_surface_full_dirty( struct window_surface *surface, const 
 
     window_surface_lock( surface );
     surface->bounds = bounds;
+    if (surface->pictures.left < surface->pictures.right) surface->over = surface->pictures;
     window_surface_unlock( surface );
 
     DbgPrint("[DRV] mark_full_surface_dirty hwnd=%p source=%s size=%dx%d\n",
@@ -4732,10 +4835,6 @@ extern INT WINAPI NtGdiStretchDIBitsInternal( HDC hdc, INT x_dst, INT y_dst, INT
 
 static UINT myos_show_window( HWND hwnd, INT cmd, RECT *rect, UINT swp );
 extern BOOL myos_win32u_frame_rect( HWND hwnd, RECT *rect );
-#define FOREIGN_PAINT_MAGIC 0x50465957u          /* "WYFP" */
-
-struct foreign_paint_header { unsigned int magic, width, height, reserved; };   /* pixels follow (32 bpp, top-down) */
-
 struct myos_foreign_surface
 {
     struct window_surface header;
@@ -4757,8 +4856,12 @@ static pthread_mutex_t foreign_news_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile LONG foreign_news_count;
 
 static void layer_far_painted( HWND root, const RECT *part );
+extern int myos_win32u_shows_pictures;          /* server_shim.c: a swap chain of this process shows flipped pictures */
+#define FOREIGN_PICTURES 0x80000000u
+#define DCX_THEIR_PICTURES 0x08000000           /* the place of other programs' pictures is not left out (dce.c, userland/win32srv.c) */
 static void foreign_paint_post( HWND hwnd, unsigned int serial, const RECT *r )
 {
+    if (myos_win32u_shows_pictures) serial |= FOREIGN_PICTURES;
     NtUserPostMessage( hwnd, WM_MYOS_FOREIGN_PAINT, (WPARAM)myos_get_pid() | ((WPARAM)serial << 32),
                        (LPARAM)((ULONGLONG)(r->left & 0xffff) | ((ULONGLONG)(r->top & 0xffff) << 16) |
                                 ((ULONGLONG)((r->right - r->left) & 0xffff) << 32) | ((ULONGLONG)((r->bottom - r->top) & 0xffff) << 48)) );
@@ -5055,6 +5158,7 @@ static LRESULT myos_window_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     unsigned int pid = (unsigned int)wparam, serial = (unsigned int)((ULONGLONG)wparam >> 32);
     int x = (int)(lparam & 0xffff), y = (int)((lparam >> 16) & 0xffff);
     int w = (int)((lparam >> 32) & 0xffff), h = (int)((lparam >> 48) & 0xffff);
+    int pictures = msg == WM_MYOS_FOREIGN_PAINT && (serial & FOREIGN_PICTURES);
     HDC dc;
 
     if (msg == WM_MYOS_FRAME_STATE)
@@ -5098,6 +5202,8 @@ static LRESULT myos_window_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     if (msg == WM_MYOS_RIDE) return ride_message( hwnd, wparam, lparam );
     if (msg != WM_MYOS_FOREIGN_PAINT) return 0;
 
+    serial &= ~FOREIGN_PICTURES;
+    if (pictures && their_picture( hwnd, pid, serial, x, y, w, h )) return 0;
     pthread_mutex_lock( &cache_mutex );
     if (!cache.shm || cache.pid != pid || cache.serial != serial || cache.hwnd != hwnd)
     {
@@ -5112,7 +5218,7 @@ static LRESULT myos_window_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     if (cache.shm && cache.shm->magic == FOREIGN_PAINT_MAGIC &&
         (size_t)myos_shm_get_size( cache.shm_id ) >= sizeof(*cache.shm) + (size_t)cache.shm->width * cache.shm->height * 4 &&
         w > 0 && h > 0 && x + w <= (int)cache.shm->width && y + h <= (int)cache.shm->height &&
-        (dc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_WINDOW )))
+        (dc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_WINDOW | (pictures ? DCX_THEIR_PICTURES : 0) )))
     {
         /* a DIB that starts at row y of the shared pixels: the whole height is copied,
          * which keeps clear of StretchDIBits' rules for partial top-down sources */
@@ -5496,6 +5602,8 @@ static void myos_destroy_window( HWND hwnd )
         int spins;
         for (spins = 0; ww->canvas_users > 0 && spins < 200; spins++) NtDelayExecution( FALSE, &(LARGE_INTEGER){ .QuadPart = -10000 } );
     }
+
+    their_end( ww );
 
     if (wm_cmd_qid >= 0) {
         wm_cmd_header_t cmd;

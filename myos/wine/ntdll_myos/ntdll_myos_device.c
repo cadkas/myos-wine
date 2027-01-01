@@ -154,12 +154,17 @@ static int nt_name_upper(const WCHAR *w, unsigned chars, char *out, size_t cap)
 /* =====================================================================================
  * driver process
  * ===================================================================================== */
-#define KOBJ_MAX 4096
 #define IRP_MAX  128
 #define DEVS_MAX 64
 static struct { uint32_t handle, own; uint64_t ptr; } *kobj;   /* own: a handle of ours that keeps the object alive (kobj_set) */
-static int kobj_count;
-static struct { int used; uint32_t handle; int reply_q; uint32_t seq, op, file_token; } irps[IRP_MAX];
+static int kobj_count, kobj_max;
+static struct { int used; uint32_t handle; int reply_q; uint32_t seq, op, file_token, client; } irps[IRP_MAX];
+/* The files programs have open here.  Most programs end without closing them - Windows closes every handle of a program
+ * that ends, here nobody told the driver: its files, and what it knows about their threads and processes, stayed for
+ * good.  kobj had a fixed size, and after 725 programs (a laptop with Intel's display driver, 25 minutes) no new program
+ * got an answer from the display driver any more, without a word in the log. */
+static struct { uint32_t pid; uint64_t file; } *opens;
+static int opens_count, opens_max, opens_look = 0x7fffffff;
 static struct { uint64_t device; int shm; dev_pub_t *pub; } devs[DEVS_MAX];
 static int mgr_qid = -1;
 static uint32_t mgr_handle;
@@ -212,6 +217,55 @@ void ntdll_device_handle_closed(HANDLE h)
     dev_unlock();
 }
 
+/* room for one more entry in a table that grows; called with the lock held */
+static int table_room(void **table, int count, int *max, unsigned each)
+{
+    static int said;
+    void *old = *table, *bigger;
+    int n = *max ? *max * 2 : 1024;
+    if (count < *max) return 1;
+    bigger = myos_alloc((size_t)n * each);
+    if (!bigger) {
+        if (!said) dev_log("[NTDEV] pid %llu: no memory for a table with %llu entries\n", myos_get_pid(), (unsigned)n, 0);
+        said = 1;
+        return 0;
+    }
+    if (old) { memcpy(bigger, old, (size_t)count * each); myos_free(old); }
+    *table = bigger; *max = n;
+    if (n >= 8192) dev_log("[NTDEV] pid %llu: a table has grown to %llu entries of %llu bytes\n", myos_get_pid(), (unsigned)n, each);
+    return 1;
+}
+
+/* a program has opened a file of ours: the moment to look for those that are gone */
+static void opens_add(uint32_t pid, uint64_t file)
+{
+    if (!pid || !file) return;
+    dev_lock();
+    if (table_room((void **)&opens, opens_count, &opens_max, sizeof(*opens))) { opens[opens_count].pid = pid; opens[opens_count++].file = file; }
+    opens_look = 0;
+    dev_unlock();
+}
+static void opens_drop(uint64_t file)
+{
+    int i;
+    dev_lock();
+    for (i = 0; i < opens_count; i++) if (opens[i].file == file) { opens[i] = opens[--opens_count]; break; }
+    dev_unlock();
+}
+/* the next file whose program has ended, 0: there is none */
+static uint64_t opens_orphan(void)
+{
+    uint64_t file = 0;
+    if (opens_look >= opens_count) return 0;
+    dev_lock();
+    while (opens_look < opens_count && !file) {
+        if (myos_task_alive(opens[opens_look].pid)) opens_look++;
+        else { file = opens[opens_look].file; opens[opens_look] = opens[--opens_count]; }
+    }
+    dev_unlock();
+    return file;
+}
+
 static uint64_t kobj_get(uint32_t handle)
 {
     int i; uint64_t p = 0;
@@ -245,13 +299,21 @@ static void kobj_set(uint32_t handle, uint64_t ptr)
     uint32_t own = kobj_own_handle(handle), old = 0;
     handle = kobj_key(handle);
     dev_lock();
-    if (!kobj) kobj = myos_alloc(KOBJ_MAX * sizeof(*kobj));
-    if (kobj) {
-        for (i = 0; i < kobj_count; i++) if (kobj[i].handle == handle) break;
-        if (i == kobj_count && kobj_count < KOBJ_MAX) kobj_count++;
-        else if (i < kobj_count) old = kobj[i].own;
-        if (i < kobj_count) { kobj[i].handle = handle; kobj[i].ptr = ptr; kobj[i].own = own; own = 0; }
-    }
+    for (i = 0; i < kobj_count; i++) if (kobj[i].handle == handle) break;
+    if (i == kobj_count) {
+        if (kobj_count == kobj_max) {            /* full: threads and processes that have ended are asked for by nobody (their numbers never come again) */
+            int k = 0;
+            for (i = 0; i < kobj_count; i++) {
+                uint32_t kind = kobj[i].handle & 0xe0000000u;
+                if ((kind != 0xC0000000u && kind != 0xA0000000u) || kobj[i].own || myos_task_alive(kobj[i].handle & 0x1fffffffu)) kobj[k++] = kobj[i];
+            }
+            kobj_count = k;
+            if (k * 2 >= kobj_max) table_room((void **)&kobj, kobj_max, &kobj_max, sizeof(*kobj));   /* otherwise it would be cleared out again and again */
+        }
+        i = kobj_count;
+        if (i < kobj_max) kobj_count++;
+    } else old = kobj[i].own;
+    if (i < kobj_count) { kobj[i].handle = handle; kobj[i].ptr = ptr; kobj[i].own = own; own = 0; }
     dev_unlock();
     if (own) NtClose((HANDLE)(intptr_t)(int32_t)own);
     if (old) NtClose((HANDLE)(intptr_t)(int32_t)old);
@@ -341,6 +403,7 @@ static void irp_reply(int idx, uint32_t status, uint32_t result, const void *dat
         if (size > DEV_DATA_MAX) size = DEV_DATA_MAX;
         r->magic = DEV_MAGIC; r->status = status; r->result = result; r->out_len = size;
         r->file = irps[idx].op == IRP_CALL_CREATE ? kobj_get(irps[idx].file_token) : 0;
+        if (r->file && !status) opens_add(irps[idx].client, r->file);
         if (size && data) memcpy(r->data, data, size);
         if (irps[idx].reply_q >= 0)
             myos_msgq_send(irps[idx].reply_q, irps[idx].seq, r, (uint32_t)DEV_REPLY_HEAD + size);
@@ -429,6 +492,7 @@ static uint32_t srv_get_next(struct srv_info *info)
     const void *out = info->data_count ? info->data[0].ptr : 0;
     uint32_t out_size = info->data_count ? info->data[0].size : 0;
     dev_msg_t *m;
+    uint64_t orphan;
     int n, idx;
 
     /* the result of the request handed out last */
@@ -444,12 +508,19 @@ static uint32_t srv_get_next(struct srv_info *info)
     if (!m) {
         m = srv_msg_acquire();
         if (!m) return STATUS_NO_MEMORY;
-        n = myos_msgq_try_recv(mgr_qid, 0, m, sizeof(*m), &type, &sender);
-        if (n < (int)DEV_MSG_HEAD || m->magic != DEV_MAGIC || m->in_size > DEV_DATA_MAX) {
-            srv_msg_release(m);
-            return STATUS_PENDING;                 /* nothing waiting: the caller waits on the queue handle */
+        orphan = opens_orphan();
+        if (orphan) {                              /* its program has ended: the driver is told as if it had closed the file */
+            memset(m, 0, DEV_MSG_HEAD);
+            m->magic = DEV_MAGIC; m->op = IRP_CALL_CLOSE; m->file = orphan; m->reply_q = -1;
+            m->client_pid = (uint32_t)myos_get_pid(); m->client_tid = (uint32_t)myos_thread_self();
+        } else {
+            n = myos_msgq_try_recv(mgr_qid, 0, m, sizeof(*m), &type, &sender);
+            if (n < (int)DEV_MSG_HEAD || m->magic != DEV_MAGIC || m->in_size > DEV_DATA_MAX) {
+                srv_msg_release(m);
+                return STATUS_PENDING;             /* nothing waiting: the caller waits on the queue handle */
+            }
+            m->client_pid = sender ? sender : m->client_pid;
         }
-        m->client_pid = sender ? sender : m->client_pid;
     }
     rep->in_size = m->in_size;
     if (m->in_size > max) { held = m; return STATUS_BUFFER_OVERFLOW; }
@@ -458,7 +529,7 @@ static uint32_t srv_get_next(struct srv_info *info)
     for (idx = 0; idx < IRP_MAX; idx++) if (!irps[idx].used) break;
     if (idx == IRP_MAX) { srv_msg_release(m); return STATUS_PENDING; }
     irps[idx].used = 1; irps[idx].reply_q = m->reply_q; irps[idx].seq = m->seq; irps[idx].op = m->op;
-    irps[idx].handle = (next_token += 4); irps[idx].file_token = 0;
+    irps[idx].handle = (next_token += 4); irps[idx].file_token = 0; irps[idx].client = m->client_pid;
 
     rep->params.type = m->op;
     switch (m->op) {
@@ -468,7 +539,7 @@ static uint32_t srv_get_next(struct srv_info *info)
         rep->params.create.options = m->options; rep->params.create.device = m->device;
         rep->params.create.file = irps[idx].file_token;
         break;
-    case IRP_CALL_CLOSE: rep->params.close.file = m->file; break;
+    case IRP_CALL_CLOSE: rep->params.close.file = m->file; opens_drop(m->file); break;
     case IRP_CALL_READ:  rep->params.read.out_size = m->out_size; rep->params.read.file = m->file; rep->params.read.pos = m->pos; break;
     case IRP_CALL_WRITE: rep->params.write.file = m->file; rep->params.write.pos = m->pos; break;
     case IRP_CALL_IOCTL: rep->params.ioctl.code = m->code; rep->params.ioctl.out_size = m->out_size; rep->params.ioctl.file = m->file; break;

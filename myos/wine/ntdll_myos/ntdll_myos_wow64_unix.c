@@ -914,6 +914,17 @@ NTSTATUS ntdll_wow64_unixlib_for_module(void *module, uint64_t *handle)
         *handle = (uint64_t)(uintptr_t)&marker_wineps;
         return STATUS_SUCCESS;
     }
+    {   /* winegstreamer.dll, winedmo.dll: sound and film files; the table for 32-bit callers is the handle itself (ntdll_myos_media.c) */
+        extern const void *ntdll_media_unix_handle(void *module, int wow64);
+        extern void myos_generic_unixlib_register(const void *funcs);
+        const void *funcs = ntdll_media_unix_handle(module, 1);
+        if (funcs)
+        {
+            myos_generic_unixlib_register(funcs);
+            *handle = (uint64_t)(uintptr_t)funcs;
+            return STATUS_SUCCESS;
+        }
+    }
     return STATUS_DLL_NOT_FOUND;
 }
 

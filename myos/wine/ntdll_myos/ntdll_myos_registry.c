@@ -264,6 +264,8 @@ typedef struct reg_handle_entry {
     ULONG          kernel_path_len;
     WCHAR         *kernel_path;
     ULONG          view64;       /* WoW64: opened in the 64-bit registry view (KEY_WOW64_64KEY) */
+    ULONG          view32;       /* a 64-bit program opened it in the 32-bit view (KEY_WOW64_32KEY, or below such a handle) */
+    ULONG          wow_fell;     /* opened in the 32-bit view, but only the 64-bit key exists: read here, written to a copy (reg_wow_own_key) */
     ULONG          watched;      /* the kernel watches the key for this handle (reg_kernel_watch) */
 } reg_handle_entry_t;
 
@@ -2809,6 +2811,11 @@ NTSTATUS __stdcall NtCloseKey(HANDLE KeyHandle);
  *            copy of these, so an open that finds nothing under Wow6432Node
  *            falls through to the 64-bit key, and a value missing in a
  *            Wow6432Node key is read from its 64-bit twin (NtQueryValueKey).
+ *            Only reading falls through.  The first value written with such a
+ *            handle makes the key in the 32-bit half (reg_wow_own_key); what
+ *            is deleted there is hidden from this program (reg_gone).  Until
+ *            31 December 2026 both hit the 64-bit key: a 32-bit regsvr32 put
+ *            its library into the 64-bit class, and /u took the class away.
  *
  * A create always goes to the 32-bit view; missing parent keys are made
  * there when the parent is visible through the 64-bit key.  Paths are
@@ -3032,7 +3039,66 @@ static ULONG reg_wow_parent_chars(const WCHAR *path, ULONG chars)
     return chars ? chars - 1 : 0;
 }
 
+/* What this program deleted in the 32-bit view although only the 64-bit half has it (on Windows the 32-bit half would have had one of its own, and that would be gone).  It is hidden from
+ * this program from then on - "delete the first subkey until there is none" comes to its end that way - while the 64-bit half and what other programs see stay as they are.  An entry is the
+ * path of a key in the 64-bit half (everything below it is hidden, too), or path + two backslashes + the name of a value.  Guarded by the lock of the handles. */
+static struct { WCHAR *text; ULONG chars; } *reg_gone;
+static ULONG reg_gone_count, reg_gone_room;
+
+static int reg_gone_hit(const WCHAR *text, ULONG chars)
+{
+    int hit = 0;
+    if (!reg_gone_count) return 0;
+    reg_handle_lock_acquire();
+    for (ULONG i = 0; i < reg_gone_count && !hit; i++) {
+        ULONG n = reg_gone[i].chars;
+        hit = n <= chars && (n == chars || text[n] == '\\') && !memicmp_w(reg_gone[i].text, text, (int)(n * sizeof(WCHAR)));
+    }
+    reg_handle_lock_release();
+    return hit;
+}
+
+static void reg_gone_add(const WCHAR *text, ULONG chars)
+{
+    WCHAR *copy;
+    if (reg_gone_hit(text, chars) || !(copy = reg_dup_wpath(text, chars * sizeof(WCHAR)))) return;
+    reg_handle_lock_acquire();
+    for (ULONG i = 0; i < reg_gone_count; ) {            /* what lies below it needs no entry any more */
+        if (reg_gone[i].chars > chars && reg_gone[i].text[chars] == '\\' && !memicmp_w(reg_gone[i].text, text, (int)(chars * sizeof(WCHAR)))) {
+            myos_free(reg_gone[i].text);
+            reg_gone[i] = reg_gone[--reg_gone_count];
+        } else i++;
+    }
+    if (reg_gone_count == reg_gone_room) {
+        ULONG room = reg_gone_room ? reg_gone_room * 2 : 32;
+        void *more = myos_alloc(room * sizeof(*reg_gone));
+        if (more) {
+            if (reg_gone) { memcpy(more, reg_gone, reg_gone_count * sizeof(*reg_gone)); myos_free(reg_gone); }
+            reg_gone = more;
+            reg_gone_room = room;
+        }
+    }
+    if (reg_gone_count < reg_gone_room) { reg_gone[reg_gone_count].text = copy; reg_gone[reg_gone_count++].chars = chars; copy = NULL; }
+    reg_handle_lock_release();
+    if (copy) myos_free(copy);
+}
+
+/* the name of a subkey or a value of the key `path` of the 64-bit half, as it stands in the list; 0 = too long for it */
+#define REG_GONE_CHARS (REG_WOW_MAX_CHARS + 520)
+static ULONG reg_gone_name(WCHAR *out, const WCHAR *path, ULONG chars, int value, const WCHAR *name, ULONG name_bytes)
+{
+    ULONG n = name_bytes / sizeof(WCHAR);
+    if (chars > REG_WOW_MAX_CHARS || n > 512) return 0;
+    memcpy(out, path, chars * sizeof(WCHAR));
+    out[chars++] = '\\';
+    if (value) out[chars++] = '\\';
+    if (n) memcpy(out + chars, name, n * sizeof(WCHAR));
+    return chars + n;
+}
+
 /* the open with the caller's registry view applied */
+static NTSTATUS reg_wow_create(HANDLE *KeyHandle, int kind, const WCHAR *native, ULONG native_chars,
+                               const WCHAR *mirror, ULONG mirror_chars, ULONG mirror_root, PULONG Disposition);
 static NTSTATUS kernel_registry_open_view(HANDLE *KeyHandle,
                                           POBJECT_ATTRIBUTES ObjectAttributes,
                                           int create,
@@ -3040,12 +3106,11 @@ static NTSTATUS kernel_registry_open_view(HANDLE *KeyHandle,
                                           ACCESS_MASK access)
 {
     WCHAR full[REG_WOW_MAX_CHARS], native[REG_WOW_MAX_CHARS + 1], mirror[REG_WOW_MAX_CHARS + 1];
-    ULONG full_len = 0, native_chars = 0, mirror_chars = 0, mirror_root = 0, parent, i;
+    ULONG full_len = 0, native_chars = 0, mirror_chars = 0, mirror_root = 0;
     reg_handle_entry_t *root_entry = NULL;
     const WCHAR *path;
-    int cache_root_id = 0, kind, visible;
+    int cache_root_id = 0, kind;
     NTSTATUS status;
-    HANDLE tmp;
 
     if (ObjectAttributes->RootDirectory)
         root_entry = find_reg_handle_entry(ObjectAttributes->RootDirectory);
@@ -3064,7 +3129,7 @@ static NTSTATUS kernel_registry_open_view(HANDLE *KeyHandle,
         }
         return status;
     }
-    if (!myos_wow64_is_process() && !(access & REG_KEY_WOW64_32KEY))
+    if (!myos_wow64_is_process() && !(access & REG_KEY_WOW64_32KEY) && !(root_entry && root_entry->view32))
         return kernel_registry_open_handle(KeyHandle, ObjectAttributes, create, Disposition);
 
     if (root_entry) {
@@ -3091,10 +3156,25 @@ static NTSTATUS kernel_registry_open_view(HANDLE *KeyHandle,
         return status;
     }
     if (status != STATUS_OBJECT_NAME_NOT_FOUND) return status;
-    if (!create)
-        return kind == REG_WOW_SYSTEM ? reg_wow_open_abs(KeyHandle, native, native_chars, 0, NULL) : status;
+    if (!create) {
+        reg_handle_entry_t *e;
+        if (kind != REG_WOW_SYSTEM || reg_gone_hit(native, native_chars)) return status;
+        status = reg_wow_open_abs(KeyHandle, native, native_chars, 0, NULL);
+        if (NT_SUCCESS(status) && (e = find_reg_handle_entry(*KeyHandle))) e->wow_fell = 1;
+        return status;
+    }
+    return reg_wow_create(KeyHandle, kind, native, native_chars, mirror, mirror_chars, mirror_root, Disposition);
+}
 
-    status = reg_wow_open_abs(KeyHandle, mirror, mirror_chars, 1, Disposition);
+/* makes the key in the 32-bit half */
+static NTSTATUS reg_wow_create(HANDLE *KeyHandle, int kind, const WCHAR *native, ULONG native_chars,
+                               const WCHAR *mirror, ULONG mirror_chars, ULONG mirror_root, PULONG Disposition)
+{
+    ULONG parent, i;
+    int visible;
+    HANDLE tmp;
+    NTSTATUS status = reg_wow_open_abs(KeyHandle, mirror, mirror_chars, 1, Disposition);
+
     if (status != STATUS_OBJECT_NAME_NOT_FOUND) return status;
 
     /* the parent is missing in the 32-bit view: make it when it is the view's root or
@@ -3102,7 +3182,7 @@ static NTSTATUS kernel_registry_open_view(HANDLE *KeyHandle,
     parent = reg_wow_parent_chars(mirror, mirror_chars);
     if (parent < mirror_root) return status;
     visible = (parent == mirror_root);
-    if (!visible && kind == REG_WOW_SYSTEM) {
+    if (!visible && kind == REG_WOW_SYSTEM && !reg_gone_hit(native, reg_wow_parent_chars(native, native_chars))) {
         if (NT_SUCCESS(reg_wow_open_abs(&tmp, native, reg_wow_parent_chars(native, native_chars), 0, NULL))) {
             NtCloseKey(tmp);
             visible = 1;
@@ -3119,6 +3199,61 @@ static NTSTATUS kernel_registry_open_view(HANDLE *KeyHandle,
     return reg_wow_open_abs(KeyHandle, mirror, mirror_chars, 1, Disposition);
 }
 
+/* A handle of a system key of the 32-bit view: 1 = the key of the 32-bit half itself, 2 = it fell through to the 64-bit key; 0 = another key.  native = its path in the 64-bit half */
+static int reg_wow_side(reg_handle_entry_t *entry, WCHAR *native, ULONG *native_chars)
+{
+    WCHAR mirror[REG_WOW_MAX_CHARS + 1];
+    ULONG mirror_chars = 0, mirror_root = 0, len;
+    const WCHAR *path;
+
+    if (!entry || entry->view64 || !registry_handle_is_kernel(entry)) return 0;
+    if (reg_ensure_kernel_path(entry) != STATUS_SUCCESS || !entry->kernel_path) return 0;
+    path = entry->kernel_path;
+    len = entry->kernel_path_len;
+    reg_trim_registry_path(&path, &len);
+    if (reg_wow_map(path, len / sizeof(WCHAR), native, native_chars, mirror, &mirror_chars, &mirror_root) != REG_WOW_SYSTEM) return 0;
+    if (entry->wow_fell) return 2;
+    return len / sizeof(WCHAR) == mirror_chars && !memicmp_w(path, mirror, (int)len);
+}
+
+/* Before something is written: a handle that fell through gets its key in the 32-bit half, and is that key from then on.  Not at the open: most programs open with all rights only to read. */
+static NTSTATUS reg_wow_own_key(HANDLE h)
+{
+    WCHAR native[REG_WOW_MAX_CHARS + 1], mirror[REG_WOW_MAX_CHARS + 1];
+    ULONG native_chars = 0, mirror_chars = 0, mirror_root = 0, len;
+    reg_handle_entry_t *entry = find_reg_handle_entry(h), *own;
+    const WCHAR *path;
+    HANDLE tmp = NULL;
+    NTSTATUS status;
+    int kind;
+
+    if (!entry || !entry->wow_fell) return STATUS_SUCCESS;
+    if (reg_ensure_kernel_path(entry) != STATUS_SUCCESS || !entry->kernel_path) return STATUS_INVALID_HANDLE;
+    path = entry->kernel_path;
+    len = entry->kernel_path_len;
+    reg_trim_registry_path(&path, &len);
+    if ((kind = reg_wow_map(path, len / sizeof(WCHAR), native, &native_chars, mirror, &mirror_chars, &mirror_root)) != REG_WOW_SYSTEM) return STATUS_SUCCESS;
+    status = reg_wow_open_abs(&tmp, mirror, mirror_chars, 0, NULL);          /* somebody may have made it meanwhile */
+    if (status == STATUS_OBJECT_NAME_NOT_FOUND)
+        status = reg_wow_create(&tmp, kind, native, native_chars, mirror, mirror_chars, mirror_root, NULL);
+    if (!NT_SUCCESS(status)) return status;
+    reg_wm_drop_handle(h);                               /* its lists were those of the other key */
+    reg_handle_lock_acquire();
+    entry = find_reg_handle_entry(h);
+    own = find_reg_handle_entry(tmp);
+    if (entry && own && entry->wow_fell) {
+        reg_handle_entry_t was = *entry;
+        entry->kernel_id = own->kernel_id; entry->kernel_cache_slot = own->kernel_cache_slot;
+        entry->kernel_path = own->kernel_path; entry->kernel_path_len = own->kernel_path_len;
+        own->kernel_id = was.kernel_id; own->kernel_cache_slot = was.kernel_cache_slot;
+        own->kernel_path = was.kernel_path; own->kernel_path_len = was.kernel_path_len;
+        entry->wow_fell = 0;
+    }
+    reg_handle_lock_release();
+    NtCloseKey(tmp);
+    return STATUS_SUCCESS;
+}
+
 /* NtQueryValueKey: the 64-bit twin of a system key in the 32-bit view (NULL = none).
  * The caller closes the handle. */
 static HANDLE reg_wow_value_twin(reg_handle_entry_t *entry)
@@ -3128,7 +3263,7 @@ static HANDLE reg_wow_value_twin(reg_handle_entry_t *entry)
     const WCHAR *path;
     HANDLE twin = NULL;
 
-    if (!entry || !registry_handle_is_kernel(entry) || !myos_wow64_is_process()) return NULL;
+    if (!entry || !registry_handle_is_kernel(entry) || !(myos_wow64_is_process() || entry->view32)) return NULL;
     if (entry->view64) return NULL;
     if (reg_ensure_kernel_path(entry) != STATUS_SUCCESS || !entry->kernel_path) return NULL;
     path = entry->kernel_path;
@@ -3137,6 +3272,7 @@ static HANDLE reg_wow_value_twin(reg_handle_entry_t *entry)
     if (reg_wow_map(path, len / sizeof(WCHAR), native, &native_chars, mirror, &mirror_chars, &mirror_root) != REG_WOW_SYSTEM)
         return NULL;
     if (len / sizeof(WCHAR) != mirror_chars || memicmp_w(path, mirror, (int)len)) return NULL;   /* not the 32-bit key */
+    if (reg_gone_hit(native, native_chars)) return NULL;
     if (!NT_SUCCESS(reg_wow_open_abs(&twin, native, native_chars, 0, NULL))) return NULL;
     return twin;
 }
@@ -3209,7 +3345,8 @@ static int reg_wm_get(reg_handle_entry_t *entry, int values, int rebuild, reg_wm
 {
     reg_wm_t *s = NULL, n;
     HANDLE dropped = NULL;
-    if (!entry || entry->view64 || !myos_wow64_is_process()) return -1;
+    int fell = entry && entry->wow_fell;                 /* the 64-bit key itself: its lists without what is hidden */
+    if (!entry || entry->view64 || (fell ? !reg_gone_count : !(myos_wow64_is_process() || entry->view32))) return -1;
     reg_wm_lock();
     for (int i = 0; i < REG_WM_SLOTS; i++)
         if (reg_wm[i].handle == entry->handle && reg_wm[i].values == values) { s = &reg_wm[i]; break; }
@@ -3225,7 +3362,13 @@ static int reg_wm_get(reg_handle_entry_t *entry, int values, int rebuild, reg_wm
     /* build outside the lock */
     memset(&n, 0, sizeof(n));
     n.handle = entry->handle; n.values = values;
-    n.twin = reg_wow_value_twin(entry);
+    if (!fell) n.twin = reg_wow_value_twin(entry);
+    else if (reg_ensure_kernel_path(entry) == STATUS_SUCCESS && entry->kernel_path) {
+        const WCHAR *path = entry->kernel_path;
+        ULONG len = entry->kernel_path_len;
+        reg_trim_registry_path(&path, &len);
+        if (!NT_SUCCESS(reg_wow_open_abs(&n.twin, path, len / sizeof(WCHAR), 0, NULL))) n.twin = NULL;
+    }
     if (n.twin) {
         reg_handle_entry_t *te = find_reg_handle_entry(n.twin);
         uint8_t *buf = (uint8_t *)myos_alloc(2100);
@@ -3235,7 +3378,7 @@ static int reg_wm_get(reg_handle_entry_t *entry, int values, int rebuild, reg_wm
         if (te && buf && registry_handle_is_kernel(te)) {
             n.twin_id = te->kernel_id;
             /* the 32-bit key's names: count, then into a pool (offsets[i]..offsets[i+1]) */
-            while (reg_wm_name(entry->kernel_id, values, n.n32, buf, 2100, &nm, &nb) == 0) { n.n32++; pool_bytes += nb; }
+            while (!fell && reg_wm_name(entry->kernel_id, values, n.n32, buf, 2100, &nm, &nb) == 0) { n.n32++; pool_bytes += nb; }
             for (hcap = 64; hcap < 2 * n.n32 + 2; hcap *= 2) ;
             hash = (uint32_t *)myos_alloc(hcap * sizeof(uint32_t));     /* index + 1 of a 32-bit name, 0 = empty */
             off = (uint32_t *)myos_alloc((n.n32 + 1) * sizeof(uint32_t));
@@ -3255,15 +3398,21 @@ static int reg_wm_get(reg_handle_entry_t *entry, int values, int rebuild, reg_wm
                     hash[k] = i + 1;
                 }
                 off[n.n32] = used;
+                WCHAR *gone = reg_gone_count && reg_ensure_kernel_path(te) == STATUS_SUCCESS ? (WCHAR *)myos_alloc((REG_GONE_CHARS + 2) * sizeof(WCHAR)) : NULL;
+                const WCHAR *tp = te->kernel_path;
+                ULONG tl = te->kernel_path_len, gl;
+                if (gone && tp) reg_trim_registry_path(&tp, &tl);
                 for (uint32_t j = 0; j < ntw; j++) {
                     int seen = 0;
                     if (reg_wm_name(n.twin_id, values, j, buf, 2100, &nm, &nb) != 0) continue;
+                    if (gone && tp && (gl = reg_gone_name(gone, tp, tl / sizeof(WCHAR), values, nm, nb)) && reg_gone_hit(gone, gl)) continue;
                     for (uint32_t k = reg_wm_hash(nm, nb) & (hcap - 1); hash[k] && !seen; k = (k + 1) & (hcap - 1)) {
                         uint32_t x = hash[k] - 1, xl = off[x + 1] - off[x];
                         if (xl == nb && !memicmp_w((const WCHAR *)(pool + off[x]), nm, (int)nb)) seen = 1;
                     }
                     if (!seen) n.map[n.nextra++] = j;
                 }
+                if (gone) myos_free(gone);
             } else n.twin_id = 0;
         }
         if (hash) myos_free(hash);
@@ -3298,7 +3447,80 @@ static void reg_wm_drop_handle(HANDLE h)
     for (int i = 0; i < nc; i++) NtCloseKey(close_list[i]);
 }
 
+/* is there such a value in the 64-bit key that this program may still see?  text gets its entry for the list */
+static int reg_wow_twin_value(HANDLE key, const WCHAR *native, ULONG native_chars, PUNICODE_STRING name, WCHAR *text, ULONG *chars)
+{
+    myos_reg_query_value_req_t q;
+    reg_handle_entry_t *e = find_reg_handle_entry(key);
+    uint8_t some[16];
+    uint32_t need = 0;
+
+    *chars = reg_gone_name(text, native, native_chars, 1, name ? name->Buffer : NULL, name ? name->Length : 0);
+    if (!e || !*chars || reg_gone_hit(text, *chars)) return 0;
+    memset(&q, 0, sizeof(q));
+    q.key_id = e->kernel_id; q.name = name ? (const uint16_t *)name->Buffer : NULL; q.name_len = name ? name->Length : 0;
+    q.info_class = 2; q.buffer = some; q.length = sizeof(some); q.result_length = &need;
+    return (NTSTATUS)myos_reg_query_value(&q) != STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+static int reg_wow_value_gone(HANDLE h, PUNICODE_STRING name)
+{
+    WCHAR native[REG_WOW_MAX_CHARS + 1], *text;
+    ULONG native_chars = 0, chars;
+    int gone = 0;
+
+    if (!reg_wow_side(find_reg_handle_entry(h), native, &native_chars) || !(text = (WCHAR *)myos_alloc((REG_GONE_CHARS + 2) * sizeof(WCHAR)))) return 0;
+    if ((chars = reg_gone_name(text, native, native_chars, 1, name ? name->Buffer : NULL, name ? name->Length : 0))) gone = reg_gone_hit(text, chars);
+    myos_free(text);
+    return gone;
+}
+
+/* NtDeleteValueKey in the 32-bit view: 1 = *status is the answer */
+static int reg_wow_delete_value(HANDLE h, PUNICODE_STRING name, NTSTATUS *status)
+{
+    WCHAR native[REG_WOW_MAX_CHARS + 1], *text;
+    ULONG native_chars = 0, chars = 0;
+    reg_handle_entry_t *entry = find_reg_handle_entry(h);
+    int side = reg_wow_side(entry, native, &native_chars), hidden = 0;
+    HANDLE twin = NULL;
+
+    if (!side || (side == 1 && !(twin = reg_wow_value_twin(entry)))) return 0;
+    if ((text = (WCHAR *)myos_alloc((REG_GONE_CHARS + 2) * sizeof(WCHAR)))) {
+        if (reg_wow_twin_value(side == 2 ? h : twin, native, native_chars, name, text, &chars)) { reg_gone_add(text, chars); hidden = 1; }
+        myos_free(text);
+    }
+    if (twin) NtCloseKey(twin);
+    *status = hidden ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
+    if (hidden) reg_wm_drop_handle(h);
+    return side == 2 || hidden;                          /* (a key of the 32-bit half: its own value is deleted, too) */
+}
+
+/* NtDeleteKey in the 32-bit view: 1 = *status is the answer; 0 = delete the key itself, and hide `native` afterwards when it is not empty */
+static int reg_wow_delete_key(reg_handle_entry_t *entry, WCHAR *native, ULONG *native_chars, NTSTATUS *status)
+{
+    int side = reg_wow_side(entry, native, native_chars);
+    reg_wm_t wm;
+    uint32_t below = 0;
+
+    if (!side) { *native_chars = 0; return 0; }
+    if (side == 1) return 0;                             /* (the kernel looks at its own subkeys; what only the twin has goes with it, as if it had never been here) */
+    if (reg_wm_get(entry, 0, 1, &wm) == 0) below = wm.n32 + wm.nextra;
+    else {
+        uint8_t info[64];
+        uint32_t need = 0;
+        myos_reg_query_key_req_t q;
+        memset(&q, 0, sizeof(q));
+        q.key_id = entry->kernel_id; q.info_class = 4; q.buffer = info; q.length = sizeof(info); q.result_length = &need;      /* cached information: 12 = subkeys */
+        if ((NTSTATUS)myos_reg_query_key(&q) == STATUS_SUCCESS) below = *(ULONG *)(info + 12);
+    }
+    if (below) { *status = STATUS_ACCESS_DENIED; return 1; }
+    reg_gone_add(native, *native_chars);
+    *status = STATUS_SUCCESS;
+    return 1;
+}
+
 #else
+#define reg_wow_own_key(h) STATUS_SUCCESS
 #define reg_wm_get(e, v, r, o) (-1)
 typedef struct { int twin_id; uint32_t n32, nextra; uint32_t *map; } reg_wm_t;
 #define kernel_registry_open_view(h, oa, create, disp, access) kernel_registry_open_handle(h, oa, create, disp)
@@ -3330,6 +3552,14 @@ static NTSTATUS kernel_registry_open_handle_view(HANDLE *KeyHandle, POBJECT_ATTR
                 return reg_wow_open_abs(KeyHandle, target, chars, create, Disposition);
         }
     }
+#if defined(MYOS_HAS_WOW64)
+    if (!myos_wow64_is_process() && ((access & REG_KEY_WOW64_32KEY) || (root && root->view32))) {
+        NTSTATUS status = kernel_registry_open_view(KeyHandle, ObjectAttributes, create, Disposition, access);
+        reg_handle_entry_t *entry = NT_SUCCESS(status) ? find_reg_handle_entry(*KeyHandle) : NULL;
+        if (entry) entry->view32 = 1;
+        return status;
+    }
+#endif
     return kernel_registry_open_view(KeyHandle, ObjectAttributes, create, Disposition, access);
 }
 
@@ -4234,7 +4464,7 @@ NTSTATUS __stdcall NtCreateKey(
     ULONG kdisposition = 0;
     NTSTATUS status;
 
-    (void)DesiredAccess; (void)TitleIndex; (void)Class; (void)CreateOptions;
+    (void)DesiredAccess; (void)TitleIndex; (void)Class;
 
     if (!KeyHandle) return STATUS_INVALID_PARAMETER;
     *KeyHandle = NULL;
@@ -4244,6 +4474,13 @@ NTSTATUS __stdcall NtCreateKey(
     if (Disposition) *Disposition = kdisposition;
     if (NT_SUCCESS(status) && kdisposition == 1) {
         reg_handle_entry_t *entry = find_reg_handle_entry(*KeyHandle);
+        if ((CreateOptions & 1 /* REG_OPTION_VOLATILE */) && registry_handle_is_kernel(entry)) {        /* never saved: gone with the next start */
+            myos_reg_set_key_info_req_t req;
+            ULONG yes = 1;
+            memset(&req, 0, sizeof(req));
+            req.key_id = entry->kernel_id; req.info_class = 0x4D59; req.buffer = &yes; req.length = sizeof(yes);
+            (void)myos_reg_set_key_info(&req);
+        }
         registry_notify_signal_kernel_parent(entry, REG_NOTIFY_CHANGE_NAME);
     }
     return status;
@@ -4330,8 +4567,8 @@ NTSTATUS __stdcall NtQueryKey(
             int k = reg_wm_get(entry, 0, 1, &wk) == 0, v = reg_wm_get(entry, 1, 1, &wv) == 0;
             uint8_t *b = (uint8_t *)KeyInformation;
             ULONG sub_off = (uint32_t)KeyInformationClass == 2 ? 20 : 12, val_off = (uint32_t)KeyInformationClass == 2 ? 32 : 20;
-            if (k && Length >= sub_off + 4) *(ULONG *)(b + sub_off) += wk.nextra;
-            if (v && Length >= val_off + 4) *(ULONG *)(b + val_off) += wv.nextra;
+            if (k && Length >= sub_off + 4) *(ULONG *)(b + sub_off) = (entry->wow_fell ? 0 : *(ULONG *)(b + sub_off)) + wk.nextra;
+            if (v && Length >= val_off + 4) *(ULONG *)(b + val_off) = (entry->wow_fell ? 0 : *(ULONG *)(b + val_off)) + wv.nextra;
             if ((k || v) && (k ? wk.twin_id : wv.twin_id)) {     /* the longest names and data of both keys */
                 uint8_t tb[64]; uint32_t trl = 0;
                 myos_reg_query_key_req_t tq;
@@ -4444,6 +4681,10 @@ NTSTATUS __stdcall NtSetInformationKey(
         myos_reg_set_key_info_req_t req;
         NTSTATUS status;
 
+        if (entry->wow_fell) {
+            if (!NT_SUCCESS(status = reg_wow_own_key(KeyHandle))) return status;
+            entry = find_reg_handle_entry(KeyHandle);
+        }
         memset(&req, 0, sizeof(req));
         req.key_id = entry->kernel_id;
         req.info_class = KeySetInformationClass;
@@ -4502,7 +4743,22 @@ NTSTATUS __stdcall NtDeleteKey(HANDLE KeyHandle)
     uintptr_t tx_key;
     if (registry_handle_is_kernel(entry)) {
         int have_path = NT_SUCCESS(reg_ensure_kernel_path(entry));
-        NTSTATUS status = (NTSTATUS)myos_reg_delete_key(entry->kernel_id);
+        NTSTATUS status;
+#if defined(MYOS_HAS_WOW64)
+        WCHAR native[REG_WOW_MAX_CHARS + 1];
+        ULONG native_chars = 0;
+        if (reg_wow_delete_key(entry, native, &native_chars, &status)) {
+            if (NT_SUCCESS(status)) reg_clear_handle_entry(entry);
+            return status;
+        }
+#endif
+        status = (NTSTATUS)myos_reg_delete_key(entry->kernel_id);
+#if defined(MYOS_HAS_WOW64)
+        if (NT_SUCCESS(status) && native_chars) {        /* its 64-bit twin must not show up in its place */
+            HANDLE twin = NULL;
+            if (NT_SUCCESS(reg_wow_open_abs(&twin, native, native_chars, 0, NULL))) { NtCloseKey(twin); reg_gone_add(native, native_chars); }
+        }
+#endif
         if (NT_SUCCESS(status) && have_path) {
             registry_notify_signal_kernel_parent(entry, REG_NOTIFY_CHANGE_NAME);
             registry_notify_cancel_subtree_path(entry->kernel_path, entry->kernel_path_len, STATUS_KEY_DELETED);
@@ -4573,6 +4829,10 @@ NTSTATUS __stdcall NtSetValueKey(
     reg_probe_value_begin("set-value", KeyHandle, ValueName,
                           (unsigned long)Type, (unsigned long)DataSize);
 
+    if (entry && entry->wow_fell) {
+        if (!NT_SUCCESS(status = reg_wow_own_key(KeyHandle))) return status;
+        entry = find_reg_handle_entry(KeyHandle);
+    }
     if (registry_handle_is_kernel(entry)) {
         myos_reg_set_value_req_t req;
 #if MYOS_WINE_DEBUG && MYOS_WINE_REGISTRY_DEBUG
@@ -4877,11 +5137,17 @@ NTSTATUS __stdcall NtQueryValueKey(
     ULONG Length,
     PULONG ResultLength)
 {
-    NTSTATUS status = reg_query_value_key(KeyHandle, ValueName, KeyValueInformationClass,
-                                          KeyValueInformation, Length, ResultLength);
+    NTSTATUS status;
+#if defined(MYOS_HAS_WOW64)
+    int hidden = reg_gone_count && reg_wow_value_gone(KeyHandle, ValueName);       /* what this program has deleted of the 64-bit key */
+    reg_handle_entry_t *fell = hidden ? find_reg_handle_entry(KeyHandle) : NULL;
+    if (fell && fell->wow_fell) { if (ResultLength) *ResultLength = 0; return STATUS_OBJECT_NAME_NOT_FOUND; }
+#endif
+    status = reg_query_value_key(KeyHandle, ValueName, KeyValueInformationClass,
+                                 KeyValueInformation, Length, ResultLength);
 #if defined(MYOS_HAS_WOW64)
     /* WoW64: a value missing in a system key of the 32-bit view comes from the 64-bit key */
-    if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
+    if (status == STATUS_OBJECT_NAME_NOT_FOUND && !hidden) {
         HANDLE twin = reg_wow_value_twin(find_reg_handle_entry(KeyHandle));
         if (twin) {
             status = reg_query_value_key(twin, ValueName, KeyValueInformationClass,
@@ -4932,6 +5198,10 @@ NTSTATUS __stdcall NtDeleteValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName)
     reg_handle_entry_t *entry = find_reg_handle_entry(KeyHandle);
     struct reg_key *key = entry ? entry->key : NULL;
 
+#if defined(MYOS_HAS_WOW64)
+    NTSTATUS hidden = STATUS_OBJECT_NAME_NOT_FOUND;
+    if (registry_handle_is_kernel(entry) && reg_wow_delete_value(KeyHandle, ValueName, &hidden) && entry->wow_fell) return hidden;
+#endif
     if (registry_handle_is_kernel(entry)) {
         myos_reg_delete_value_req_t req;
         memset(&req, 0, sizeof(req));
@@ -4943,6 +5213,9 @@ NTSTATUS __stdcall NtDeleteValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName)
             reg_query_cache_clear_key(entry->kernel_id);
             registry_notify_signal_kernel_key(entry, REG_NOTIFY_CHANGE_LAST_SET);
         }
+#if defined(MYOS_HAS_WOW64)
+        if (status == STATUS_OBJECT_NAME_NOT_FOUND) status = hidden;
+#endif
         return status;
     }
     if (!key) return STATUS_INVALID_HANDLE;
@@ -5161,7 +5434,8 @@ NTSTATUS __cdecl ntdll_registry_duplicate_handle(HANDLE KeyHandle, HANDLE *Out)
 {
     HANDLE h = NULL;
     WCHAR *reopen_path = NULL;
-    ULONG reopen_path_len = 0;
+    ULONG reopen_path_len = 0, view64 = 0, view32 = 0, wow_fell = 0;     /* the copy sees the registry as the handle does */
+    reg_handle_entry_t *copy;
 
     if (!Out) return STATUS_INVALID_HANDLE;
 
@@ -5172,11 +5446,13 @@ NTSTATUS __cdecl ntdll_registry_duplicate_handle(HANDLE KeyHandle, HANDLE *Out)
             reg_handle_lock_release();
             return STATUS_INVALID_HANDLE;
         }
+        view64 = entry->view64; view32 = entry->view32; wow_fell = entry->wow_fell;
         if (registry_handle_is_kernel(entry)) {
             int slot = entry->kernel_cache_slot;
             if (slot != REG_OPEN_CACHE_SLOT_NONE &&
                 reg_open_cache_addref_if_matches(slot, entry->kernel_id)) {
                 h = alloc_kernel_handle_ex(entry->kernel_id, slot, entry->kernel_path, entry->kernel_path_len);
+                if (h && (copy = find_reg_handle_entry(h))) { copy->view64 = view64; copy->view32 = view32; copy->wow_fell = wow_fell; }
                 reg_handle_lock_release();
                 if (!h) { reg_open_cache_release(slot); return STATUS_INSUFFICIENT_RESOURCES; }
                 *Out = h;
@@ -5205,6 +5481,7 @@ NTSTATUS __cdecl ntdll_registry_duplicate_handle(HANDLE KeyHandle, HANDLE *Out)
         attr.Length = sizeof(attr);
         attr.ObjectName = &name;
         st = kernel_registry_open_handle(Out, &attr, 0, NULL);
+        if (NT_SUCCESS(st) && (copy = find_reg_handle_entry(*Out))) { copy->view64 = view64; copy->view32 = view32; copy->wow_fell = wow_fell; }
         myos_free(reopen_path);
         return st;
     }
@@ -5459,6 +5736,7 @@ NTSTATUS __stdcall NtRenameKey(HANDLE KeyHandle, PUNICODE_STRING NewName)
         ULONG old_kernel_path_len;
 
         if (!NewName || !NewName->Buffer) return STATUS_INVALID_PARAMETER;
+        if (entry->wow_fell) return STATUS_ACCESS_DENIED;        /* the 32-bit view has no such key of its own */
         if (!NT_SUCCESS(reg_ensure_kernel_path(entry))) return STATUS_INVALID_HANDLE;
         old_kernel_path_len = entry->kernel_path_len;
         old_kernel_path = reg_dup_wpath(entry->kernel_path, old_kernel_path_len);
