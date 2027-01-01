@@ -7,7 +7,7 @@ code of these parts:
 - each commit after it is one change made for MyOS, with what it does and why. `git log -p -- dlls/NAME` shows what is different in a library,
 - `myos/` holds the libraries that MyOS builds from Wine's files and its own together: `ntdll.dll` and `win32u_myos.dll` with the FreeType library they use, and the sound
   driver `winemyos.drv`. `myos/wine/wine_src` are Wine's files as they are changed for them, `ntdll_myos` and `win32u_myos` the part that connects Wine
-  with the kernel of MyOS; of the kernel and the programs of MyOS there are only the header files that are included,
+  with the kernel of MyOS; of the kernel and the programs of MyOS there are only the header files that are included and `setjmp` in assembler, which FreeType needs,
 - `other/` holds the unchanged source of a font in MyOS whose licence (GNU GPL 2 with an exception for documents) asks for it.
 
 Everything here is free software under the GNU Lesser General Public License, version 2.1 or later: see [LICENSE](LICENSE) and [COPYING.LIB](COPYING.LIB). Our
