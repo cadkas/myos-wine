@@ -1452,10 +1452,12 @@ BOOL WINAPI SetupCommitFileQueueW( HWND owner, HSPFILEQ handle, PSP_FILE_CALLBAC
                  * was, and then later strip it from the root path that we
                  * ultimately resolve the source disk to. */
                 WCHAR src_path[MAX_PATH];
+                WCHAR old_root[MAX_PATH];                /* MyOS (0373) */
                 size_t path_len = 0;
 
                 src_path[0] = 0;
-                if (op->src_path)
+                lstrcpyW(old_root, op->media->root);
+                if (op->src_path && lstrlenW(op->media->root) + lstrlenW(op->src_path) + 2 <= MAX_PATH)
                 {
                     lstrcpyW(src_path, op->src_path);
                     path_len = lstrlenW(src_path);
@@ -1529,6 +1531,10 @@ BOOL WINAPI SetupCommitFileQueueW( HWND owner, HSPFILEQ handle, PSP_FILE_CALLBAC
                     else if (op_result != FILEOP_DOIT)
                         FIXME("Unhandled return value %#x.\n", op_result);
                 }
+
+                /* MyOS (0373): The file was left out, so nobody knows yet where the files are.  Its folder must not stay in the path: the next file that is
+                 * left out added its own behind it, until the path ran over what lies behind it (the driver of a GeForce RTX 3050 out of the driver store). */
+                if (!op->media->resolved) lstrcpyW(op->media->root, old_root);
             }
             else
             {
