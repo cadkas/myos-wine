@@ -503,6 +503,7 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
         SP_DEVINFO_DATA dev = { sizeof(dev) };
         DWORD i;
         BOOL installed_any = FALSE;
+        WCHAR svc_name[128] = { 0 }, sys_name[128] = { 0 };
 
         SetupGetLineTextW(NULL, hinf, L"Version", L"Provider", provider, ARRAY_SIZE(provider), NULL);
         parse_driver_ver(hinf, drv_date, ARRAY_SIZE(drv_date), drv_ver, ARRAY_SIZE(drv_ver));
@@ -519,7 +520,7 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
                 SP_DRVINFO_DATA_W drv = { sizeof(drv) };
                 BYTE det_buf[sizeof(SP_DRVINFO_DETAIL_DATA_W) + 512];
                 SP_DRVINFO_DETAIL_DATA_W *det = (SP_DRVINFO_DETAIL_DATA_W *)det_buf;
-                WCHAR section_ext[MAX_PATH] = { 0 }, svc_name[128] = { 0 }, sys_name[128] = { 0 };
+                WCHAR section_ext[MAX_PATH] = { 0 };
                 WCHAR inst_id[MAX_DEVICE_ID_LEN] = { 0 };
                 HKEY vkey = NULL, drvkey = INVALID_HANDLE_VALUE;
 
@@ -542,6 +543,11 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
 
                 TRACE("Installing WDDM display model [%s] from %s (store %s)\n",
                       debugstr_w(section_ext), debugstr_w(store_inf), debugstr_w(store_dir));
+
+                /* MyOS (0379): the card can be in the list more than once, with entries of earlier starts (another instance number, another subsystem).  All that
+                 * match get the driver: with the first one only, Nvidia's setup found none at the card that is there and ended with an error (RTX 3050).
+                 * Files, service and the system's settings: once. */
+                if (installed_any) goto bind_device;
 
                 /* Write INF AddReg into Control\Video\...\0000 (files are already staged in store_dir) */
                 if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VIDEO_KEY, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &vkey, NULL))
@@ -574,6 +580,7 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
                 install_assoc_display_service(hinf, section_ext, store_dir,
                                               svc_name, ARRAY_SIZE(svc_name), sys_name, ARRAY_SIZE(sys_name));
 
+bind_device:
                 /* Use the actual PCI hardware ID of this display adapter */
                 {
                     WCHAR dev_hwid[256] = { 0 };
@@ -638,6 +645,8 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
                     }
                 }
 
+                if (installed_any) continue;
+
                 /* Save MyOS WDDM metadata in Control\Video\...\0000 for myosdxg, Device Manager & Settings */
                 if (vkey)
                 {
@@ -675,7 +684,6 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
                 ensure_wddm_host_services();
                 write_gpu_cfg("wddm=1\r\n");
                 installed_any = TRUE;
-                break;
             }
             SetupDiDestroyDeviceInfoList(set);
         }
